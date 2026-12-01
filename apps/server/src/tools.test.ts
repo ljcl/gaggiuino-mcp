@@ -2202,6 +2202,84 @@ describe("tool dispatch", () => {
         expect(after.text).not.toContain("[TEST] mcp upload");
       });
 
+      it("re-reads the profile list even when the delete failed ambiguously", async () => {
+        // The failure text sends the caller to list_profiles to find out
+        // whether the delete landed. Answering from the list read before the
+        // delete shows a profile that is gone, which invites a second delete.
+        let listed: Array<Record<string, unknown>> = [
+          { id: "15", name: "Zer0" },
+          { id: "27", name: "[TEST] mcp upload" },
+        ];
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profiles/all", () =>
+            HttpResponse.json(listed),
+          ),
+          http.get("http://gaggiuino.local/api/system/status", () =>
+            HttpResponse.json([{ ...mockMachineStatus, profileId: "15" }]),
+          ),
+          http.delete("http://gaggiuino.local/api/profile-select/:id", () => {
+            // The delete lands, and the connection drops before the answer.
+            listed = [{ id: "15", name: "Zer0" }];
+            return HttpResponse.error();
+          }),
+        );
+
+        const failed = await handleToolCall("delete_profile", {
+          confirm_name: "[TEST] mcp upload",
+          profile_id: "27",
+        });
+        expect(failed.text).toContain("list_profiles");
+
+        const after = await handleToolCall("list_profiles", {});
+        expect(after.text).not.toContain("[TEST] mcp upload");
+      });
+
+      it("does not serve a deleted profile's definition for a new profile that took its id", async () => {
+        // The reference does not say whether ids are reused. If the machine
+        // gives the deleted id to a new profile, the list holds that id again,
+        // and get_profile_info reads the definition by it. The old definition
+        // is what upload_profile would take as input.
+        let listed: Array<Record<string, unknown>> = [
+          { id: "15", name: "Zer0" },
+          { id: "27", name: "[TEST] mcp upload" },
+        ];
+        let definition: Record<string, unknown> = {
+          ...mockProfileDefinition,
+          name: "[TEST] mcp upload",
+        };
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profiles/all", () =>
+            HttpResponse.json(listed),
+          ),
+          http.get("http://gaggiuino.local/api/profile/27", () =>
+            HttpResponse.json(definition),
+          ),
+          http.get("http://gaggiuino.local/api/system/status", () =>
+            HttpResponse.json([{ ...mockMachineStatus, profileId: "15" }]),
+          ),
+          http.delete("http://gaggiuino.local/api/profile-select/:id", () => {
+            listed = [{ id: "15", name: "Zer0" }];
+            return HttpResponse.text("OK");
+          }),
+        );
+
+        await handleToolCall("get_profile_info", { profile_id: "27" });
+        await handleToolCall("delete_profile", {
+          confirm_name: "[TEST] mcp upload",
+          profile_id: "27",
+        });
+        // A new profile, saved on the machine's screen, gets id 27.
+        listed = [...listed, { id: "27", name: "[TEST] reused id" }];
+        definition = { ...mockProfileDefinition, name: "[TEST] reused id" };
+
+        const after = await handleToolCall("get_profile_info", {
+          profile_id: "27",
+        });
+        expect(after.structuredContent).toMatchObject({
+          definition: { name: "[TEST] reused id" },
+        });
+      });
+
       it("does not retry, and says the delete may have landed", async () => {
         // Worse than upload's duplicate: the reference never says whether ids
         // are reused after a delete, so a retry that lands twice could remove a

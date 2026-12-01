@@ -1,4 +1,4 @@
-import { delay, HttpResponse, http } from "msw";
+import { delay, HttpResponse, http, type JsonBodyType } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mockMachineStatus,
@@ -1118,6 +1118,122 @@ describe("client", () => {
         expect(reads).toEqual({ definition: 2, list: 2 });
       },
     );
+
+    /**
+     * A GET that the machine answers with what it held when the request
+     * arrived, but only once the test releases it. So the read is in flight
+     * for as long as the test wants, with no timer.
+     */
+    function heldRead(url: string, holding: () => JsonBodyType) {
+      const read = { arrived: 0, requests: 0 };
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let signalArrival = () => {};
+      const arrived = new Promise<void>((resolve) => {
+        signalArrival = resolve;
+      });
+      mockServer.use(
+        http.get(url, async () => {
+          read.requests += 1;
+          const snapshot = holding();
+          if (read.requests === 1) {
+            signalArrival();
+            await released;
+          }
+          return HttpResponse.json(snapshot);
+        }),
+      );
+      return { arrived, read, release };
+    }
+
+    it.each(outcomes)(
+      "does not let a list read that outlived an upload that %s store its list",
+      async (_, answer) => {
+        // The read starts first and finishes last. Its list is from before
+        // the upload, and the next read is the check a failed upload sends
+        // the caller to make.
+        let listed = [{ id: "15", name: "Zer0" }];
+        const { arrived, read, release } = heldRead(
+          "http://gaggiuino.local/api/profiles/all",
+          () => listed,
+        );
+        mockServer.use(
+          http.post("http://gaggiuino.local/api/profile", () => {
+            listed = [...listed, { id: "4", name: "New" }];
+            return answer();
+          }),
+        );
+        const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+        const before = client.getMachineProfiles();
+        await arrived;
+        await client
+          .createProfile(mockProfileDefinition)
+          .catch(() => undefined);
+        release();
+        // Its own caller still gets the answer it asked for.
+        expect((await before).map(({ name }) => name)).toEqual(["Zer0"]);
+
+        const after = await client.getMachineProfiles();
+        expect(read.requests).toBe(2);
+        expect(after.map(({ name }) => name)).toEqual(["Zer0", "New"]);
+      },
+    );
+
+    it.each(outcomes)(
+      "does not let a definition read that outlived a delete that %s store it",
+      async (_, answer) => {
+        // The machine may give the deleted id to a new profile. A definition
+        // read from before the delete would then answer for the new one.
+        let held = mockProfileDefinition;
+        const { arrived, read, release } = heldRead(
+          "http://gaggiuino.local/api/profile/15",
+          () => held,
+        );
+        mockServer.use(
+          http.delete("http://gaggiuino.local/api/profile-select/15", () => {
+            held = { ...mockProfileDefinition, name: "New" };
+            return answer();
+          }),
+        );
+        const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+        const before = client.getProfileDefinition("15");
+        await arrived;
+        await client.deleteProfileFromMachine("15").catch(() => undefined);
+        release();
+        expect((await before).name).toBe(mockProfileDefinition.name);
+
+        const after = await client.getProfileDefinition("15");
+        expect(read.requests).toBe(2);
+        expect(after.name).toBe("New");
+      },
+    );
+
+    it("still stores a read of a key the write did not evict", async () => {
+      // Deleting profile 27 says nothing about profile 15's definition.
+      const { arrived, read, release } = heldRead(
+        "http://gaggiuino.local/api/profile/15",
+        () => mockProfileDefinition,
+      );
+      mockServer.use(
+        http.delete("http://gaggiuino.local/api/profile-select/27", () =>
+          HttpResponse.text("OK"),
+        ),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      const before = client.getProfileDefinition("15");
+      await arrived;
+      await client.deleteProfileFromMachine("27");
+      release();
+      await before;
+      await client.getProfileDefinition("15");
+
+      expect(read.requests).toBe(1);
+    });
   });
 
   describe("upstream payload validation", () => {

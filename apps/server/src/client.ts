@@ -726,6 +726,28 @@ export function createClient(config: ClientConfig) {
   const cache = createCache<unknown>({ maxEntries: cacheMaxEntries, now });
 
   /**
+   * How many times a write has evicted each key, by `cacheKey`.
+   *
+   * A read notes the count before it fetches, and stores its body only if the
+   * count has not moved by the time the body arrives. Deleting the entry alone
+   * is not enough. A read that started before the write can finish after it,
+   * and it would then store a body from before the write. For the profile
+   * list, the next `list_profiles` call, which is the check a failed write
+   * tells the caller to make, would answer from that body.
+   *
+   * A key gets an entry only when a write evicts it, so the map holds the
+   * profile list and one key for each profile this process deleted.
+   */
+  const evictions = new Map<string, number>();
+
+  /** Drop what a read stored for `path`, and stop a read in flight storing it. */
+  function evict(path: string): void {
+    const key = cacheKey("GET", path);
+    cache.delete(key);
+    evictions.set(key, (evictions.get(key) ?? 0) + 1);
+  }
+
+  /**
    * When a call last ended with the machine unreachable, by `now()`. It is
    * `undefined` before that, and again once the machine answers.
    *
@@ -986,6 +1008,7 @@ export function createClient(config: ClientConfig) {
     // because we still remember its last shot would make the endpoint lie for
     // as long as the TTL.
     const cached = ttlMs === undefined ? undefined : cache.get(key);
+    const evicted = evictions.get(key);
     const body =
       cached === undefined ? await perform(path, jsonReader) : cached;
 
@@ -997,7 +1020,13 @@ export function createClient(config: ClientConfig) {
     if (!parsed.success) {
       throw new MalformedUpstreamError(path, describeIssues(parsed.error));
     }
-    if (cached === undefined && ttlMs !== undefined) {
+    // A write evicted this key while the request was out. The body may be
+    // from before the write, so this caller gets it and the cache does not.
+    if (
+      cached === undefined &&
+      ttlMs !== undefined &&
+      evictions.get(key) === evicted
+    ) {
       cache.set(key, body, ttlMs);
     }
     return parsed.data;
@@ -1140,9 +1169,10 @@ export function createClient(config: ClientConfig) {
         // write that landed as missing, and walks the caller straight into the
         // duplicate that `maxAttempts: 1` exists to prevent.
         //
-        // The key names GET, not POST: the entry to drop is the one the read
-        // stored.
-        cache.delete(cacheKey("GET", "/api/profiles/all"));
+        // `evict` names the GET key, not POST: the entry to drop is the one the
+        // read stored. It also stops a list read that is still in flight from
+        // storing a list from before the upload.
+        evict("/api/profiles/all");
       }
     },
 
@@ -1189,12 +1219,16 @@ export function createClient(config: ClientConfig) {
         // have since reassigned.
         //
         // The second eviction has no `createProfile` counterpart: a create has
-        // no prior definition cached, a delete does. Leaving it would let
-        // `get_profile_info` serve the full definition of a profile that no
-        // longer exists for up to `MACHINE_CONFIG_TTL_MS`, which reads as "the
-        // delete silently failed".
-        cache.delete(cacheKey("GET", "/api/profiles/all"));
-        cache.delete(cacheKey("GET", `/api/profile/${id}`));
+        // no prior definition cached, a delete does. The reason is id reuse.
+        // `get_profile_info` reads the list first, so it cannot reach the
+        // definition of a profile the list no longer holds. But if the machine
+        // gives the deleted id to a new profile inside `MACHINE_CONFIG_TTL_MS`,
+        // the list holds that id again. Without this eviction,
+        // `get_profile_info` would then serve the deleted profile's
+        // definition under the new profile's name, and that definition is
+        // what `upload_profile` takes as input.
+        evict("/api/profiles/all");
+        evict(`/api/profile/${id}`);
       }
     },
   };

@@ -304,6 +304,13 @@ snapshot reports a landed write as missing and walks the caller straight into th
 duplicate `maxAttempts: 1` exists to prevent. Both directions have tests, and
 both fail without the eviction.
 
+Deleting the entry is not enough on its own. A read that started before the
+write can finish after it, and it would then store the list from before the
+write. So `evict()` also counts evictions per key. A read notes the count before
+it fetches, and stores its body only if the count has not moved. Its own caller
+still gets the body. `client.test.ts` holds a read in flight across an upload
+and across a delete, and both tests fail without the count.
+
 ### Shot ids have gaps
 
 `history.ts` owns the walk back through history, and it exists because `id - 1`
@@ -533,8 +540,9 @@ it is deliberate at four independent points, and no two of them fail together:
   answering with the first copy plus a note, because its `definition` is where
   an edit starts and the wrong base is the harm. `upload_profile` closes the
   other end: it refuses a name the machine already holds (the cached list,
-  which `createProfile` evicts after every attempt, and failing closed when the
-  list cannot be read), which also turns a blind retry after an ambiguous
+  which `createProfile` evicts after every attempt, reads in flight included,
+  and failing closed when the list cannot be read), which also turns a blind
+  retry after an ambiguous
   upload failure into a refusal instead of a second copy.
 - **A refusal to delete the selected profile**, read live from
   `/api/system/status`'s `profileId` — undocumented upstream, but captured off
@@ -562,9 +570,14 @@ inherit this loop without saying so" — and this is that write.
 
 The eviction in `finally` drops **two** keys, where `createProfile` drops one: a
 create has no prior definition cached and a delete does, so
-`/api/profile/{id}` goes too. Leaving it would let `get_profile_info` serve the
-full definition of a profile that no longer exists, which reads as the delete
-having silently failed.
+`/api/profile/{id}` goes too. The reason is id reuse. `get_profile_info` reads
+the list first, so it cannot reach the definition of a profile the list no
+longer holds. But the machine may give the deleted id to a new profile inside
+the 30 s cache lifetime. Without the second eviction, `get_profile_info` would
+then serve the deleted profile's definition under the new profile's name, and
+that definition is what `upload_profile` takes as input. `tools.test.ts` pins
+each key with its own test: an ambiguous delete failure followed by
+`list_profiles`, and a new profile that takes the deleted id.
 
 `describeDeleteFailure` exists because `errors.ts`'s `profileIdFromPath` matches
 this path **regardless of method**, so the generic 404 branch names

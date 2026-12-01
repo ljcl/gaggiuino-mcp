@@ -1334,8 +1334,9 @@ function refusalAsReply(
  * Fails closed. A list that cannot be read is not evidence the name is free,
  * and refusing an upload costs nothing that trying again later does not repay.
  * The read is the cached `/api/profiles/all`, and `createProfile` evicts that
- * entry after every attempt, so the check after a failed upload is never
- * answered from the list read before it.
+ * entry after every attempt. A list read that is still in flight at that
+ * moment does not store its list either. So the check after a failed upload is
+ * never answered from a list read before the upload.
  */
 async function refuseTakenName(name: string): Promise<ErrorReply | undefined> {
   let held: MachineProfile[];
