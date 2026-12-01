@@ -2618,6 +2618,15 @@ Things worth not re-breaking:
   than spreading the payload — a spread passes along whatever extra fields the
   payload happens to carry under a signature that promises otherwise, which is
   exactly how the store this replaced leaked its own `expiresAt`.
+- **A caller with no `x-forwarded-for` is never rate-limited.** Behind
+  Tailscale Funnel no request carries the header, so the owner and a stranger
+  look the same. They used to share one bucket, keyed `"unknown"`, and ten
+  wrong passphrases from anyone then got the owner's correct one a 429 without
+  a check (#252). The rule is that a bucket a stranger can fill must never
+  refuse the correct passphrase. So `callerKey` returns `undefined`, not a
+  sentinel string a caller could also send, and the limiter counts only named
+  callers. The cost is in the docblock: for an unnamed caller, scrypt is the
+  only bound on guessing and on CPU. Do not turn this back into a global cap.
 - **An unrecognised scope is dropped, not refused.** Claude appends
   `offline_access`; refusing the whole request over a scope this server does not
   model would break the flow it exists for.

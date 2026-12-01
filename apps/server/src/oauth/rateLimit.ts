@@ -7,6 +7,11 @@
  * roughly ten attempts a second per core — this bounds it to something far
  * below that, and bounds the CPU an unauthenticated caller can spend.
  *
+ * Only for a caller it can tell apart. `callerKey` in `authorize.ts` gives no
+ * key to a request without `x-forwarded-for`, and such a request is never
+ * counted or refused here. A bucket that every caller shares is one a stranger
+ * can fill to lock the owner out (#252).
+ *
  * Bounded and clock-injected: the window reclaims entries on its own, and
  * maxTracked stops a caller who rotates source addresses from turning this
  * into the memory leak it is meant to prevent. When

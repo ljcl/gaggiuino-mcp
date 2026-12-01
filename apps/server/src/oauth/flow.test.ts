@@ -128,6 +128,23 @@ function consentPost(
   });
 }
 
+/** A caller that a proxy names in `x-forwarded-for`. */
+const STRANGER = { "x-forwarded-for": "203.0.113.7" };
+const OWNER_BEHIND_PROXY = { "x-forwarded-for": "198.51.100.20" };
+
+/** Render a fresh consent page and submit it. */
+async function submitConsent(
+  passphrase: string,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  const page = await handler.fetch(
+    new Request(authorizeUrl(authorizeParams(pkce().challenge))),
+  );
+  return handler.fetch(
+    consentPost(requestTokenFrom(await page.text()), passphrase, headers),
+  );
+}
+
 /**
  * A POST whose body stream fails part-way.
  *
@@ -541,17 +558,13 @@ describe("consent", () => {
     expect(response.status).toBe(400);
   });
 
-  it("stops answering after enough wrong passphrases", async () => {
-    // The default is ten attempts per fifteen minutes. Each one costs ~36 ms of
-    // scrypt, so this bounds the CPU an unauthenticated caller can spend as
-    // much as it bounds the guessing.
+  it("stops answering a caller it can name after enough wrong passphrases", async () => {
+    // The default is ten attempts per fifteen minutes, per caller that
+    // `x-forwarded-for` names. Each one costs scrypt, so this bounds the CPU
+    // such a caller can spend as much as it bounds the guessing.
     const statuses: number[] = [];
     for (let attempt = 0; attempt < 11; attempt += 1) {
-      const page = await handler.fetch(
-        new Request(authorizeUrl(authorizeParams(pkce().challenge))),
-      );
-      const requestToken = requestTokenFrom(await page.text());
-      const response = await handler.fetch(consentPost(requestToken, "wrong"));
+      const response = await submitConsent("wrong", STRANGER);
       statuses.push(response.status);
     }
     // Ten refusals, then the door closes — not one early, which would lock the
@@ -561,32 +574,46 @@ describe("consent", () => {
   });
 
   it("forgets the failures once a passphrase succeeds", async () => {
-    // A typo must not leave the owner part-way to a lockout.
+    // A typo must not leave the owner part-way to a lockout. Named by
+    // `x-forwarded-for`, because only a named caller is counted at all.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const page = await handler.fetch(
-        new Request(authorizeUrl(authorizeParams(pkce().challenge))),
-      );
-      await handler.fetch(
-        consentPost(requestTokenFrom(await page.text()), "wrong"),
-      );
+      await submitConsent("wrong", OWNER_BEHIND_PROXY);
     }
-    const page = await handler.fetch(
-      new Request(authorizeUrl(authorizeParams(pkce().challenge))),
-    );
-    const ok = await handler.fetch(
-      consentPost(requestTokenFrom(await page.text()), TEST_PASSPHRASE),
-    );
+    const ok = await submitConsent(TEST_PASSPHRASE, OWNER_BEHIND_PROXY);
     expect(ok.status).toBe(302);
 
     for (let attempt = 0; attempt < 9; attempt += 1) {
-      const retry = await handler.fetch(
-        new Request(authorizeUrl(authorizeParams(pkce().challenge))),
-      );
-      const response = await handler.fetch(
-        consentPost(requestTokenFrom(await retry.text()), "wrong"),
-      );
+      const response = await submitConsent("wrong", OWNER_BEHIND_PROXY);
       expect(response.status, `attempt ${attempt}`).toBe(401);
     }
+  });
+
+  it("never refuses the correct passphrase to a caller it cannot name", async () => {
+    // Behind Tailscale Funnel no request carries `x-forwarded-for`, so the
+    // owner and a stranger look the same. Ten wrong passphrases from the
+    // stranger used to fill the one shared bucket, and the owner's correct
+    // passphrase then got a 429 without being checked (#252).
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const response = await submitConsent("wrong");
+      expect(response.status, `attempt ${attempt}`).toBe(401);
+    }
+    const owner = await submitConsent(TEST_PASSPHRASE);
+    expect(owner.status).toBe(302);
+    const location = new URL(owner.headers.get("Location") ?? "");
+    expect(location.searchParams.get("code")).toBeTruthy();
+  });
+
+  it("keeps a header that says 'unknown' out of the unnamed caller's way", async () => {
+    // The unnamed caller has no key at all, not a sentinel string. If it were
+    // keyed "unknown", a stranger could send that header value, fill the
+    // bucket, and lock the owner out again.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await submitConsent("wrong", { "x-forwarded-for": "unknown" });
+    }
+    expect(
+      (await submitConsent("wrong", { "x-forwarded-for": "unknown" })).status,
+    ).toBe(429);
+    expect((await submitConsent(TEST_PASSPHRASE)).status).toBe(302);
   });
 
   it("answers a method that is neither GET nor POST with 405", async () => {

@@ -63,18 +63,39 @@ function redirectWithError(
   });
 }
 
-/** The address to rate-limit against, as far as one can be established. */
-function callerKey(req: Request): string {
-  // Behind Tailscale Funnel there is no client address at all — the header is
-  // absent and every attempt shares one bucket, which is the conservative
-  // direction (a global cap rather than none).
-  //
-  // `x-forwarded-for` is trusted only as a bucket label, and a caller who
-  // rotates it gets a fresh bucket every request. So this bounds an
-  // unsophisticated attacker and nothing more; the real cost of guessing is
-  // scrypt's ~36 ms per attempt, not this counter.
+/**
+ * The caller to count failed passphrases against, or `undefined` when nothing
+ * tells one caller from another.
+ *
+ * Behind Tailscale Funnel there is no client address. The header is absent,
+ * so every caller looks the same, the owner included. These attempts used to
+ * share one bucket, keyed `"unknown"`. That let a stranger lock the owner out
+ * (#252): ten wrong passphrases from anyone filled the bucket, and the owner's
+ * correct passphrase then got a 429 without being checked. One request every
+ * 90 seconds kept the lock in place.
+ *
+ * So an unidentified caller is never counted and never refused. The rule is
+ * that a bucket a stranger can fill must never refuse the correct passphrase.
+ * `undefined` is a different value from any header value, so a caller who
+ * sends `x-forwarded-for: unknown` gets a bucket of its own and does not share
+ * the owner's.
+ *
+ * The hard block stays for a caller that `x-forwarded-for` names. A stranger
+ * fills that bucket only by sending the same value. Behind a proxy that
+ * appends to the caller's own header, the first value is the caller's choice,
+ * so a stranger who knows the owner's address could still do it. That needs
+ * the address. The shared bucket needed nothing.
+ *
+ * The cost is stated here so it is a decision, not an accident. For an
+ * unidentified caller this counter bounds neither guessing nor CPU. scrypt
+ * does, because every attempt pays its cost. That was already the real bound
+ * on guessing: `x-forwarded-for` is only a bucket label, and a caller who
+ * rotates it gets a fresh bucket on every request. The counter only slows an
+ * unsophisticated attacker whose header stays the same.
+ */
+function callerKey(req: Request): string | undefined {
   const forwarded = req.headers.get("x-forwarded-for");
-  return forwarded?.split(",")[0]?.trim() || "unknown";
+  return forwarded?.split(",")[0]?.trim() || undefined;
 }
 
 async function validateRequest(
@@ -255,7 +276,7 @@ async function handlePost(
   }
 
   const key = callerKey(req);
-  if (deps.limiter.isBlocked(key)) {
+  if (key !== undefined && deps.limiter.isBlocked(key)) {
     logger.warn("oauth.consent_rate_limited", { key });
     return html(
       renderErrorPage(
@@ -268,7 +289,7 @@ async function handlePost(
 
   const passphrase = form.get("passphrase") ?? "";
   if (!verifyPassphrase(passphrase, deps.config.passphraseHash)) {
-    deps.limiter.fail(key);
+    if (key !== undefined) deps.limiter.fail(key);
     logger.warn("oauth.consent_failed", { clientId: pending.clientId, key });
     // Re-signed rather than echoed back. The token the owner submitted is still
     // valid — it is stateless — but minting a fresh one is free, and it keeps
@@ -287,7 +308,7 @@ async function handlePost(
     );
   }
 
-  deps.limiter.reset(key);
+  if (key !== undefined) deps.limiter.reset(key);
   const code = deps.codes.issue(pending);
   logger.info("oauth.authorized", {
     clientId: pending.clientId,
