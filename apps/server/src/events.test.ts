@@ -3,7 +3,7 @@ import {
   londiniumShot33,
 } from "@gaggiuino/shot-graph/fixtures";
 import { describe, expect, it } from "vitest";
-import { detectPressureCollapses } from "./events";
+import { describePressureCollapse, detectPressureCollapses } from "./events";
 
 /** Raw x10 wire units, the format the machine actually sends. */
 function series(
@@ -69,8 +69,20 @@ describe("detectPressureCollapses", () => {
     );
 
     expect(collapses).toHaveLength(1);
-    expect(collapses[0]?.dropBar).toBeGreaterThan(2.5);
-    expect(collapses[0]?.targetBar).toBe(9);
+    const [collapse] = collapses;
+    // The numbers are pinned exactly, because the model repeats them to the
+    // user as measurements. They are window numbers, not the fall itself. The
+    // span runs from the first qualifying window's start (10.9s) to the last
+    // one's end (12.0s). The drop is the largest fall inside one window (9.0
+    // bar at 11.1s to 6.2 bar at 11.7s), not the 3.0 bar lost in total. #190
+    // decides what a merged event reports; a change there must change this.
+    expect(collapse?.startSec).toBeCloseTo(10.9);
+    expect(collapse?.endSec).toBeCloseTo(12);
+    expect(collapse?.dropBar).toBeCloseTo(2.8);
+    expect(collapse?.targetBar).toBe(9);
+    expect(collapses.map(describePressureCollapse)).toEqual([
+      "pressure fell 2.8 bar in 1.1s from 10.9s while the target held at 9.0 bar",
+    ]);
   });
 
   it("reports one event for one collapse, not one per window", () => {
@@ -89,9 +101,22 @@ describe("detectPressureCollapses", () => {
       4,
       ...flat(4, 8),
     ];
-    expect(
-      detectPressureCollapses(series(pressure, flat(9, pressure.length))),
-    ).toHaveLength(1);
+    const collapses = detectPressureCollapses(
+      series(pressure, flat(9, pressure.length)),
+    );
+
+    expect(collapses).toHaveLength(1);
+    const [collapse] = collapses;
+    // Pressure falls 5.0 bar here, 9.0 to 4.0, and the event says 2.0: the
+    // merge keeps the largest single-window drop, not the total across the
+    // span. Pinned as it is today so that #190 changes it on purpose.
+    expect(collapse?.startSec).toBeCloseTo(10.8);
+    expect(collapse?.endSec).toBeCloseTo(12.3);
+    expect(collapse?.dropBar).toBeCloseTo(2);
+    expect(collapse?.targetBar).toBe(9);
+    expect(collapses.map(describePressureCollapse)).toEqual([
+      "pressure fell 2.0 bar in 1.5s from 10.8s while the target held at 9.0 bar",
+    ]);
   });
 
   it("ignores a commanded step down, however steep", () => {

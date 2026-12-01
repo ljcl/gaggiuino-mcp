@@ -455,8 +455,10 @@ describe("phase segmentation agrees with the chart", () => {
 
     expect(all).toHaveLength(1);
     expect(summary.phases[1]?.events).toEqual(all);
-    expect(all[0]).toMatch(
-      /^pressure fell \d+\.\d bar in \d+\.\ds from \d+\.\ds while the target held at 9\.0 bar$/,
+    // Exact, not a pattern: a pattern of digits passes a wrong number. The
+    // numbers are window numbers; events.test.ts says how they are formed.
+    expect(all[0]).toBe(
+      "pressure fell 2.8 bar in 1.1s from 11.2s while the target held at 9.0 bar",
     );
     // The prose block renders it under its phase.
     const text = formatShotSummary(summary);
