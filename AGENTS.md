@@ -206,6 +206,8 @@ looked reasonable in isolation.
   and when retries run out on an HTTP error the `UpstreamHttpError` is thrown
   rather than an `UpstreamUnreachableError`: a machine that answered 503 three
   times is reachable and faulty, which is different advice to give the user.
+  501 is the one 5xx that is not retried. "Not implemented" is a definitive
+  answer, and the fake machine refuses every write with it.
 
 There is also an **overall deadline** (`overallTimeoutMs`, 20s) on top of the
 per-attempt timeout, because three attempts at 10s plus 1.5s and 3s of backoff
@@ -216,9 +218,19 @@ the wait and retrying immediately is just hammering a machine that has already
 failed.
 
 `perform()` is the retry loop and takes a `BodyReader`, which is what lets
-`selectProfile` POST without `.json()` running over an ack whose format is a
-firmware detail — parsing it would turn a successful selection into a failure
-and then retry it.
+`selectProfile` POST without parsing an ack whose format is a firmware
+detail — parsing it would turn a successful selection into a failure.
+
+**A 200 whose body is not JSON is an answer, not an outage.** `jsonReader` reads
+the body as text and parses it itself. When that fails it throws a
+`MalformedUpstreamError` with `notJson` set, the content type and the start of
+the body. `perform` does not retry it, `/health` stays `ok`, and the text tells
+the user to check `GAGGIUINO_URL`. A router page, a captive portal, or another
+device on the machine's old IP address answers this way, and it used to cost
+three requests and end in "the machine may be powered off". `response.json()`
+cannot be used here: on an empty body Bun returns `null` and Node throws, so the
+two runtimes put the same answer in two different classes. A body that breaks
+off part-way still throws from `text()`, so it stays a retried network failure.
 
 `perform()` has no cache. `request()` is the only path that caches, and it only
 sends GET. It stores the body as the machine sent it, under
@@ -1234,8 +1246,9 @@ Gaggiuino API returns values scaled by 10 (e.g., pressure 91 = 9.1 bar). The `no
 
 **The server suite runs on Bun; its coverage run runs on Node.** `apps/server`'s `test` is
 `bun --bun vitest run`. Without `--bun`, `bun run` honours vitest's `#!/usr/bin/env node`
-shebang, so no test ran on the runtime that ships, and the two differ in ways the server
-depends on (an empty 200 body: Bun's `response.json()` returns `null`, Node's throws).
+shebang, so no test ran on the runtime that ships, and the two differ in ways that reach
+the server (an empty 200 body: Bun's `response.json()` returns `null`, Node's throws, which
+is why `jsonReader` parses text itself).
 `test:coverage` stays on Node because V8 coverage is Node-only, so CI's two passes over the
 suite are one per runtime. CI's Node comes from `.tool-versions` via `setup-node`, the same
 major a developer's ratchet run measures on; `.tool-versions`' Bun pin is held to

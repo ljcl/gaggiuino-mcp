@@ -217,6 +217,29 @@ describe("client", () => {
       await expect(client.getStatus()).rejects.toThrow(UpstreamHttpError);
     });
 
+    it("does not retry a 501, the one 5xx that is a definitive answer", async () => {
+      // "Not implemented" does not change on a second asking. The fake
+      // machine answers every write this way.
+      let attempts = 0;
+      mockServer.use(
+        http.post("http://gaggiuino.local/api/profile-select/15", () => {
+          attempts += 1;
+          return HttpResponse.json({ error: "read-only" }, { status: 501 });
+        }),
+      );
+
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        initialDelayMs: 1,
+      });
+
+      await expect(client.selectProfile("15")).rejects.toMatchObject({
+        detail: '{"error":"read-only"}',
+        status: 501,
+      });
+      expect(attempts).toBe(1);
+    });
+
     it("does not retry a 400", async () => {
       let attempts = 0;
       mockServer.use(
@@ -839,6 +862,118 @@ describe("client", () => {
 
       await expect(client.getStatus()).rejects.toThrow(MalformedUpstreamError);
       expect(attempts).toBe(1);
+    });
+
+    describe("a 200 whose body is not JSON", () => {
+      // Something answered, so this is not a machine that may be switched off.
+      // A router page, a captive portal, or another device on the machine's
+      // old IP address answers this way, and asking again gets the same page.
+      afterEach(() => {
+        resetClient();
+      });
+
+      it("is malformed after one attempt, and the machine counts as answering", async () => {
+        let attempts = 0;
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/system/status", () => {
+            attempts += 1;
+            return HttpResponse.html(
+              "<!DOCTYPE html>\n<html>\n  <head><title>Router login</title></head>\n</html>",
+            );
+          }),
+        );
+        resetClient();
+        const client = createClient({
+          baseUrl: "http://gaggiuino.local",
+          initialDelayMs: 1,
+        });
+
+        const error = await client.getStatus().catch((caught) => caught);
+
+        expect(error).toBeInstanceOf(MalformedUpstreamError);
+        expect(error).toMatchObject({
+          detail:
+            "body is not JSON (content-type text/html): <!DOCTYPE html> <html> <head><title>Router login</title></head> </html>",
+          notJson: true,
+          path: "/api/system/status",
+        });
+        expect(attempts).toBe(1);
+        expect(getUpstreamHealth().state).toBe("ok");
+      });
+
+      it("is malformed when the body is empty, on Node as well as Bun", async () => {
+        // Bun's response.json() returns null for an empty body and Node's
+        // throws, so the same answer used to be "malformed" on one runtime
+        // and "unreachable" on the other. `bun run test` and the coverage run
+        // cover one runtime each.
+        let attempts = 0;
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/system/status", () => {
+            attempts += 1;
+            return new HttpResponse(null, { status: 200 });
+          }),
+        );
+        const client = createClient({
+          baseUrl: "http://gaggiuino.local",
+          initialDelayMs: 1,
+        });
+
+        await expect(client.getStatus()).rejects.toMatchObject({
+          detail: "body is empty (no content-type)",
+          name: "MalformedUpstreamError",
+          notJson: true,
+        });
+        expect(attempts).toBe(1);
+      });
+
+      it("quotes only the start of a long page", async () => {
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/shots/1", () =>
+            HttpResponse.text(`<p>${"filler ".repeat(500)}</p>`),
+          ),
+        );
+        const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+        const error = await client.getShotData("1").catch((caught) => caught);
+
+        expect(error).toBeInstanceOf(MalformedUpstreamError);
+        const { detail } = error as MalformedUpstreamError;
+        expect(detail).toMatch(/^body is not JSON \(content-type text\/plain/);
+        expect(detail.endsWith("…")).toBe(true);
+        expect(detail.length).toBeLessThan(300);
+      });
+
+      it("still retries a body that breaks off in the middle", async () => {
+        // A connection that drops part-way through the body is a network
+        // failure, not an answer, so it keeps the unreachable path.
+        let attempts = 0;
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/system/status", () => {
+            attempts += 1;
+            const stream = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('[{"temper'));
+                controller.error(new Error("connection reset"));
+              },
+            });
+            return new HttpResponse(stream, {
+              headers: { "content-type": "application/json" },
+            });
+          }),
+        );
+        resetClient();
+        const client = createClient({
+          baseUrl: "http://gaggiuino.local",
+          initialDelayMs: 1,
+          maxRetries: 2,
+        });
+
+        await expect(client.getStatus()).rejects.toThrow(
+          UpstreamUnreachableError,
+        );
+        expect(attempts).toBe(2);
+        expect(getUpstreamHealth().state).toBe("unreachable");
+      });
     });
 
     it("preserves datapoint fields it does not know about", async () => {

@@ -168,9 +168,14 @@ export const MACHINE_CONFIG_TTL_MS = 30_000;
  * 503 while busy writing a shot to flash, the most common transient failure
  * here — and 408/429 ask to be retried. Every other status is a definitive
  * answer, true of a 404 and a 400 alike.
+ *
+ * 501 Not Implemented is the one 5xx that is definitive. The server says it
+ * does not do this at all, so asking again gets the same answer. Retrying it
+ * cost three requests and 4.5 seconds, and then the user was told the machine
+ * had a fault.
  */
 function isRetriableStatus(status: number): boolean {
-  return status >= 500 || status === 408 || status === 429;
+  return (status >= 500 && status !== 501) || status === 408 || status === 429;
 }
 
 type HttpMethod = "DELETE" | "GET" | "POST";
@@ -556,6 +561,13 @@ function unwrapArray(data: unknown): unknown {
 
 const MAX_ERROR_DETAIL = 200;
 
+/** Cut a piece of a body the machine sent to `MAX_ERROR_DETAIL` characters. */
+function bounded(text: string): string {
+  return text.length > MAX_ERROR_DETAIL
+    ? `${text.slice(0, MAX_ERROR_DETAIL)}…`
+    : text;
+}
+
 /**
  * The machine's own words about why it refused, bounded and best-effort.
  *
@@ -570,13 +582,27 @@ async function readErrorDetail(
 ): Promise<string | undefined> {
   try {
     const text = (await response.text()).trim();
-    if (text === "") return undefined;
-    return text.length > MAX_ERROR_DETAIL
-      ? `${text.slice(0, MAX_ERROR_DETAIL)}…`
-      : text;
+    return text === "" ? undefined : bounded(text);
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The detail for a 200 whose body is not JSON: its content type and a short
+ * piece of the body.
+ *
+ * The piece is what lets a person tell a router's login page from the
+ * machine's own web page. Whitespace is collapsed so an HTML page fits on one
+ * line of a log, and the length is bounded so a whole page never reaches the
+ * model's text.
+ */
+function describeNonJson(contentType: string | null, text: string): string {
+  const type =
+    contentType === null ? "no content-type" : `content-type ${contentType}`;
+  const snippet = text.replace(/\s+/g, " ").trim();
+  if (snippet === "") return `body is empty (${type})`;
+  return `body is not JSON (${type}): ${bounded(snippet)}`;
 }
 
 function describeIssues(error: z.ZodError): string {
@@ -640,19 +666,41 @@ export function createClient(config: ClientConfig) {
    * How a successful response becomes a value.
    *
    * Split out because not every endpoint answers with JSON. `profile-select`
-   * replies with a short ack whose format is a firmware detail, and calling
-   * `.json()` on it would turn a successful selection into a parse failure and
-   * then — since a syntax error is not one of the definitive failures — retry
-   * a request that had already worked.
+   * replies with a short ack whose format is a firmware detail, and parsing it
+   * as JSON would turn a successful selection into a failure.
    */
   type BodyReader<T> = (response: Response, path: string) => Promise<T>;
 
   /**
-   * For JSON endpoints. It reads the body and does not check it: `request`
-   * runs the schema, so that the cache can hold the body as the machine sent
-   * it.
+   * For JSON endpoints. It parses the body and does not check its shape:
+   * `request` runs the schema, so that the cache can hold the body as the
+   * machine sent it.
+   *
+   * It reads text and parses it here, not with `response.json()`, for two
+   * reasons. A 200 whose body is not JSON is an answer, not a network failure.
+   * A router page, a captive portal, or another device on the machine's old IP
+   * address all answer this way, and asking again gets the same page. So the
+   * failure is a `MalformedUpstreamError`, which `perform` does not retry, and
+   * `/health` stays "ok" because something did answer. The second reason is
+   * the two runtimes: on an empty body Bun's `response.json()` returns `null`
+   * and Node's throws, so the same answer used to be "malformed" on one and
+   * "unreachable" on the other. `JSON.parse("")` throws on both.
+   *
+   * A body that fails in the middle of the stream still throws from `text()`.
+   * That is a network failure, and it is still retried.
    */
-  const jsonReader: BodyReader<unknown> = (response) => response.json();
+  const jsonReader: BodyReader<unknown> = async (response, path) => {
+    const text = await response.text();
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new MalformedUpstreamError(
+        path,
+        describeNonJson(response.headers.get("content-type"), text),
+        true,
+      );
+    }
+  };
 
   /** For endpoints whose whole answer is the status code. */
   const statusReader: BodyReader<void> = async (response) => {
@@ -665,13 +713,12 @@ export function createClient(config: ClientConfig) {
    * For a write whose answer is worth reading but must never fail the call.
    *
    * `statusReader`'s reasoning one step further. The JSON path the reads use
-   * (`jsonReader`, then `request`'s schema check) is wrong here in two ways:
-   * `response.json()` on a non-JSON ack throws a `SyntaxError`, which
-   * is not a `MalformedUpstreamError` and so falls through to the unreachable
-   * branch — "the machine may be powered off", said about a machine that has
-   * just saved a profile — and a schema mismatch would fail a call that already
-   * changed the machine. So the body is best-effort: the new id when the machine
-   * sends one, an empty record when it does not, and the caller says which.
+   * (`jsonReader`, then `request`'s schema check) is wrong here: a non-JSON
+   * ack and a schema mismatch both fail the call, and by then the call has
+   * already changed the machine. A failed upload tells the caller the profile
+   * may not be saved, which is the answer that leads to a second copy. So the
+   * body is best-effort: the new id when the machine sends one, an empty record
+   * when it does not, and the caller says which.
    */
   const createdProfileReader: BodyReader<CreatedProfile> = async (response) => {
     const text = await response.text();
@@ -735,6 +782,9 @@ export function createClient(config: ClientConfig) {
 
         return await read(response, path);
       } catch (error) {
+        // The machine answered with a body a reader could not parse. That is
+        // a definitive answer, and asking again gets the same bytes.
+        if (error instanceof MalformedUpstreamError) throw error;
         if (error instanceof UpstreamHttpError) {
           if (!isRetriableStatus(error.status)) throw error;
           lastHttpError = error;

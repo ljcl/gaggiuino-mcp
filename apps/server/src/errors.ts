@@ -55,10 +55,11 @@ export class UpstreamHttpError extends Error {
      * `POST /api/profile` answers a rejected profile with a plain-text reason
      * (`docs/upstream/rest-api.md` L96: 422 for bad or incomplete JSON, 500 if
      * it could not be persisted), and that reason is the only thing telling a
-     * caller which field to fix. Never interpreted here — `describeUpstreamError`
-     * deliberately ignores it, because its generic text is embedded verbatim
-     * into `list_profiles` output and asserted on. The one tool that can act on
-     * it reads it directly.
+     * caller which field to fix. Never interpreted here. `describeUpstreamError`
+     * quotes it only for a 501, where the status alone tells the user nothing.
+     * Its other branches leave it out, because their text is embedded verbatim
+     * into `list_profiles` output and asserted on. The tools that can act on it
+     * read it directly.
      */
     readonly detail?: string,
   ) {
@@ -72,6 +73,12 @@ export class MalformedUpstreamError extends Error {
   constructor(
     readonly path: string,
     readonly detail: string,
+    /**
+     * True when the body was not JSON at all, as opposed to JSON of the wrong
+     * shape. The machine answers its reads in JSON. So a body that is not JSON
+     * more likely came from a different device on the machine's address.
+     */
+    readonly notJson = false,
   ) {
     super(`Malformed response from ${path}: ${detail}`);
     this.name = "MalformedUpstreamError";
@@ -119,10 +126,20 @@ export function describeUpstreamError(
     if (error.status === 404) {
       return `The Gaggiuino machine has no endpoint at ${error.path} (HTTP 404). This usually means the machine is running a firmware version that does not expose it.`;
     }
+    if (error.status === 501) {
+      // A definitive answer, so the client does not retry it, and the text
+      // must not tell the caller to. The status alone says nothing the user
+      // can act on, so the machine's own words go with it.
+      const machineSaid = error.detail ? ` It said: ${error.detail}` : "";
+      return `The Gaggiuino machine does not support ${error.path} (HTTP 501), so it did nothing.${machineSaid} Retrying will not help.`;
+    }
     return `The Gaggiuino machine returned HTTP ${error.status} (${error.statusText}) for ${error.path}. This is a fault on the machine side, not a bad request. Ask the user to check the machine, then retry.`;
   }
 
   if (error instanceof MalformedUpstreamError) {
+    if (error.notJson) {
+      return `Something at ${machineUrl} answered ${error.path}, but not with JSON: ${error.detail}. The Gaggiuino answers in JSON, so this is probably a different device or web page on that address, such as a router page, a captive portal, or another device that now has the machine's IP address. Ask the user to check that GAGGIUINO_URL is the Gaggiuino's own address. If it is, the machine may be mid-reboot, and retrying may help.`;
+    }
     return `The Gaggiuino machine returned a response for ${error.path} that this server could not understand: ${error.detail}. The machine may be mid-reboot, or running firmware this server does not support. Retrying may help; if it does not, this is a bug worth reporting.`;
   }
 

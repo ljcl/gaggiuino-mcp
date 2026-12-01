@@ -1475,9 +1475,34 @@ describe("tool dispatch", () => {
         expect(selected).toEqual(["15"]);
       });
 
+      it("answers a 501 at once, with the machine's own reason", async () => {
+        // The fake machine refuses every write this way. One request, and the
+        // reason, instead of three requests and "check the machine, then
+        // retry".
+        machineHolding([{ id: "15", name: "Zer0" }]);
+        let posts = 0;
+        mockServer.use(
+          http.post("http://gaggiuino.local/api/profile-select/15", () => {
+            posts += 1;
+            return HttpResponse.json(
+              { error: "The fake Gaggiuino is read-only." },
+              { status: 501 },
+            );
+          }),
+        );
+
+        const result = await handleToolCall("select_profile", {
+          profile_id: "15",
+        });
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain("The fake Gaggiuino is read-only.");
+        expect(result.text).toContain("Retrying will not help");
+        expect(posts).toBe(1);
+      });
+
       it("accepts an ack that is not JSON", async () => {
-        // The reply format is a firmware detail. Parsing it would turn a
-        // successful selection into a failure, and then retry it.
+        // The reply format is a firmware detail. Parsing it as JSON would turn
+        // a successful selection into a failure.
         const selected = machineHolding([{ id: "15", name: "Zer0" }]);
         mockServer.use(
           http.post("http://gaggiuino.local/api/profile-select/15", () => {
@@ -2132,6 +2157,22 @@ describe("tool dispatch", () => {
       const result = await handleToolCall("get_status", {});
       expect(result.isError).toBe(true);
       expect(result.text).toContain("Could not reach the Gaggiuino machine");
+    });
+
+    it("maps a web page on the machine's address to a check-the-URL result", async () => {
+      // Another device answered. Telling the user the machine may be off
+      // sends them to check the one thing that is not wrong.
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/system/status", () =>
+          HttpResponse.html("<html><title>Router login</title></html>"),
+        ),
+      );
+      const result = await handleToolCall("get_status", {});
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("not with JSON");
+      expect(result.text).toContain("Router login");
+      expect(result.text).toContain("GAGGIUINO_URL");
+      expect(result.text).not.toContain("Could not reach");
     });
 
     describe("naming the machine", () => {
