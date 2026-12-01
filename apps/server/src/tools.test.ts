@@ -2436,6 +2436,55 @@ describe("tool dispatch", () => {
       expect(primary).toBe(1);
       expect(comparison).toBe(1);
     });
+
+    it("costs one fetch per shot when the app asks while this tool is still fetching", async () => {
+      // The host sends the app its tool input before this tool's result, so
+      // the app's reads overlap this tool's. Nothing is in the cache yet, so
+      // only sharing the request in flight folds them.
+      const requests = { comparison: 0, primary: 0 };
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let comparisonArrived = () => {};
+      const appIsWaiting = new Promise<void>((resolve) => {
+        comparisonArrived = resolve;
+      });
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/shots/1706547890", async () => {
+          requests.primary += 1;
+          await released;
+          return HttpResponse.json([mockShotData]);
+        }),
+        http.get("http://gaggiuino.local/api/shots/1706547894", async () => {
+          requests.comparison += 1;
+          comparisonArrived();
+          await released;
+          return HttpResponse.json([mockShotWithTimeStop]);
+        }),
+      );
+
+      const calls = Promise.all([
+        handleToolCall("view_shot_graph", {
+          compare_shot_id: "1706547894",
+          shot_id: "1706547890",
+        }),
+        handleToolCall("get_shot_raw_json", { shot_id: "1706547890" }),
+        handleToolCall("get_shot_raw_json", { shot_id: "1706547894" }),
+      ]);
+      // The app's last read has reached the machine, so all three calls are
+      // out before either shot comes back.
+      await appIsWaiting;
+      release();
+      const results = await calls;
+
+      expect(results.map(({ isError }) => isError)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(requests).toEqual({ comparison: 1, primary: 1 });
+    });
   });
 
   describe("get_shot_raw_json", () => {

@@ -292,6 +292,28 @@ type of a hit comes from a schema, not from a cast, and each caller gets its own
 copy. It costs tens of microseconds for a whole shot. A write's eviction names
 the GET key, because that is the entry the read stored.
 
+**Concurrent identical reads share one request.** The cache folds a read that
+comes after another one. It cannot fold a read that overlaps it, and the shot
+graph makes those by design: the host sends the app its tool input before the
+tool's result, so the app asks for a shot while `view_shot_graph` is still
+fetching it. On a device that serves one request at a time, each duplicate is a
+whole round trip. So `request()` keeps an `inFlight` map by the same
+`cacheKey`, and a second caller waits for the request already out. Four rules
+hold:
+
+- **Only a read with a TTL is shared.** `/api/system/status` sends a request
+  per call. A caller that joined a request sent before it called could get a
+  reading from before a write it had just seen finish, and `delete_profile`'s
+  selected-profile guard reads status that way. Writes are never shared.
+- **One request is one observation.** `perform()` runs once, so
+  `recordUpstream` and the unreachable window move once, whatever the number of
+  callers. A joiner adds nothing, for the same reason a cache hit adds nothing.
+  A failure rejects every caller and stores nothing.
+- **The request stores its own body**, not one of its callers, and only a body
+  that passes the schema. Each caller still parses its own copy.
+- **An entry is also the right to store, and an eviction takes it away.** See
+  the next two paragraphs.
+
 **A write this server performs invalidates the cache the write invalidated.**
 `createProfile` drops `/api/profiles/all` in a `finally`, not on success, and the
 failure path is the reason. The TTL cannot cover this: thirty seconds is "edited
@@ -306,10 +328,11 @@ both fail without the eviction.
 
 Deleting the entry is not enough on its own. A read that started before the
 write can finish after it, and it would then store the list from before the
-write. So `evict()` also counts evictions per key. A read notes the count before
-it fetches, and stores its body only if the count has not moved. Its own caller
-still gets the body. `client.test.ts` holds a read in flight across an upload
-and across a delete, and both tests fail without the count.
+write. So `evict()` also removes the key's `inFlight` entry, and a request
+stores its body only while it is still that entry. Its callers still get the
+body. A read that starts after the write sends its own request and does not join
+the old one. `client.test.ts` holds a read in flight across an upload and across
+a delete, and both tests fail without the check.
 
 ### Shot ids have gaps
 

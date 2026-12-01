@@ -25,13 +25,14 @@
  * | `GET /api/profiles/all` | §2 L32-34 | `MACHINE_CONFIG_TTL_MS`, `unwrap: false` |
  * | `GET /api/profile/*` | §2 L46-74 | `MACHINE_CONFIG_TTL_MS` |
  * | `GET /api/settings` | §4 L106-122 | `MACHINE_CONFIG_TTL_MS` |
- * | `GET /api/system/status` | §3 L100-102 | deliberately uncached |
+ * | `GET /api/system/status` | §3 L100-102 | deliberately uncached and unshared |
  * | `GET /api/maintenance` | §5 L467-484 | `MACHINE_CONFIG_TTL_MS` |
  * | `POST /api/profile-select/*` | §2 L36-39 | none; id in the path, no body |
  * | `DELETE /api/profile-select/*` | §2 L41-44 | none; **never retried** |
  * | `POST /api/profile` | §2 L77-96 | none; body, and **never retried** |
  *
- * The reference spells ids as a wildcard `*` rather than `{id}`.
+ * The reference spells ids as a wildcard `*` rather than `{id}`. A GET with a
+ * TTL is also shared: concurrent callers wait for one request (`inFlight`).
  *
  * ### What this client deliberately does not call
  *
@@ -726,25 +727,32 @@ export function createClient(config: ClientConfig) {
   const cache = createCache<unknown>({ maxEntries: cacheMaxEntries, now });
 
   /**
-   * How many times a write has evicted each key, by `cacheKey`.
+   * Cacheable reads that are on their way to the machine, by `cacheKey`.
    *
-   * A read notes the count before it fetches, and stores its body only if the
-   * count has not moved by the time the body arrives. Deleting the entry alone
-   * is not enough. A read that started before the write can finish after it,
-   * and it would then store a body from before the write. For the profile
-   * list, the next `list_profiles` call, which is the check a failed write
-   * tells the caller to make, would answer from that body.
+   * A second caller for the same key waits for the request already out and
+   * does not send its own. The machine serves one request at a time, so each
+   * duplicate cost a whole round trip. The shot graph makes them by design: the
+   * host sends the app its tool input before the tool's result, so the app asks
+   * for a shot while `view_shot_graph` is still fetching it. Models also call
+   * tools in parallel.
    *
-   * A key gets an entry only when a write evicts it, so the map holds the
-   * profile list and one key for each profile this process deleted.
+   * An entry is also the right to store. A request stores its body only while
+   * it is still the entry for its key, and `evict` removes the entry. So a read
+   * that started before a write and finished after it does not store a body
+   * from before the write. Without that, the next `list_profiles` call, which
+   * is the check a failed write tells the caller to make, would answer from
+   * that body.
    */
-  const evictions = new Map<string, number>();
+  const inFlight = new Map<string, Promise<unknown>>();
 
-  /** Drop what a read stored for `path`, and stop a read in flight storing it. */
+  /**
+   * Drop what a read stored for `path`. Also drop the read in flight for it, so
+   * no caller joins that read and it does not store its body.
+   */
   function evict(path: string): void {
     const key = cacheKey("GET", path);
     cache.delete(key);
-    evictions.set(key, (evictions.get(key) ?? 0) + 1);
+    inFlight.delete(key);
   }
 
   /**
@@ -752,7 +760,9 @@ export function createClient(config: ClientConfig) {
    * `undefined` before that, and again once the machine answers.
    *
    * Only `perform` reads or writes it. A cache hit never reaches `perform`,
-   * so a hit neither starts the window nor ends it.
+   * so a hit neither starts the window nor ends it. A caller that joins a
+   * request in flight does not reach `perform` either: that request moves the
+   * window once, for all its callers.
    */
   let unreachableAt: number | undefined;
 
@@ -985,6 +995,46 @@ export function createClient(config: ClientConfig) {
   }
 
   /**
+   * The body for a cacheable GET: the request already in flight for `key`, or
+   * a new one that later callers can join.
+   *
+   * The request stores its body itself, not through one of its callers, so
+   * no caller has to stay for the body to be stored. It stores only a body
+   * that `storable` accepts, and only while it is still the entry for `key`.
+   *
+   * Every caller of a shared request gets the same outcome, and `perform` runs
+   * once. So the request reaches the machine once, `recordUpstream` runs once,
+   * and the unreachable window moves once. A joiner adds no observation of its
+   * own, for the same reason a cache hit adds none.
+   */
+  function shareRead(
+    key: string,
+    path: string,
+    ttlMs: number,
+    storable: (body: unknown) => boolean,
+  ): Promise<unknown> {
+    const pending = inFlight.get(key);
+    if (pending !== undefined) return pending;
+
+    const flight: Promise<unknown> = perform(path, jsonReader)
+      .then((body) => {
+        // If a write evicted this key while the request was out, the entry is
+        // gone. The body may be from before the write, so its callers get it
+        // and the cache does not.
+        if (inFlight.get(key) === flight && storable(body)) {
+          cache.set(key, body, ttlMs);
+        }
+        return body;
+      })
+      .finally(() => {
+        // After an eviction, the entry may be a newer request for the key.
+        if (inFlight.get(key) === flight) inFlight.delete(key);
+      });
+    inFlight.set(key, flight);
+    return flight;
+  }
+
+  /**
    * A GET whose answer is JSON, checked against `schema`, and served from
    * cache for `ttlMs` when one is given.
    *
@@ -995,6 +1045,14 @@ export function createClient(config: ClientConfig) {
    * type. The parse costs tens of microseconds for a whole shot; the round
    * trip it saves costs a second. It also gives each caller its own copy, so a
    * caller that changes its result cannot change what the next caller gets.
+   * A caller that joined a request in flight parses its own copy too.
+   *
+   * Only a read with `ttlMs` is shared. A read without one, which today is
+   * only `/api/system/status`, sends its own request every time. Its tool
+   * promises a reading taken after the call. A caller that joined a request
+   * sent before it called could get a reading from before a write it had just
+   * seen finish, such as a `select_profile`. The guard in `delete_profile`
+   * reads the selected profile this way and must not get that.
    */
   async function request<T>(
     path: string,
@@ -1002,32 +1060,33 @@ export function createClient(config: ClientConfig) {
     { ttlMs, unwrap = true }: ReadOptions = {},
   ): Promise<T> {
     const key = cacheKey("GET", path);
+    const check = (body: unknown) =>
+      schema.safeParse(unwrap ? unwrapArray(body) : body);
+
     // Deliberately no `recordUpstream("ok")` on a hit. A cache hit says the
     // machine answered *once*, not that it is answering now, and /health
     // exists to answer exactly that question — reporting a machine as up
     // because we still remember its last shot would make the endpoint lie for
     // as long as the TTL.
     const cached = ttlMs === undefined ? undefined : cache.get(key);
-    const evicted = evictions.get(key);
-    const body =
-      cached === undefined ? await perform(path, jsonReader) : cached;
+    let body: unknown;
+    if (cached !== undefined) {
+      body = cached;
+    } else if (ttlMs === undefined) {
+      body = await perform(path, jsonReader);
+    } else {
+      // A body that fails its schema is not stored. The next call asks the
+      // machine again, as it did before reads were shared.
+      body = await shareRead(key, path, ttlMs, (sent) => check(sent).success);
+    }
 
     // Thrown here, after `perform` has returned, so a body that fails its
     // schema is never retried. That is a definitive answer: the machine is
     // running firmware this server does not understand, and asking it again
     // produces the same bytes.
-    const parsed = schema.safeParse(unwrap ? unwrapArray(body) : body);
+    const parsed = check(body);
     if (!parsed.success) {
       throw new MalformedUpstreamError(path, describeIssues(parsed.error));
-    }
-    // A write evicted this key while the request was out. The body may be
-    // from before the write, so this caller gets it and the cache does not.
-    if (
-      cached === undefined &&
-      ttlMs !== undefined &&
-      evictions.get(key) === evicted
-    ) {
-      cache.set(key, body, ttlMs);
     }
     return parsed.data;
   }
@@ -1170,8 +1229,9 @@ export function createClient(config: ClientConfig) {
         // duplicate that `maxAttempts: 1` exists to prevent.
         //
         // `evict` names the GET key, not POST: the entry to drop is the one the
-        // read stored. It also stops a list read that is still in flight from
-        // storing a list from before the upload.
+        // read stored. It also drops a list read that is still in flight, so
+        // that read does not store a list from before the upload, and no read
+        // that starts after the upload joins it.
         evict("/api/profiles/all");
       }
     },

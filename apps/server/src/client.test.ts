@@ -1,4 +1,4 @@
-import { delay, HttpResponse, http, type JsonBodyType } from "msw";
+import { delay, HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mockMachineStatus,
@@ -25,6 +25,36 @@ import {
   UpstreamUnreachableError,
 } from "./errors";
 import { mockServer } from "./test-setup";
+
+/**
+ * A GET that a test holds in flight. The answer is taken when the request
+ * arrives, so it is what the machine held then. Only the first request waits,
+ * and it waits until the test calls `release`. So a read stays in flight for as
+ * long as the test wants, with no timer.
+ */
+function heldRead(url: string, answer: () => Response) {
+  const read = { requests: 0 };
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let signalArrival = () => {};
+  const arrived = new Promise<void>((resolve) => {
+    signalArrival = resolve;
+  });
+  mockServer.use(
+    http.get(url, async () => {
+      read.requests += 1;
+      const response = answer();
+      if (read.requests === 1) {
+        signalArrival();
+        await released;
+      }
+      return response;
+    }),
+  );
+  return { arrived, read, release };
+}
 
 describe("client", () => {
   describe("getStatus", () => {
@@ -1119,35 +1149,6 @@ describe("client", () => {
       },
     );
 
-    /**
-     * A GET that the machine answers with what it held when the request
-     * arrived, but only once the test releases it. So the read is in flight
-     * for as long as the test wants, with no timer.
-     */
-    function heldRead(url: string, holding: () => JsonBodyType) {
-      const read = { arrived: 0, requests: 0 };
-      let release = () => {};
-      const released = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let signalArrival = () => {};
-      const arrived = new Promise<void>((resolve) => {
-        signalArrival = resolve;
-      });
-      mockServer.use(
-        http.get(url, async () => {
-          read.requests += 1;
-          const snapshot = holding();
-          if (read.requests === 1) {
-            signalArrival();
-            await released;
-          }
-          return HttpResponse.json(snapshot);
-        }),
-      );
-      return { arrived, read, release };
-    }
-
     it.each(outcomes)(
       "does not let a list read that outlived an upload that %s store its list",
       async (_, answer) => {
@@ -1157,7 +1158,7 @@ describe("client", () => {
         let listed = [{ id: "15", name: "Zer0" }];
         const { arrived, read, release } = heldRead(
           "http://gaggiuino.local/api/profiles/all",
-          () => listed,
+          () => HttpResponse.json(listed),
         );
         mockServer.use(
           http.post("http://gaggiuino.local/api/profile", () => {
@@ -1190,7 +1191,7 @@ describe("client", () => {
         let held = mockProfileDefinition;
         const { arrived, read, release } = heldRead(
           "http://gaggiuino.local/api/profile/15",
-          () => held,
+          () => HttpResponse.json(held),
         );
         mockServer.use(
           http.delete("http://gaggiuino.local/api/profile-select/15", () => {
@@ -1216,7 +1217,7 @@ describe("client", () => {
       // Deleting profile 27 says nothing about profile 15's definition.
       const { arrived, read, release } = heldRead(
         "http://gaggiuino.local/api/profile/15",
-        () => mockProfileDefinition,
+        () => HttpResponse.json(mockProfileDefinition),
       );
       mockServer.use(
         http.delete("http://gaggiuino.local/api/profile-select/27", () =>
@@ -1233,6 +1234,157 @@ describe("client", () => {
       await client.getProfileDefinition("15");
 
       expect(read.requests).toBe(1);
+    });
+  });
+
+  describe("sharing a read in flight", () => {
+    // The machine serves one request at a time, so a second request for the
+    // same thing costs a whole round trip. The shot graph asks for a shot
+    // while view_shot_graph is still fetching it.
+    const shotUrl = "http://gaggiuino.local/api/shots/1706547890";
+    const shotId = "1706547890";
+
+    it("sends one request for two callers of the same shot", async () => {
+      const { read, release } = heldRead(shotUrl, () =>
+        HttpResponse.json([mockShotData]),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      const both = Promise.all([
+        client.getShotData(shotId),
+        client.getShotData(shotId),
+      ]);
+      release();
+      const [first, second] = await both;
+
+      expect(read.requests).toBe(1);
+      expect(second).toEqual(first);
+      // Each caller parses its own copy, as it does from the cache.
+      expect(second).not.toBe(first);
+    });
+
+    it("rejects every caller of a request that fails, and stores nothing", async () => {
+      const { read, release } = heldRead(shotUrl, () =>
+        HttpResponse.json({ error: "gone" }, { status: 404 }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      const both = Promise.allSettled([
+        client.getShotData(shotId),
+        client.getShotData(shotId),
+      ]);
+      release();
+      const results = await both;
+
+      expect(read.requests).toBe(1);
+      for (const result of results) {
+        expect(result).toMatchObject({
+          reason: expect.any(UpstreamHttpError),
+          status: "rejected",
+        });
+      }
+      await client.getShotData(shotId).catch(() => undefined);
+      expect(read.requests).toBe(2);
+    });
+
+    it("stores nothing when the shared body fails its schema", async () => {
+      // As before sharing: the next call asks the machine again.
+      const { read, release } = heldRead(shotUrl, () => HttpResponse.json([]));
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      const both = Promise.allSettled([
+        client.getShotData(shotId),
+        client.getShotData(shotId),
+      ]);
+      release();
+      const results = await both;
+
+      expect(read.requests).toBe(1);
+      for (const result of results) {
+        expect(result).toMatchObject({
+          reason: expect.any(MalformedUpstreamError),
+          status: "rejected",
+        });
+      }
+      await client.getShotData(shotId).catch(() => undefined);
+      expect(read.requests).toBe(2);
+    });
+
+    it("runs one retry ladder for two callers when the machine is off", async () => {
+      // One request is one observation. Without sharing, both callers ran
+      // the whole ladder at once against a machine that is off.
+      let requests = 0;
+      mockServer.use(
+        http.get(shotUrl, () => {
+          requests += 1;
+          return HttpResponse.error();
+        }),
+      );
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        initialDelayMs: 1,
+      });
+
+      const [first, second] = await Promise.allSettled([
+        client.getShotData(shotId),
+        client.getShotData(shotId),
+      ]);
+
+      expect(requests).toBe(3);
+      expect(first).toMatchObject({
+        reason: expect.any(UpstreamUnreachableError),
+        status: "rejected",
+      });
+      expect(second).toEqual(first);
+    });
+
+    it("still sends a request per call for machine status", async () => {
+      // get_status promises a reading taken after the call. A request sent
+      // before the call could be from before a write the caller saw finish.
+      const { read, release } = heldRead(
+        "http://gaggiuino.local/api/system/status",
+        () => HttpResponse.json([mockMachineStatus]),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      const both = Promise.all([client.getStatus(), client.getStatus()]);
+      release();
+      await both;
+
+      expect(read.requests).toBe(2);
+    });
+
+    it("does not let a read that starts after a write join a read from before it", async () => {
+      let listed = [{ id: "15", name: "Zer0" }];
+      const { arrived, read, release } = heldRead(
+        "http://gaggiuino.local/api/profiles/all",
+        () => HttpResponse.json(listed),
+      );
+      mockServer.use(
+        http.post("http://gaggiuino.local/api/profile", () => {
+          listed = [...listed, { id: "4", name: "New" }];
+          return HttpResponse.json({ id: 4 });
+        }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+      const names = (profiles: Array<{ name?: string }>) =>
+        profiles.map(({ name }) => name);
+
+      const before = client.getMachineProfiles();
+      await arrived;
+      await client.createProfile(mockProfileDefinition);
+      const after = client.getMachineProfiles();
+      // Its own request, not the one from before the write, which is still
+      // held.
+      await vi.waitFor(() => expect(read.requests).toBe(2));
+      expect(names(await after)).toEqual(["Zer0", "New"]);
+
+      release();
+      expect(names(await before)).toEqual(["Zer0"]);
+      // The read from after the write stored its list. The read from before
+      // it finished last and did not replace that list.
+      expect(names(await client.getMachineProfiles())).toEqual(["Zer0", "New"]);
+      expect(read.requests).toBe(2);
     });
   });
 
