@@ -8,22 +8,34 @@ export interface ShotDatapoints {
   pumpFlow?: number[];
   targetPressure?: number[];
   targetPumpFlow?: number[];
-  [key: string]: number[] | undefined;
+  /**
+   * Any other key, such as `targetTemperature`. The app does not read it, so
+   * nothing checks it, and a new key from the server cannot stop the chart.
+   */
+  [key: string]: unknown;
 }
 
 export interface ShotProfile {
-  name: string;
+  name?: string;
   waterTemperature?: number;
   globalStopConditions?: {
     weight?: number;
     time?: number;
   };
-  phases: Array<{
-    type: string;
+  phases?: Array<{
+    type?: string;
     stopConditions?: Record<string, number>;
   }>;
 }
 
+/**
+ * The shot the server sends as `get_shot_raw_json` and `get_previous_shot_json`.
+ *
+ * It declares what `apps/server`'s `ShotDataSchema` guarantees, and no more:
+ * `profile.name` and `profile.phases` are optional there, so they are optional
+ * here. `checkShotData` in `./shotData` checks every field these interfaces
+ * declare. Add a field here, and add its check there.
+ */
 export interface ShotData {
   id: string;
   duration: number;

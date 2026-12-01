@@ -14,11 +14,20 @@ export {
   widthFromHost,
 } from "./host/layoutMode";
 export {
+  checkArray,
+  checkNumber,
+  checkObject,
+  checkString,
+  childPath,
+  ShapeError,
+} from "./host/shape";
+export {
   describeToolError,
   firstTextBlock,
   MalformedToolResultError,
   readToolJson,
   ServerToolError,
+  type ToolJsonCheck,
 } from "./host/toolResult";
 export {
   type DisplayModeControl,

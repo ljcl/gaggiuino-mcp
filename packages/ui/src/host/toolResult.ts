@@ -1,4 +1,5 @@
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ShapeError } from "./shape";
 
 /**
  * A tool result the server deliberately flagged with `isError`.
@@ -14,13 +15,24 @@ export class ServerToolError extends Error {
   }
 }
 
-/** The tool succeeded but its payload was not the document the app expected. */
+/**
+ * The tool succeeded but its payload was not the document the app expected.
+ *
+ * The server did not write this message, so it says only what the app saw: no
+ * content, no JSON, or a value that is wrong at `path`.
+ */
 export class MalformedToolResultError extends Error {
   constructor(
     readonly toolName: string,
     detail: string,
+    /** Where the document is wrong. Undefined when it was not JSON at all. */
+    readonly path?: string,
   ) {
-    super(`${toolName} returned a response this app could not read: ${detail}`);
+    super(
+      path === undefined
+        ? `${toolName} returned a response this app could not read: ${detail}`
+        : `${toolName} returned a response with an unexpected shape: ${detail}`,
+    );
     this.name = "MalformedToolResultError";
   }
 }
@@ -32,12 +44,27 @@ export function firstTextBlock(result: CallToolResult): string | undefined {
 }
 
 /**
+ * Checks a parsed document and returns it typed. It throws `ShapeError` at the
+ * first value that is wrong. Build one from the checks in `./shape`.
+ */
+export type ToolJsonCheck<T> = (value: unknown) => T;
+
+/**
  * Read a tool result whose text block is a JSON document.
  *
+ * `check` is required. Without it the document would reach the app with a type
+ * that nothing proved, and a missing field would surface as "NaN" on screen or
+ * as an exception inside render.
+ *
  * @throws {ServerToolError} when the server flagged the result as an error
- * @throws {MalformedToolResultError} when the payload is missing or not JSON
+ * @throws {MalformedToolResultError} when the payload is missing, is not JSON,
+ * or fails `check`
  */
-export function readToolJson<T>(result: CallToolResult, toolName: string): T {
+export function readToolJson<T>(
+  result: CallToolResult,
+  toolName: string,
+  check: ToolJsonCheck<T>,
+): T {
   const text = firstTextBlock(result);
 
   if (result.isError) {
@@ -50,10 +77,22 @@ export function readToolJson<T>(result: CallToolResult, toolName: string): T {
     throw new MalformedToolResultError(toolName, "the response had no content");
   }
 
+  let document: unknown;
   try {
-    return JSON.parse(text) as T;
+    document = JSON.parse(text);
   } catch {
     throw new MalformedToolResultError(toolName, "the response was not JSON");
+  }
+
+  try {
+    return check(document);
+  } catch (error) {
+    // Only a `ShapeError` is a verdict on the document. Anything else a check
+    // throws is a bug in the check, so it propagates as it is.
+    if (error instanceof ShapeError) {
+      throw new MalformedToolResultError(toolName, error.message, error.path);
+    }
+    throw error;
   }
 }
 

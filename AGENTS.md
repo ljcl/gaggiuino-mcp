@@ -125,7 +125,10 @@ annotations, and the handler. Nothing about a tool is declared twice.
   raw/UI/prose tools are text-only by design. `get_shot_raw_json` and
   `get_previous_shot_json` in particular must keep returning a JSON **text**
   block — the shot-graph app parses both with `readToolJson`
-  (`packages/ui/src/host/toolResult.ts`).
+  (`packages/ui/src/host/toolResult.ts`) and checks the document with
+  `checkShotData`, which applies `ShotDataSchema`'s rules. A field that schema
+  stops requiring must stop being required in `checkShotData` too, or the
+  chart refuses real shots.
   `get_machine_settings` is text-only *deliberately*: which knobs a firmware
   build exposes is its own decision, and a schema modelling the known ones would
   drop the field a user asking about a new setting is asking about.
@@ -1179,6 +1182,7 @@ cannot render in a story.
 | `useDisplayMode` | `requestDisplayMode`, gated on the host's `availableDisplayModes` |
 | `useModelContextSync` | Debounced, deduplicated `updateModelContext`, plus `flush` to send one now |
 | `toolResult.ts` | `readToolJson` / `describeToolError` — the only place a tool result is read |
+| `shape.ts` | `checkObject`, `checkNumber` and the other checks a `readToolJson` caller builds its document check from, and `ShapeError` |
 | `download.ts` | `canDownloadFiles`, `downloadTextFile`, `toCsv` |
 | `layoutMode.ts` | Pure mobile-detection signals, unit-tested |
 
@@ -1188,7 +1192,10 @@ Three rules the shell exists to enforce:
   carrying the server's own text, and `describeToolError` passes it through
   untouched. The server writes its diagnostics to be actionable ("the machine
   may be powered off"); replacing them with "Failed to load shot data" throws
-  that away.
+  that away. A document the app cannot read is the one case the app words
+  itself, because the server did not see the fault. That message says what the
+  app saw and nothing more: no content, not JSON, or an unexpected shape with
+  the path that is wrong.
 - **Every host capability is gated before it is offered.** Fullscreen renders
   only when `availableDisplayModes` includes it; export only when the host
   advertises `downloadFile`. A button that silently does nothing is worse than
@@ -1201,6 +1208,35 @@ Three rules the shell exists to enforce:
 as from `host-context-changed`. This is load-bearing: hosts send
 `availableDisplayModes` in the initialize result and may never send it again,
 so an app that only listens for the notification never offers fullscreen.
+
+### Every document is checked where it is read
+
+`readToolJson` takes a required `check`, and nothing else turns tool-result JSON
+into a typed value. Before the check, a shot with no `duration` drew "NaN g in
+NaN s", and a shot with no `profile` threw inside render and blanked the card.
+Four things are load-bearing:
+
+- **The checks are hand-written.** A schema library would do the same job, but
+  its runtime would ship in a single-file bundle that the host loads on every
+  render and that the bundle budget holds. `shape.ts` gives four small checks
+  and a path helper, and `checkShotData` (`packages/shot-graph/src/shotData.ts`)
+  builds the shot check from them.
+- **`checkShotData` applies `ShotDataSchema`'s rule to each field.** `id`,
+  `duration`, `datapoints` and `profile` are required. Every other declared
+  field may be absent, but if it is present it must have its type. Keys the type
+  does not declare are kept and not checked, so a new series from the server
+  cannot stop the chart. A sample sent as a string is refused. Arithmetic
+  coerces `"0"`, but `phases.ts` tests a flow target with `=== 0`, so a
+  fill-to-extraction boundary would quietly disappear. `ShotData` declares
+  `profile.name` and `profile.phases` optional, as the schema does, so the type
+  promises only what the check proved.
+- **The compiler holds the check to the type.** `SERIES` is a record keyed by
+  every series `ShotDatapoints` names, so a series added to the type and not to
+  the check fails `tsc`.
+- **Only a `ShapeError` is a verdict on the document.** Any other error a check
+  throws is a bug in the check, and `readToolJson` lets it through unchanged.
+  Reporting it as a bad document would send the reader to the server for a
+  fault in the app.
 
 ### Stories run the whole app against a fake host
 
@@ -1402,8 +1438,8 @@ Where an assertion lives depends on what it needs, not on which package it is in
   visibility callback in `ShotGraph`, and the host hooks (through the fake host in
   `ShotGraphApp.stories.tsx`) are `play` functions for exactly this reason.
 - **Pure functions with no DOM** run under a plain `vitest run`. `packages/ui` and
-  `packages/shot-graph` each have one, covering `layoutMode`, `toolResult`, `download`, `csv`,
-  `contextSummary`, and `a11y` (the generated chart name and description). This is not a second
+  `packages/shot-graph` each have one, covering `layoutMode`, `toolResult`, `shape`, `download`,
+  `csv`, `shotData`, `contextSummary`, and `a11y` (the generated chart name and description). This is not a second
   test runner — it is the same vitest the story tests and `apps/server` already use, just without
   a browser it has no reason to boot.
 

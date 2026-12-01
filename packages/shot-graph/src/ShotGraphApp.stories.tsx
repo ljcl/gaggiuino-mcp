@@ -48,6 +48,16 @@ const MACHINE_UNREACHABLE =
 const NO_OLDER_SHOT =
   "There is no shot older than #32 left on the machine. Gaggiuino keeps a limited history, so the shots before this one may have already been deleted.";
 
+/**
+ * A fixture shot with one field removed: a document the server's schema would
+ * never let out, as a server or proxy that drifted might still send it.
+ */
+function without(shot: ShotData, field: keyof ShotData): unknown {
+  const document: Record<string, unknown> = { ...shot };
+  Reflect.deleteProperty(document, field);
+  return document;
+}
+
 /** `get_shot_raw_json`, answered from the two fixture shots. */
 const rawJson: ToolHandler = ({ shot_id }) => {
   const shot = SHOTS[String(shot_id)];
@@ -265,6 +275,36 @@ export const ServerErrorThenRetry: Story = {
     retry.resolve(jsonResult(londiniumShot33));
     await expect(await canvas.findByText(SHOT_33)).toBeVisible();
     await expect(canvas.queryByText(MACHINE_UNREACHABLE)).toBeNull();
+  },
+};
+
+/**
+ * The tool succeeded, but the shot has no `duration`. The app says so in its
+ * own words, naming the field, instead of drawing "NaN g in NaN s". It does not
+ * borrow the server's voice: the server did not write this message.
+ */
+export const UnexpectedShape: Story = {
+  ...hosted({ toolInput: { shot_id: "33" } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      jsonResult(without(londiniumShot33, "duration")),
+    );
+    await expect(
+      await canvas.findByText(
+        "get_shot_raw_json returned a response with an unexpected shape: duration should be a number, but it is missing",
+      ),
+    ).toBeVisible();
+    await expect(canvas.getByText("Couldn't load this shot")).toBeVisible();
+    await expect(canvasElement.textContent).not.toContain("NaN");
+
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }));
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      jsonResult(londiniumShot33),
+    );
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
   },
 };
 
@@ -497,6 +537,37 @@ export const ComparisonFails: Story = {
     );
     await expect(await canvas.findByText(NO_OLDER_SHOT)).toBeVisible();
     await expect(canvas.getByText(SHOT_32)).toBeVisible();
+  },
+};
+
+/**
+ * The previous shot arrived with no `profile`. Reading it would throw inside
+ * render and blank the whole card. The app reports it in the banner instead,
+ * keeps the primary chart, and does not ask the model to compare.
+ */
+export const ComparisonHasUnexpectedShape: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: {
+      get_previous_shot_json: () =>
+        jsonResult(without(londiniumShot32, "profile")),
+      get_shot_raw_json: rawJson,
+    },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    await expect(
+      await canvas.findByText(
+        "get_previous_shot_json returned a response with an unexpected shape: profile should be an object, but it is missing",
+      ),
+    ).toBeVisible();
+    await expect(canvas.getByText(SHOT_33)).toBeVisible();
+    await expect(canvas.queryByText(SHOT_32)).toBeNull();
+    await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
   },
 };
 

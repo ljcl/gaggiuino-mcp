@@ -48,9 +48,9 @@ describe("extractMeta", () => {
   });
 
   it("falls back to Unknown for a profile the machine did not name", () => {
-    // `name` is non-optional in ShotProfile, but the app parses whatever the
-    // firmware sends; the fallback exists for the response that omits it.
-    const unnamed = shot({}, { profile: { phases: [] } as never });
+    // The server's schema lets `name` be absent, so `ShotProfile` does too,
+    // and `checkShotData` passes a profile without one.
+    const unnamed = shot({}, { profile: { phases: [] } });
     expect(extractMeta(unnamed).profileName).toBe("Unknown");
   });
 

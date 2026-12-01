@@ -30,6 +30,7 @@ import { extractAnnotations, extractMeta, toChartData } from "./normalize";
 import { PressureFlowPlot } from "./PressureFlowPlot";
 import { derivePhaseRegions } from "./phases";
 import { ShotGraph } from "./ShotGraph";
+import { checkShotData } from "./shotData";
 import { parseToolArgs, type ToolArgs } from "./toolArgs";
 import { type Annotation, type ShotData, type ShotMeta } from "./types";
 
@@ -43,7 +44,7 @@ const RAW_JSON_TOOL = "get_shot_raw_json";
 const PREVIOUS_JSON_TOOL = "get_previous_shot_json";
 
 function parseShot(result: CallToolResult, toolName: string): ShotData {
-  return readToolJson<ShotData>(result, toolName);
+  return readToolJson(result, toolName, checkShotData);
 }
 
 type ViewMode = "timeline" | "pressureFlow";

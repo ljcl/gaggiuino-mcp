@@ -1,5 +1,6 @@
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { checkNumber, checkObject } from "./shape";
 import {
   describeToolError,
   firstTextBlock,
@@ -36,42 +37,125 @@ describe("firstTextBlock", () => {
   });
 });
 
+/** Accept any document, as a check for tests that are not about the check. */
+const anyDocument = (value: unknown): unknown => value;
+
+/** A document with a required numeric `id`, checked with the shape helpers. */
+function checkIdDocument(value: unknown): { id: number } {
+  const document = checkObject(value, "");
+  return { id: checkNumber(document.id, "id") };
+}
+
 describe("readToolJson", () => {
   it("parses the JSON payload", () => {
-    expect(readToolJson(textResult('{"id":"42"}'), "get_shot")).toEqual({
+    expect(
+      readToolJson(textResult('{"id":"42"}'), "get_shot", anyDocument),
+    ).toEqual({
       id: "42",
     });
+  });
+
+  it("returns what the check returns", () => {
+    expect(
+      readToolJson(textResult('{"id":42}'), "get_shot", checkIdDocument),
+    ).toEqual({ id: 42 });
   });
 
   it("surfaces the server's own message for an isError result", () => {
     const machineOff =
       "Could not reach the Gaggiuino machine at http://gaggiuino.local.";
     expect(() =>
-      readToolJson(textResult(machineOff, true), "get_shot"),
+      readToolJson(textResult(machineOff, true), "get_shot", anyDocument),
     ).toThrow(new ServerToolError(machineOff));
   });
 
   it("still errors when the server flags an error with no text", () => {
     expect(() =>
-      readToolJson({ content: [], isError: true }, "get_shot"),
+      readToolJson({ content: [], isError: true }, "get_shot", anyDocument),
     ).toThrowError(ServerToolError);
   });
 
+  it("does not run the check on a server error", () => {
+    // The server's text is not the document, so checking it would replace
+    // the server's own diagnosis with a complaint about its shape.
+    const check = vi.fn(anyDocument);
+    expect(() =>
+      readToolJson(textResult('{"id":"42"}', true), "get_shot", check),
+    ).toThrowError(ServerToolError);
+    expect(check).not.toHaveBeenCalled();
+  });
+
   it("names the tool when the payload is not JSON", () => {
-    expect(() => readToolJson(textResult("not json"), "get_shot")).toThrowError(
-      MalformedToolResultError,
+    expect(() =>
+      readToolJson(textResult("not json"), "get_shot", anyDocument),
+    ).toThrowError(MalformedToolResultError);
+    expect(() =>
+      readToolJson(textResult("not json"), "get_shot", anyDocument),
+    ).toThrow(/get_shot/);
+  });
+
+  it("says a truncated document is not JSON", () => {
+    const error = readError(textResult('{"id":"42","duration":29'));
+    expect(error).toBeInstanceOf(MalformedToolResultError);
+    expect(error.message).toBe(
+      "get_shot returned a response this app could not read: the response was not JSON",
     );
-    expect(() => readToolJson(textResult("not json"), "get_shot")).toThrow(
-      /get_shot/,
-    );
+    expect(error.path).toBeUndefined();
   });
 
   it("rejects a successful result with no content", () => {
-    expect(() => readToolJson({ content: [] }, "get_shot")).toThrowError(
-      MalformedToolResultError,
+    expect(() =>
+      readToolJson({ content: [] }, "get_shot", anyDocument),
+    ).toThrowError(MalformedToolResultError);
+  });
+
+  it("names the missing field and says the shape is unexpected", () => {
+    const error = readError(textResult('{"duration":292}'));
+    expect(error).toBeInstanceOf(MalformedToolResultError);
+    expect(error.path).toBe("id");
+    expect(error.message).toBe(
+      "get_shot returned a response with an unexpected shape: id should be a number, but it is missing",
     );
   });
+
+  it("refuses a number that arrives as a string", () => {
+    const error = readError(textResult('{"id":"42"}'));
+    expect(error.path).toBe("id");
+    expect(error.message).toContain(
+      "id should be a number, but it is a string",
+    );
+  });
+
+  it("names the whole response when it is not an object", () => {
+    const error = readError(textResult("null"));
+    expect(error.path).toBe("");
+    expect(error.message).toContain(
+      "the response should be an object, but it is null",
+    );
+  });
+
+  it("lets an error that is not a ShapeError through unchanged", () => {
+    // A check that throws anything else has a bug. Reporting that as a bad
+    // document would send the reader to the server for a fault in the app.
+    const bug = new TypeError("cannot read properties of undefined");
+    expect(() =>
+      readToolJson(textResult("{}"), "get_shot", () => {
+        throw bug;
+      }),
+    ).toThrow(bug);
+  });
 });
+
+/** The error `readToolJson` throws for this result under `checkIdDocument`. */
+function readError(result: CallToolResult): MalformedToolResultError {
+  try {
+    readToolJson(result, "get_shot", checkIdDocument);
+  } catch (error) {
+    if (error instanceof MalformedToolResultError) return error;
+    throw error;
+  }
+  throw new Error("readToolJson accepted the document");
+}
 
 describe("describeToolError", () => {
   it("passes a server message through unchanged", () => {
