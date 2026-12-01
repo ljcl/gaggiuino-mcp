@@ -2,7 +2,11 @@ import { type Tool } from "@modelcontextprotocol/server";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getClient, resetClient } from "./client";
-import { createFetchHandler, type FetchHandler } from "./http";
+import {
+  createFetchHandler,
+  type FetchHandler,
+  MAX_REQUEST_BODY_BYTES,
+} from "./http";
 import { setLogLevel } from "./logging";
 import { loadSecurityConfig, type SecurityConfig } from "./mcpAuth";
 import { PROTOCOL_VERSION } from "./mcpTestClient";
@@ -326,6 +330,85 @@ describe("/mcp routing", () => {
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: { code: number } };
     expect(body.error.code).toBe(-32700);
+  });
+});
+
+describe("/mcp body size", () => {
+  /** A JSON-RPC body padded past the cap, sent as a stream with no length. */
+  function oversized(headers: Record<string, string>) {
+    const state = { pulls: 0 };
+    const chunk = new TextEncoder().encode(" ".repeat(64 * 1024));
+    const head = new TextEncoder().encode('{"jsonrpc":"2.0","id":1,"pad":"');
+    const request = new Request("http://localhost:8000/mcp", {
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            state.pulls += 1;
+            // Twenty 64 KiB chunks is 1.25 MiB, past the 1 MiB cap.
+            if (state.pulls > 21) controller.close();
+            else controller.enqueue(state.pulls === 1 ? head : chunk);
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      duplex: "half",
+      headers: {
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        ...headers,
+      },
+      method: "POST",
+    } as RequestInit);
+    return { request, state };
+  }
+
+  it("refuses a body over the cap with 413, and logs it", async () => {
+    // `req.json()` read whatever arrived. On an open server, that is a
+    // stranger's upload, up to Bun's 128 MiB default (#253).
+    const open = createFetchHandler({ security: OPEN });
+    const { request, state } = oversized({});
+    const records: Array<Record<string, unknown>> = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+      records.push(JSON.parse(String(line)));
+    });
+    setLogLevel("warn");
+    let response: Response;
+    try {
+      response = await open.fetch(request);
+    } finally {
+      spy.mockRestore();
+      setLogLevel("silent");
+      await open.shutdown();
+    }
+    expect(response.status).toBe(413);
+    const body = (await response.json()) as { error: { code: number } };
+    expect(body.error.code).toBe(-32600);
+    // Reading stopped at the chunk that crossed the cap.
+    expect(state.pulls).toBeLessThan(21);
+    expect(records.find((r) => r.event === "mcp.body_too_large")).toMatchObject(
+      { limit: MAX_REQUEST_BODY_BYTES },
+    );
+  });
+
+  it("refuses a declared length over the cap without reading the body", async () => {
+    const open = createFetchHandler({ security: OPEN });
+    const { request, state } = oversized({
+      "content-length": String(MAX_REQUEST_BODY_BYTES + 1),
+    });
+    try {
+      expect((await open.fetch(request)).status).toBe(413);
+    } finally {
+      await open.shutdown();
+    }
+    expect(state.pulls).toBe(0);
+  });
+
+  it("does not read a body before the gate has checked the caller", async () => {
+    // A stranger with no token gets the 401, and the server spends nothing on
+    // the upload.
+    const { request, state } = oversized({});
+    expect((await handler.fetch(request)).status).toBe(401);
+    expect(state.pulls).toBe(0);
   });
 });
 
@@ -1061,6 +1144,80 @@ describe("OAuth", () => {
 
     afterEach(() => {
       vi.unstubAllEnvs();
+    });
+
+    it("carries the largest upload_profile call the schema allows", async () => {
+      // The largest real /mcp request. Every field is set, on twenty phases,
+      // with the longest text each can take: a name of 64 control characters
+      // is 384 bytes of JSON, and a number in range prints at most 23
+      // characters. Pretty-printed, because a client may send it that way.
+      const longest = 1.2345678901234568e-300;
+      const name = "\u0007".repeat(64);
+      const phase = {
+        name,
+        restriction: longest,
+        skip: false,
+        stopConditions: {
+          flowAbove: longest,
+          flowBelow: longest,
+          pressureAbove: longest,
+          pressureBelow: longest,
+          time: 599_999,
+          waterPumpedInPhase: longest,
+          weight: longest,
+        },
+        target: {
+          curve: "EASE_IN_OUT",
+          end: longest,
+          start: longest,
+          time: 599_999,
+          volume: longest,
+        },
+        type: "PRESSURE",
+        waterTemperature: longest,
+      };
+      const profile = {
+        globalStopConditions: {
+          switchToManuaFlowCtrl: false,
+          switchToManualPressureCtrl: false,
+          time: 599_999,
+          waterPumped: longest,
+          weight: longest,
+        },
+        name,
+        phases: Array.from({ length: 20 }, () => phase),
+        recipe: { coffeeIn: longest, coffeeOut: longest, ratio: longest },
+        waterTemperature: longest,
+      };
+      const call = rpc(
+        "tools/call",
+        { arguments: { profile }, name: "upload_profile" },
+        bearer(ALL_SCOPES_HEADER),
+      );
+      const body = JSON.stringify(await call.json(), null, 2);
+      // Far inside the cap: the cap is not what limits a real upload.
+      expect(new TextEncoder().encode(body).byteLength).toBeLessThan(
+        MAX_REQUEST_BODY_BYTES / 32,
+      );
+
+      let uploaded: { phases?: unknown[] } | undefined;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([]),
+        ),
+        http.post("http://gaggiuino.local/api/profile", async ({ request }) => {
+          uploaded = (await request.json()) as { phases?: unknown[] };
+          return HttpResponse.json({ id: 40, name });
+        }),
+      );
+      resetClient();
+
+      const response = await oauthHandler.fetch(
+        new Request(call.url, { body, headers: call.headers, method: "POST" }),
+      );
+      expect(response.status).toBe(200);
+      expect((await readResult(response)).isError).toBeFalsy();
+      expect(uploaded?.phases).toHaveLength(20);
     });
 
     it("reaches the tool, which then reaches the machine", async () => {

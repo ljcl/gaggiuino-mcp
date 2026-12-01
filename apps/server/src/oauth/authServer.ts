@@ -18,6 +18,19 @@ export const AUTHORIZE_PATH = "/oauth/authorize";
 export const TOKEN_PATH = "/oauth/token";
 
 /**
+ * The largest form body `/oauth/authorize` and `/oauth/token` will read.
+ *
+ * Both routes are public: they run ahead of the `/mcp` gate, before any
+ * credential is checked. Each used to read its whole body with `req.text()`,
+ * so the only bound was Bun's 128 MiB default (#253). A real body is under
+ * 1 KiB: measured, a consent POST is about 650 bytes and a refresh about 600.
+ * The cap leaves room above that, because the consent form carries a signed
+ * copy of the authorization request, and that includes the client's own
+ * `state`, which this server does not bound.
+ */
+export const MAX_FORM_BYTES = 16 * 1024;
+
+/**
  * Requesting a refresh token is what `offline_access` buys, and Claude appends
  * it only when the metadata lists it. Without a refresh token the owner
  * re-consents constantly on iOS.

@@ -2,6 +2,7 @@ import {
   createMcpHandler,
   isLegacyRequest,
 } from "@modelcontextprotocol/server";
+import { readRequestText } from "./boundedBody";
 import { buildHealth } from "./health";
 import { logger } from "./logging";
 import {
@@ -37,6 +38,22 @@ import { createServer } from "./server";
  * legacy fallback would serve a claim-less request with any `Mcp-Name` it
  * liked, past a proxy rule that keys on that header.
  */
+
+/**
+ * The largest request body this server reads, on any route.
+ *
+ * `index.ts` gives it to `Bun.serve` as `maxRequestBodySize`, so Bun answers
+ * a larger body 413 before any handler runs. Bun's default is 128 MiB (#253).
+ * `/mcp` also holds its own body to it, which is the bound a test can reach.
+ * The OAuth routes hold theirs to the much smaller `MAX_FORM_BYTES`.
+ *
+ * The largest real request is an `upload_profile` call, which carries a whole
+ * profile definition. The input schema allows at most twenty phases and names
+ * of sixty-four characters. `http.test.ts` builds the largest such call, with
+ * every field set, and it is about 26 KiB pretty-printed. One MiB leaves room
+ * for a client that sends large capabilities in its envelope.
+ */
+export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 
 export interface FetchHandlerOptions {
   /** Test seam for CIMD resolution, so no test reaches claude.ai. */
@@ -168,10 +185,23 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
 
     // Parsed here, once, for three readers: the parse-error answer (unguarded,
     // a malformed body rejected out of the fetch handler), the scope gate, and
-    // the SDK via `parsedBody` so the body is never read twice.
+    // the SDK via `parsedBody` so the body is never read twice. Read with a
+    // byte cap, not `req.json()`, which reads whatever arrives.
     let body: unknown;
     try {
-      body = await req.json();
+      const read = await readRequestText(req, MAX_REQUEST_BODY_BYTES);
+      if (!read.ok) {
+        logger.warn("mcp.body_too_large", {
+          bytes: read.bytes,
+          limit: MAX_REQUEST_BODY_BYTES,
+        });
+        return jsonRpcError(
+          413,
+          -32600,
+          `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes`,
+        );
+      }
+      body = JSON.parse(read.text);
     } catch {
       return jsonRpcError(400, -32700, "Parse error: body is not valid JSON");
     }

@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readRequestText } from "../boundedBody";
 import { logger } from "../logging";
+import { MAX_FORM_BYTES } from "./authServer";
 import { type CodeStore } from "./codes";
 import { type AuthServerConfig } from "./metadata";
 import { ALL_SCOPES_HEADER } from "./scopes";
@@ -57,6 +59,8 @@ function oauthError(
   // came back for the token at all.
   //
   // The description is what the caller is told, so logging it leaks nothing.
+  // The context is read off the caller's form. The logger clips each field,
+  // so a long `client_id` cannot make a long line.
   logger.warn("oauth.token_denied", { error, reason: description, ...context });
   return new Response(
     JSON.stringify({ error, error_description: description }),
@@ -363,7 +367,18 @@ export async function handleToken(
   // documented tripwire that answers 415 and breaks the flow.
   let form: URLSearchParams;
   try {
-    form = new URLSearchParams(await req.text());
+    const read = await readRequestText(req, MAX_FORM_BYTES);
+    if (!read.ok) {
+      // Still an RFC 6749 code, so a client reads it as any other refusal.
+      // The status says why.
+      return oauthError(
+        "invalid_request",
+        `The request body is larger than ${MAX_FORM_BYTES} bytes`,
+        {},
+        413,
+      );
+    }
+    form = new URLSearchParams(read.text);
   } catch {
     return oauthError("invalid_request", "The request body could not be read");
   }

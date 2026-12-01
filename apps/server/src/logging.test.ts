@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createLogger,
+  LOG_FIELD_MAX_CHARS,
   type LogLevel,
   logger,
   parseLogLevel,
@@ -62,6 +63,37 @@ describe("records", () => {
     expect(records()[0]).toMatchObject({
       event: "security.unauthenticated",
       level: "warn",
+    });
+  });
+});
+
+describe("field length", () => {
+  it("clips a long string field and says how long it was", () => {
+    // A caller chooses how long a form field is. Logged whole, a 100 MiB
+    // `client_id` was a 100 MiB line (#253).
+    const { isolated, records } = capture();
+    isolated.warn("oauth.token_denied", {
+      clientId: "x".repeat(LOG_FIELD_MAX_CHARS * 10),
+    });
+    expect(records()[0].clientId).toBe(
+      `${"x".repeat(LOG_FIELD_MAX_CHARS)}… (${LOG_FIELD_MAX_CHARS * 10} characters)`,
+    );
+  });
+
+  it("keeps a string of exactly the cap, and every other field, as it was", () => {
+    const { isolated, records } = capture();
+    const atCap = "y".repeat(LOG_FIELD_MAX_CHARS);
+    isolated.warn("oauth.token_denied", {
+      clientId: null,
+      held: ["espresso:read"],
+      reason: atCap,
+      status: 413,
+    });
+    expect(records()[0]).toMatchObject({
+      clientId: null,
+      held: ["espresso:read"],
+      reason: atCap,
+      status: 413,
     });
   });
 });

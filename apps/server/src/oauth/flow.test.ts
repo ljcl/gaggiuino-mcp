@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFetchHandler, type FetchHandler } from "../http";
-import { setLogLevel } from "../logging";
+import { LOG_FIELD_MAX_CHARS, setLogLevel } from "../logging";
 import { type SecurityConfig } from "../mcpAuth";
 import {
   delegatedConfig,
@@ -11,6 +11,7 @@ import {
   TEST_PASSPHRASE,
   TEST_RESOURCE,
 } from "./__fixtures__";
+import { MAX_FORM_BYTES } from "./authServer";
 import { type ClientMetadata } from "./clients";
 import { signToken } from "./tokens";
 
@@ -172,6 +173,26 @@ function tokenPost(body: Record<string, string>): Request {
     headers: { "content-type": "application/x-www-form-urlencoded" },
     method: "POST",
   });
+}
+
+/**
+ * The lines the real logger writes while `run` runs, at warn and above.
+ * Spies on the real sink, so the default `console.error` path stays in the
+ * loop, as the tool-call logging tests do.
+ */
+async function captureLog(run: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+    lines.push(String(line));
+  });
+  setLogLevel("warn");
+  try {
+    await run();
+  } finally {
+    spy.mockRestore();
+    setLogLevel("silent");
+  }
+  return lines;
 }
 
 /** Run consent to completion and return the authorization code. */
@@ -628,6 +649,26 @@ describe("consent", () => {
     const response = await handler.fetch(brokenBodyRequest("/oauth/authorize"));
     expect(response.status).toBe(400);
   });
+
+  it("refuses a form over the size cap, and issues no code", async () => {
+    // A real consent body is about 650 bytes. The route is public, so it used
+    // to read whatever arrived, up to Bun's 128 MiB default (#253).
+    const page = await handler.fetch(
+      new Request(authorizeUrl(authorizeParams(pkce().challenge))),
+    );
+    const requestToken = requestTokenFrom(await page.text());
+    let response: Response | undefined;
+    const lines = await captureLog(async () => {
+      response = await handler.fetch(
+        consentPost(requestToken, "x".repeat(MAX_FORM_BYTES)),
+      );
+    });
+    expect(response?.status).toBe(413);
+    expect(response?.headers.get("Location")).toBeNull();
+    expect(lines.map((line) => JSON.parse(line).event)).toContain(
+      "oauth.consent_too_large",
+    );
+  });
 });
 
 describe("/oauth/token", () => {
@@ -805,6 +846,41 @@ describe("/oauth/token", () => {
   it("refuses a body it cannot read rather than rejecting out of the handler", async () => {
     const response = await handler.fetch(brokenBodyRequest("/oauth/token"));
     expect(response.status).toBe(400);
+  });
+
+  it("refuses a body over the size cap with an RFC 6749 code", async () => {
+    // A real token body is under 1 KiB. A 100 MiB `client_id` used to be read
+    // whole, and then logged whole (#253).
+    const response = await handler.fetch(
+      tokenPost({
+        client_id: "x".repeat(MAX_FORM_BYTES),
+        grant_type: "authorization_code",
+      }),
+    );
+    expect(response.status).toBe(413);
+    expect((await response.json()) as { error: string }).toMatchObject({
+      error: "invalid_request",
+    });
+  });
+
+  it("keeps a refusal's log line short however long the caller's fields are", async () => {
+    // Under the body cap, so the form is read and the grant refused. Both
+    // fields go into the record, and both are the caller's choice.
+    const lines = await captureLog(() =>
+      handler.fetch(
+        tokenPost({
+          client_id: "x".repeat(10_000),
+          grant_type: "y".repeat(5_000),
+        }),
+      ),
+    );
+    const denied = lines.find((line) => line.includes('"oauth.token_denied"'));
+    expect(denied).toBeDefined();
+    // Two clipped fields and the fixed text of the record.
+    expect(denied?.length).toBeLessThan(3 * LOG_FIELD_MAX_CHARS);
+    const record = JSON.parse(denied ?? "{}") as Record<string, string>;
+    expect(record.clientId).toMatch(/… \(10000 characters\)$/);
+    expect(record.grant).toMatch(/… \(5000 characters\)$/);
   });
 });
 

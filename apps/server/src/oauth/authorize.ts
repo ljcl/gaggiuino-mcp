@@ -1,4 +1,6 @@
+import { readRequestText } from "../boundedBody";
 import { logger } from "../logging";
+import { MAX_FORM_BYTES } from "./authServer";
 import {
   type ClientMetadata,
   redirectUriAllowed,
@@ -253,7 +255,15 @@ async function handlePost(
   // invite a `File` into a code path that only wants strings.
   let form: URLSearchParams;
   try {
-    form = new URLSearchParams(await req.text());
+    const read = await readRequestText(req, MAX_FORM_BYTES);
+    if (!read.ok) {
+      logger.warn("oauth.consent_too_large", { bytes: read.bytes });
+      return html(
+        renderErrorPage("Request refused", "The form was too large to read."),
+        413,
+      );
+    }
+    form = new URLSearchParams(read.text);
   } catch {
     return html(
       renderErrorPage("Request refused", "The form could not be read."),

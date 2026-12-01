@@ -2259,6 +2259,29 @@ rejected request costs nothing, and the v1 SDK's transport-level equivalents
 (`enableDnsRebindingProtection` and friends) were deprecated in favour of
 exactly this shape before the v2 migration removed them entirely.
 
+**Every request body is read with a byte cap (#253).** Bun's default
+`maxRequestBodySize` is 128 MiB, and the routes used to read whatever arrived:
+a 100 MiB `client_id` on the public `/oauth/token` was read whole and then
+logged whole. Three bounds now hold, each with a test except the last:
+
+- `/oauth/authorize` and `/oauth/token` read at most `MAX_FORM_BYTES` (16 KiB,
+  in `oauth/authServer.ts`). A real body is under 1 KiB. A larger one gets a
+  413 page or a 413 `invalid_request`.
+- `/mcp` reads at most `MAX_REQUEST_BODY_BYTES` (1 MiB, in `http.ts`) and
+  answers a larger one 413 with `-32600`. The largest real request is an
+  `upload_profile` call, and `http.test.ts` builds the largest one the schema
+  allows: about 26 KiB pretty-printed. The cap applies after the gate, so on
+  a gated server a caller with no token gets its 401 before a byte is read.
+- `index.ts` gives `MAX_REQUEST_BODY_BYTES` to `Bun.serve`, so Bun refuses a
+  larger body on any route before a handler runs. That file is outside the
+  coverage set, which is why the handlers hold their own caps too.
+
+`readRequestText` in `boundedBody.ts` does the reading. It refuses a declared
+`content-length` over the cap before it reads a byte, and it counts the bytes
+of a chunked body as they arrive. It shares its loop with `fetchBoundedJson`.
+Bun does not decompress a request body, so there is no inflation to guard
+against on this side.
+
 `secretsMatch` hashes both values before `timingSafeEqual`. That is not
 decoration — `timingSafeEqual` throws on a length mismatch, and the obvious
 guard (`a.length !== b.length`) leaks the secret's length. Two HMAC-SHA256
@@ -2718,6 +2741,13 @@ it apply regardless of import order. `createLogger` takes an injectable sink and
 clock so `logging.test.ts` asserts whole records without capturing stderr; the
 tool-call assertions in `server.test.ts` deliberately spy on the real
 `console.error` instead, so the default sink stays in the loop.
+
+**Every top-level string field is clipped to `LOG_FIELD_MAX_CHARS` (4096).**
+Many fields are read off a request, and a caller chooses how long they are. The
+clip is in `createLogger`, the one place every record passes, so a new event
+cannot forget it (#253). The cap is sized for a stack trace, the longest field
+this server writes on purpose. A clipped value keeps its start and ends with
+its original length, which is the evidence an operator needs.
 
 Every tool call is one record with `tool`, `durationMs`, `outcome`, and the
 calling host as `client` / `clientVersion`. On an expected failure it also

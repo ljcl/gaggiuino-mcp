@@ -40,6 +40,37 @@ export interface LoggerOptions {
   write?: (line: string) => void;
 }
 
+/**
+ * The most characters a record keeps of one string field.
+ *
+ * Sized for the longest field this server writes on purpose, a stack trace.
+ * A value that a caller chose is usually far shorter, and is the reason the
+ * cap exists.
+ */
+export const LOG_FIELD_MAX_CHARS = 4096;
+
+/**
+ * Shorten every top-level string field to `LOG_FIELD_MAX_CHARS`.
+ *
+ * Many fields are read off a request, and such a field is as long as the
+ * caller makes it. Logged verbatim, a 100 MiB `client_id` on `/oauth/token`
+ * wrote one 100 MiB line to stderr, and Docker's default log driver keeps
+ * every byte (#253). The cap is here, in the one place every record passes,
+ * so a new event cannot forget it. A clipped value keeps its start and says
+ * how long it was. The length is the evidence an operator needs; the rest is
+ * not.
+ */
+function clipStrings(fields: LogFields): LogFields {
+  return Object.fromEntries(
+    Object.entries(fields).map(([key, value]) => [
+      key,
+      typeof value === "string" && value.length > LOG_FIELD_MAX_CHARS
+        ? `${value.slice(0, LOG_FIELD_MAX_CHARS)}… (${value.length} characters)`
+        : value,
+    ]),
+  );
+}
+
 export function createLogger(options: LoggerOptions = {}): Logger {
   const {
     level = "info",
@@ -60,7 +91,7 @@ export function createLogger(options: LoggerOptions = {}): Logger {
         level: recordLevel,
         event,
         time: now().toISOString(),
-        ...fields,
+        ...(fields && clipStrings(fields)),
       }),
     );
   }

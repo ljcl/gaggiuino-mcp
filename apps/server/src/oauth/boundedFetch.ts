@@ -1,3 +1,5 @@
+import { readCappedText } from "../boundedBody";
+
 /**
  * Fetch a small JSON document from a host this server does not control, at a
  * bounded cost.
@@ -26,11 +28,12 @@
  *   reads a header, and `decompress: false` means that no byte is inflated
  *   before it runs.
  * - **The cap counts bytes as they arrive.** `content-length` is a claim, and
- *   a chunked response carries none. The reader adds up each chunk, and it
- *   aborts the fetch as soon as the total passes the cap. The count is of the
- *   bytes the runtime hands over, so it bounds them even if a runtime decodes
- *   something the check above did not see. The abort closes the connection,
- *   so a body that never ends costs one chunk past the cap.
+ *   a chunked response carries none. `readCappedText` in `boundedBody.ts`
+ *   adds up each chunk, and the fetch is aborted as soon as the total passes
+ *   the cap. The count is of the bytes the runtime hands over, so it bounds
+ *   them even if a runtime decodes something the check above did not see. The
+ *   abort closes the connection, so a body that never ends costs one chunk
+ *   past the cap.
  * - **Bytes, not characters.** `text.length` counts UTF-16 code units, so a
  *   body of three-byte characters used to pass a cap three times its size.
  *
@@ -96,25 +99,15 @@ export async function fetchBoundedJson(
   // A 200 with no body at all is not a JSON document.
   if (!response.body) return { ok: false, reason: "malformed" };
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = "";
-  let chunk = await reader.read();
-  while (!chunk.done) {
-    bytes += chunk.value.byteLength;
-    if (bytes > maxBytes) {
-      stop.abort();
-      return { bytes, ok: false, reason: "too-large" };
-    }
-    text += decoder.decode(chunk.value, { stream: true });
-    chunk = await reader.read();
+  const read = await readCappedText(response.body.getReader(), maxBytes);
+  if (!read.ok) {
+    stop.abort();
+    return { bytes: read.bytes, ok: false, reason: "too-large" };
   }
-  text += decoder.decode();
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(read.text);
   } catch {
     return { ok: false, reason: "malformed" };
   }
