@@ -309,16 +309,17 @@ describe("corsHeaders", () => {
     ).toEqual({});
   });
 
-  it("echoes an allowed origin and exposes the session header", async () => {
+  it("echoes an allowed origin and exposes the challenge header", async () => {
     // Passing the origin check is only half a cross-origin request: without
-    // these the browser discards a reply the server was happy to send, and
-    // `mcp-session-id` is not CORS-safelisted, so a client that cannot read it
-    // has no session to continue with.
+    // these the browser discards a reply the server was happy to send.
+    // `WWW-Authenticate` is not CORS-safelisted, so a page that cannot read it
+    // cannot follow a 401 to the metadata or a 403 to the write scope. The
+    // retired `mcp-session-id` is gone: no response carries it.
     expect(
       corsHeaders(request({ origin: "https://claude.ai" }), ALLOWED),
     ).toEqual({
       "Access-Control-Allow-Origin": "https://claude.ai",
-      "Access-Control-Expose-Headers": "mcp-session-id",
+      "Access-Control-Expose-Headers": "WWW-Authenticate",
       Vary: "Origin",
     });
   });
@@ -357,14 +358,26 @@ describe("handlePreflight", () => {
     expect(response?.headers.get("Access-Control-Allow-Origin")).toBe(
       "https://claude.ai",
     );
-    expect(response?.headers.get("Access-Control-Allow-Methods")).toContain(
-      "DELETE",
+  });
+
+  it("allows only the methods /mcp actually serves", async () => {
+    // GET and DELETE were the 2025 stream and session teardown, and both now
+    // answer 405. A preflight that allowed them would promise a request that
+    // always fails.
+    const response = handlePreflight(
+      preflight({ origin: "https://claude.ai" }),
+      ALLOWED,
+    );
+    expect(response?.headers.get("Access-Control-Allow-Methods")).toBe(
+      "OPTIONS, POST",
     );
   });
 
   it("permits every header a Streamable HTTP client sends", async () => {
     // Omitting one makes the browser fail the preflight for a request the
-    // allowlist was meant to permit.
+    // allowlist was meant to permit. `last-event-id` and `mcp-session-id` are
+    // 2025-era leftovers the server ignores; they stay allowed so a client
+    // that still sends them is not refused at the preflight.
     const allowed = handlePreflight(
       preflight({ origin: "https://claude.ai" }),
       ALLOWED,
@@ -373,6 +386,8 @@ describe("handlePreflight", () => {
       "authorization",
       "content-type",
       "last-event-id",
+      "mcp-method",
+      "mcp-name",
       "mcp-protocol-version",
       "mcp-session-id",
     ]) {

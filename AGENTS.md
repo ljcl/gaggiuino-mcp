@@ -1918,12 +1918,17 @@ Five things about the gate are load-bearing:
   preflight, the gate's own 401 and 403 included: a 401 the page cannot read is
   a challenge it cannot answer. An origin off the allowlist still gets no
   headers, so its 403 stays unreadable. `handlePreflight` answers `OPTIONS` — an
-  unanswered preflight is a 405 and a dead browser client — and
-  `Access-Control-Expose-Headers: mcp-session-id` is
-  mandatory — it is not CORS-safelisted, and a Streamable HTTP client that
-  cannot read it has no session to continue with. Preflights settle *before*
-  the token check, because a browser sends `OPTIONS` with no `Authorization`
-  header by design; they still require an allowlisted Origin.
+  unanswered preflight is a 405 and a dead browser client — and allows `POST`
+  only, since `GET` and `DELETE` always answer 405.
+  `Access-Control-Expose-Headers: WWW-Authenticate` is mandatory. It is not
+  CORS-safelisted, and it carries the 401's metadata pointer and the 403's
+  scope step-up, so a page that cannot read it cannot authenticate. The list
+  used to name `mcp-session-id`, which no response has carried since protocol
+  sessions were removed. That header and `last-event-id` stay *allowed* on
+  requests, so a client that still sends them passes the preflight; the server
+  ignores both. Preflights settle *before* the token check, because a browser
+  sends `OPTIONS` with no `Authorization` header by design; they still require
+  an allowlisted Origin.
 - **Every rejection is logged** (`security.rejected`, with method, origin,
   status and reason). A silent 401 or 403 leaves the two failures an operator
   actually hits indistinguishable from the server being unreachable. The reason

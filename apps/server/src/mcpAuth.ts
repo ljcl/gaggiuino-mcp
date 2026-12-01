@@ -263,12 +263,17 @@ function checkOrigin(req: Request, allowed: string[]): Response | undefined {
 }
 
 /**
- * The request headers a Streamable HTTP client sends. `mcp-session-id` and
- * `mcp-protocol-version` are the transport's own; `last-event-id` is how a
- * legacy client resumes a dropped SSE stream; `mcp-method` and `mcp-name` are
- * the 2026-07-28 revision's mirrored request-metadata headers, required on
- * every modern POST. Omitting any one of them makes the browser fail the
- * preflight for a request the allowlist was meant to permit.
+ * The request headers a Streamable HTTP client sends. `mcp-protocol-version`,
+ * `mcp-method` and `mcp-name` are the 2026-07-28 revision's mirrored
+ * request-metadata headers, required on every modern POST. Omitting any one of
+ * them makes the browser fail the preflight for a request the allowlist was
+ * meant to permit.
+ *
+ * `mcp-session-id` and `last-event-id` belong to the 2025 revision, and this
+ * server reads neither. They stay on the list for a client that still sends
+ * them. The server ignores a stale session id rather than refusing the request
+ * (`modern.test.ts`), and a preflight that refused the header would turn that
+ * harmless leftover into a dead browser client.
  */
 const ALLOWED_REQUEST_HEADERS = [
   "authorization",
@@ -290,9 +295,13 @@ const PREFLIGHT_MAX_AGE_SECONDS = 600;
  * response the server was perfectly happy to send, so `MCP_ALLOWED_ORIGINS`
  * would allow an origin the client still could not talk to.
  *
- * `mcp-session-id` must be exposed explicitly — it is not a CORS-safelisted
- * response header, and a Streamable HTTP client that cannot read it has no
- * session to continue with.
+ * `WWW-Authenticate` must be exposed explicitly. It is not a CORS-safelisted
+ * response header, so without this the browser hides it from the page's
+ * JavaScript. It carries the 401's pointer to the metadata and the 403's
+ * `insufficient_scope` step-up, and a client that cannot read either cannot
+ * authenticate or ask for the write scope. Nothing else this server sends
+ * needs exposing: `Content-Type` is safelisted. `mcp-session-id` was on this
+ * list until protocol sessions were removed, and no response carries it now.
  *
  * The origin is echoed rather than answered with `*` so the allowlist stays the
  * thing that decides, and `Vary: Origin` keeps a cache from serving one
@@ -308,7 +317,7 @@ export function corsHeaders(
   }
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Expose-Headers": "mcp-session-id",
+    "Access-Control-Expose-Headers": "WWW-Authenticate",
     Vary: "Origin",
   };
 }
@@ -321,6 +330,11 @@ export function corsHeaders(
  * rejects every credentialed cross-origin request before it is ever made. The
  * exemption gives nothing away — a preflight has no body and no side effects,
  * and it is still refused unless the Origin is on the allowlist.
+ *
+ * Only `POST` (and the preflight's own `OPTIONS`) is allowed. `GET` and
+ * `DELETE` were the 2025 stream and session teardown, and `/mcp` answers both
+ * with 405, so a preflight that allowed them would promise a request that
+ * always fails.
  */
 export function handlePreflight(
   req: Request,
@@ -341,7 +355,7 @@ export function handlePreflight(
     headers: {
       ...cors,
       "Access-Control-Allow-Headers": ALLOWED_REQUEST_HEADERS,
-      "Access-Control-Allow-Methods": "DELETE, GET, OPTIONS, POST",
+      "Access-Control-Allow-Methods": "OPTIONS, POST",
       "Access-Control-Max-Age": String(PREFLIGHT_MAX_AGE_SECONDS),
     },
     status: 204,

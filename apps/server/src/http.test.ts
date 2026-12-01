@@ -481,6 +481,47 @@ describe("browser origins", () => {
     }
   });
 
+  it("exposes the challenge on both the 401 and the scope 403", async () => {
+    // Page JavaScript can read `WWW-Authenticate` only if the expose list
+    // names it. Only a browser enforces that list, so this asserts the list
+    // the browser would read. Without it a browser client cannot follow the
+    // 401 to the metadata, or the 403 to the write scope.
+    const unauthenticated = await handler.fetch(
+      rpc("tools/list", {}, { origin: "https://claude.ai" }),
+    );
+    const readOnly = await handler.fetch(
+      rpc(
+        "tools/call",
+        { arguments: {}, name: "select_profile" },
+        {
+          authorization: `Bearer ${accessToken("espresso:read")}`,
+          origin: "https://claude.ai",
+        },
+      ),
+    );
+    for (const [status, response] of [
+      [401, unauthenticated],
+      [403, readOnly],
+    ] as const) {
+      expect(response.status).toBe(status);
+      expect(response.headers.get("WWW-Authenticate"), `${status}`).toContain(
+        "Bearer",
+      );
+      expect(
+        response.headers.get("Access-Control-Allow-Origin"),
+        `${status}`,
+      ).toBe("https://claude.ai");
+      const exposed = (
+        response.headers.get("Access-Control-Expose-Headers") ?? ""
+      )
+        .split(",")
+        .map((name) => name.trim().toLowerCase());
+      expect(exposed, `${status}`).toContain("www-authenticate");
+      // Retired with protocol sessions: no response carries it.
+      expect(exposed, `${status}`).not.toContain("mcp-session-id");
+    }
+  });
+
   it("lets an allowed origin read a Host refusal", async () => {
     // Every refusal past the preflight is wrapped, not only the 401. The
     // origin passed the allowlist, so its page may read why it was refused.

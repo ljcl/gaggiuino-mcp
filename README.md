@@ -243,10 +243,12 @@ because the browser sends it for you. Requests with no `Origin` (Claude Desktop,
 is the right setting for almost everyone.
 
 Listing an origin also makes `/mcp` answer that origin's CORS preflight and
-echo `Access-Control-Allow-Origin` (plus `Access-Control-Expose-Headers:
-mcp-session-id`, without which a browser client can read the handshake but not
-the session it needs to continue with). Allowing an origin the browser then
-blocks would be an allowlist that allows nothing.
+echo `Access-Control-Allow-Origin` on every answer, the `401` and `403`
+refusals included. It also sends `Access-Control-Expose-Headers:
+WWW-Authenticate`, because a browser hides that header from the page otherwise,
+and it is the challenge that tells a client where to sign in or which scope to
+ask for. Allowing an origin the browser then blocks would be an allowlist that
+allows nothing.
 
 `scripts/test-auth.sh` probes a running server for all of the above — the
 discovery chain, the shape of the `401`, cross-host redirects and origin
