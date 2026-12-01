@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { HttpResponse, http } from "msw";
+import { delay, HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -189,6 +189,53 @@ describe("tool call logging", () => {
     // The server writes these to be actionable; a bare "error" would throw
     // away the one useful part.
     expect(String(entry?.reason)).toContain("gaggiuino.local");
+  });
+
+  it("logs why an unreachable machine could not be reached, and keeps it from the model", async () => {
+    // The model's text is the same for a timeout, a refused connection and a
+    // name that did not resolve on an IP address. The operator needs to know
+    // which one it was, and how many attempts it took.
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/system/status", async () => {
+        await delay(200);
+        return HttpResponse.json([mockMachineStatus]);
+      }),
+    );
+    resetClient({ initialDelayMs: 1, maxRetries: 2, timeoutMs: 20 });
+    const { records, restore } = captureLogs();
+    let result: ToolCallOutcome;
+    try {
+      result = await call("get_status");
+    } finally {
+      restore();
+    }
+    expect(
+      records.find((record) => record.event === "tool.call"),
+    ).toMatchObject({
+      attempts: 2,
+      outcome: "error",
+      upstreamReason: "no complete response within 20 ms",
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).not.toContain("no complete response");
+  });
+
+  it("logs no upstream fields for a failure the machine answered", async () => {
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/shots/404404", () =>
+        HttpResponse.json({ error: "no" }, { status: 404 }),
+      ),
+    );
+    const { records, restore } = captureLogs();
+    try {
+      await call("get_shot_data", { shot_id: "404404" });
+    } finally {
+      restore();
+    }
+    const entry = records.find((record) => record.event === "tool.call");
+    expect(entry).toMatchObject({ outcome: "error" });
+    expect(entry).not.toHaveProperty("upstreamReason");
+    expect(entry).not.toHaveProperty("attempts");
   });
 
   it("logs an invalid-argument call as an error outcome", async () => {

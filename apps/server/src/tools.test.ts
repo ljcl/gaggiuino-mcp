@@ -2159,6 +2159,35 @@ describe("tool dispatch", () => {
       expect(result.text).toContain("Could not reach the Gaggiuino machine");
     });
 
+    it("says a .local name did not resolve, instead of only that the machine may be off", async () => {
+      // The first-run failure in Docker: `.env.example` ships
+      // http://gaggiuino.local and the runner image has no mDNS resolver.
+      // The error is Bun's own shape for a name that does not resolve.
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(() =>
+          Promise.reject(
+            Object.assign(
+              new TypeError("getaddrinfo ENOTFOUND gaggiuino.local"),
+              { code: "ENOTFOUND" },
+            ),
+          ),
+        );
+      try {
+        const result = await handleToolCall("get_status", {});
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain(
+          "the name gaggiuino.local did not resolve",
+        );
+        expect(result.text).toContain("set GAGGIUINO_URL");
+        expect(result.logFields).toMatchObject({
+          upstreamReason: "getaddrinfo ENOTFOUND gaggiuino.local",
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
     it("maps a web page on the machine's address to a check-the-URL result", async () => {
       // Another device answered. Telling the user the machine may be off
       // sends them to check the one thing that is not wrong.

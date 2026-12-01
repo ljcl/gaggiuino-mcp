@@ -10,9 +10,9 @@ const meta: Meta<typeof ErrorState> = {
 export default meta;
 type Story = StoryObj<typeof ErrorState>;
 
-/** The wording the server actually sends when the machine cannot be reached. */
+/** The wording the server actually sends when a machine at an IP address cannot be reached. */
 const MACHINE_UNREACHABLE =
-  "Could not reach the Gaggiuino machine at http://gaggiuino.local. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected.";
+  "Could not reach the Gaggiuino machine at http://192.168.1.100. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected.";
 
 /** The wording the server sends when a shot id has aged out of history. */
 const SHOT_EXPIRED =

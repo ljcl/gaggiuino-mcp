@@ -303,6 +303,102 @@ describe("client", () => {
     });
   });
 
+  describe("why the machine could not be reached", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+      resetClient();
+    });
+
+    it("names the per-attempt limit when an attempt times out", async () => {
+      // Aborted with no reason, the error said "The operation was aborted."
+      // and nothing in the log or /health named the 10 s limit.
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/system/status", async () => {
+          await delay(200);
+          return HttpResponse.json([mockMachineStatus]);
+        }),
+      );
+      resetClient();
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        maxRetries: 1,
+        timeoutMs: 20,
+      });
+
+      await expect(client.getStatus()).rejects.toMatchObject({
+        name: "UpstreamUnreachableError",
+        nameNotResolved: false,
+        reason: "no complete response within 20 ms",
+      });
+      expect(getUpstreamHealth().lastError).toBe(
+        "no complete response within 20 ms",
+      );
+    });
+
+    /**
+     * What each runtime's fetch rejects with when the name does not resolve,
+     * and when the connection is refused. Captured from Bun 1.4.2 and
+     * Node 22 against a `.local` name with no mDNS and a closed port. Bun
+     * puts the code on the error, and Node on its `cause`.
+     */
+    const failures: Array<[string, () => Error, string, boolean]> = [
+      [
+        "Bun's lookup failure",
+        () =>
+          Object.assign(
+            new TypeError("getaddrinfo ENOTFOUND gaggiuino.local"),
+            { code: "ENOTFOUND", errno: 4, syscall: "getaddrinfo" },
+          ),
+        "getaddrinfo ENOTFOUND gaggiuino.local",
+        true,
+      ],
+      [
+        "Node's lookup failure",
+        () =>
+          new TypeError("fetch failed", {
+            cause: Object.assign(
+              new Error("getaddrinfo ENOTFOUND gaggiuino.local"),
+              { code: "ENOTFOUND", errno: -3008, syscall: "getaddrinfo" },
+            ),
+          }),
+        "fetch failed: getaddrinfo ENOTFOUND gaggiuino.local",
+        true,
+      ],
+      [
+        "Bun's refused connection",
+        () =>
+          Object.assign(
+            new TypeError(
+              "Unable to connect. Is the computer able to access the url?",
+            ),
+            { code: "ConnectionRefused", errno: 0 },
+          ),
+        "Unable to connect. Is the computer able to access the url?",
+        false,
+      ],
+    ];
+
+    it.each(failures)(
+      "tells %s apart and keeps its words",
+      async (_, failure, reason, nameNotResolved) => {
+        vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+          Promise.reject(failure()),
+        );
+        const client = createClient({
+          baseUrl: "http://gaggiuino.local",
+          initialDelayMs: 1,
+          maxRetries: 2,
+        });
+
+        await expect(client.getStatus()).rejects.toMatchObject({
+          attempts: 2,
+          nameNotResolved,
+          reason,
+        });
+      },
+    );
+  });
+
   describe("overall deadline", () => {
     it("stops retrying once the budget is spent", async () => {
       let attempts = 0;

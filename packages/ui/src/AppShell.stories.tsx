@@ -124,7 +124,7 @@ export const WithError: Story = {
   args: {
     children: (
       <ErrorState
-        message="Could not reach the Gaggiuino machine at http://gaggiuino.local. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected."
+        message="Could not reach the Gaggiuino machine at http://192.168.1.100. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected."
         onRetry={fn()}
         title="Couldn't load this shot"
       />

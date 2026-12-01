@@ -3,9 +3,75 @@ import {
   describeUpstreamError,
   MalformedUpstreamError,
   UpstreamHttpError,
+  UpstreamUnreachableError,
 } from "./errors";
 
 describe("describeUpstreamError", () => {
+  describe("an unreachable machine", () => {
+    const refused = new UpstreamUnreachableError(3, "Unable to connect.");
+    const unresolved = new UpstreamUnreachableError(
+      3,
+      "getaddrinfo ENOTFOUND gaggiuino.local",
+      true,
+    );
+
+    it("keeps the text for an IP address exactly as it was", () => {
+      // list_profiles embeds this text in its note, and the advice is right
+      // for an address that needs no lookup.
+      expect(describeUpstreamError(refused, "http://192.168.1.20")).toBe(
+        "Could not reach the Gaggiuino machine at http://192.168.1.20. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected.",
+      );
+    });
+
+    it("adds the mDNS hint for a .local name", () => {
+      // A runtime that reports a failed lookup like a refused connection
+      // still gets the hint, because it keys on the name.
+      const text = describeUpstreamError(refused, "http://gaggiuino.local");
+
+      expect(text).toContain("may be powered off");
+      expect(text).toContain("mDNS");
+      expect(text).toContain("set GAGGIUINO_URL to the machine's IP address");
+    });
+
+    it("leaves the hint out for an IP address", () => {
+      expect(
+        describeUpstreamError(refused, "http://192.168.1.20"),
+      ).not.toContain("mDNS");
+    });
+
+    it("says a .local name did not resolve, and why it might not", () => {
+      const text = describeUpstreamError(unresolved, "http://gaggiuino.local");
+
+      expect(text).toContain(
+        "the name gaggiuino.local did not resolve to an address, so no request was sent",
+      );
+      expect(text).toContain("mDNS");
+      expect(text).toContain("Docker");
+      expect(text).toContain("GAGGIUINO_URL");
+      // The runtime's own words go to the log, not to the model.
+      expect(text).not.toContain("ENOTFOUND");
+    });
+
+    it("points at the host name when an ordinary name did not resolve", () => {
+      const text = describeUpstreamError(
+        unresolved,
+        "http://espresso.example.lan",
+      );
+
+      expect(text).toContain("the name espresso.example.lan did not resolve");
+      expect(text).toContain("check the host name in GAGGIUINO_URL");
+      expect(text).not.toContain("mDNS");
+    });
+
+    it("still names a host it cannot parse out of the URL", () => {
+      // getMachineUrl() is validated at startup, but this text is built on a
+      // failure path and must not throw there.
+      expect(describeUpstreamError(unresolved, "gaggiuino.local")).toContain(
+        "the name gaggiuino.local did not resolve",
+      );
+    });
+  });
+
   describe("a body that is not JSON", () => {
     it("points at GAGGIUINO_URL, not at a machine that may be off", () => {
       const text = describeUpstreamError(

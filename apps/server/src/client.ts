@@ -605,6 +605,50 @@ function describeNonJson(contentType: string | null, text: string): string {
   return `body is not JSON (${type}): ${bounded(snippet)}`;
 }
 
+/**
+ * A network failure in words, for the log and `/health`.
+ *
+ * Node's fetch says only "fetch failed" and puts the real error on `cause`.
+ * Bun puts it on the error itself. So the cause's message is added when there
+ * is one.
+ */
+function describeNetworkError(error: Error): string {
+  const { cause } = error;
+  return cause instanceof Error
+    ? `${error.message}: ${cause.message}`
+    : error.message;
+}
+
+/**
+ * The codes a failed host-name lookup carries. `ENOTFOUND` is what both
+ * runtimes send for a `.local` name that nothing resolves (seen on Bun 1.4.2
+ * and Node 22). The `EAI_*` codes are getaddrinfo's other answers for a name
+ * it could not resolve.
+ */
+const NAME_LOOKUP_CODES = new Set([
+  "EAI_AGAIN",
+  "EAI_FAIL",
+  "EAI_NODATA",
+  "EAI_NONAME",
+  "ENOTFOUND",
+]);
+
+function hasLookupCode(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const { code } = value as { code?: unknown };
+  return typeof code === "string" && NAME_LOOKUP_CODES.has(code);
+}
+
+/**
+ * Whether a fetch failed because the host name did not resolve.
+ *
+ * Bun sets the code on the fetch error itself. Node sets it on the error's
+ * `cause`, under a bare "fetch failed". So both places are checked.
+ */
+function isNameLookupFailure(error: Error | undefined): boolean {
+  return hasLookupCode(error) || hasLookupCode(error?.cause);
+}
+
 function describeIssues(error: z.ZodError): string {
   return error.issues
     .slice(0, 3)
@@ -752,9 +796,18 @@ export function createClient(config: ClientConfig) {
 
       attempts += 1;
       const controller = new AbortController();
+      const attemptTimeoutMs = Math.min(timeoutMs, remaining);
+      // Aborted with a reason, so the log and /health name the limit. With no
+      // reason the error says only "The operation was aborted."
       const timeoutId = setTimeout(
-        () => controller.abort(),
-        Math.min(timeoutMs, remaining),
+        () =>
+          controller.abort(
+            new DOMException(
+              `no complete response within ${attemptTimeoutMs} ms`,
+              "TimeoutError",
+            ),
+          ),
+        attemptTimeoutMs,
       );
 
       try {
@@ -809,9 +862,15 @@ export function createClient(config: ClientConfig) {
     if (lastHttpError) throw lastHttpError;
 
     const reason =
-      lastError?.message ?? `no attempt completed within ${overallTimeoutMs}ms`;
+      lastError === undefined
+        ? `no attempt completed within ${overallTimeoutMs}ms`
+        : describeNetworkError(lastError);
     recordUpstream("unreachable", reason);
-    throw new UpstreamUnreachableError(Math.max(attempts, 1), reason);
+    throw new UpstreamUnreachableError(
+      Math.max(attempts, 1),
+      reason,
+      isNameLookupFailure(lastError),
+    );
   }
 
   interface ReadOptions {

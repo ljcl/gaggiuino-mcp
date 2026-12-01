@@ -36,7 +36,18 @@ export function formatFieldIssues(error: z.ZodError): string {
 export class UpstreamUnreachableError extends Error {
   constructor(
     readonly attempts: number,
+    /**
+     * The network error in the runtime's words. It goes to the `tool.call`
+     * record and to `/health`, not to the model: `describeUpstreamError`
+     * leaves it out.
+     */
     readonly reason: string,
+    /**
+     * True when the last attempt failed because the host name in
+     * `GAGGIUINO_URL` did not resolve to an address. No request left this
+     * server in that case, so the advice is about the URL, not the machine.
+     */
+    readonly nameNotResolved = false,
   ) {
     super(`Failed to connect after ${attempts} attempts: ${reason}`);
     this.name = "UpstreamUnreachableError";
@@ -102,6 +113,37 @@ function profileIdFromPath(path: string): string | undefined {
 }
 
 /**
+ * The unreachable text, which depends on the host name in the URL.
+ *
+ * A `.local` name is resolved by mDNS. The runner image is distroless and has
+ * no mDNS resolver, so inside Docker such a name usually does not resolve at
+ * all. `.env.example` ships `http://gaggiuino.local`, so this is a likely
+ * first-run failure, and "the machine may be powered off" sends the user to
+ * check the one thing that is not wrong. The hint is added for every `.local`
+ * failure, not only a detected lookup failure: a runtime that reports the
+ * lookup like a refused connection still gets it.
+ *
+ * A URL with an IP address gets the plain text, unchanged.
+ */
+function describeUnreachable(
+  error: UpstreamUnreachableError,
+  machineUrl: string,
+): string {
+  const host = URL.parse(machineUrl)?.hostname ?? machineUrl;
+  const mdns = /\.local\.?$/i.test(host);
+  if (error.nameNotResolved) {
+    const advice = mdns
+      ? "A .local name relies on mDNS. It does not resolve while the machine is switched off, and it usually does not resolve inside this server's Docker container at all. Ask the user to check that the machine is on. If it is, ask them to set GAGGIUINO_URL to the machine's IP address and restart the server."
+      : "Ask the user to check the host name in GAGGIUINO_URL, or to set it to the machine's IP address and restart the server.";
+    return `Could not reach the Gaggiuino machine at ${machineUrl}: the name ${host} did not resolve to an address, so no request was sent. ${advice}`;
+  }
+  const text = `Could not reach the Gaggiuino machine at ${machineUrl}. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected.`;
+  return mdns
+    ? `${text} If it is on: a .local name relies on mDNS, which usually does not resolve inside this server's Docker container. Ask the user to set GAGGIUINO_URL to the machine's IP address and restart the server.`
+    : text;
+}
+
+/**
  * Render an upstream failure as text a model can act on, or return `null` when
  * the error is not one of ours (in which case the caller should not pretend to
  * understand it).
@@ -111,7 +153,7 @@ export function describeUpstreamError(
   machineUrl: string,
 ): string | null {
   if (error instanceof UpstreamUnreachableError) {
-    return `Could not reach the Gaggiuino machine at ${machineUrl}. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected.`;
+    return describeUnreachable(error, machineUrl);
   }
 
   if (error instanceof UpstreamHttpError) {

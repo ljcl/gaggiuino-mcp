@@ -163,6 +163,13 @@ annotations, and the handler. Nothing about a tool is declared twice.
   `UpstreamHttpError`, `MalformedUpstreamError`) and `describeUpstreamError`
   turns each into text the model can act on — a 404 on a shot points at
   `get_latest_shot_id` by name. Only genuine bugs are allowed to throw.
+  The unreachable text depends on the host in `GAGGIUINO_URL`. A name that
+  did not resolve (`nameNotResolved`, from the fetch error's code) says so and
+  points at the URL. A `.local` name also gets the mDNS hint, because the
+  distroless runner has no mDNS resolver and `.env.example` ships
+  `http://gaggiuino.local`. The hint keys on the name, not on the detection,
+  so a runtime that reports a failed lookup like a refused connection still
+  gets it. An IP address gets the old text, unchanged.
 - **Upstream payloads are validated at the client boundary.** `client.ts`
   parses every machine response with zod. The schemas are deliberately loose
   (unknown keys preserved, only crash-critical fields required) so a firmware
@@ -1248,7 +1255,8 @@ Gaggiuino API returns values scaled by 10 (e.g., pressure 91 = 9.1 bar). The `no
 `bun --bun vitest run`. Without `--bun`, `bun run` honours vitest's `#!/usr/bin/env node`
 shebang, so no test ran on the runtime that ships, and the two differ in ways that reach
 the server (an empty 200 body: Bun's `response.json()` returns `null`, Node's throws, which
-is why `jsonReader` parses text itself).
+is why `jsonReader` parses text itself; a name that does not resolve carries `ENOTFOUND` on
+the fetch error under Bun and on its `cause` under Node).
 `test:coverage` stays on Node because V8 coverage is Node-only, so CI's two passes over the
 suite are one per runtime. CI's Node comes from `.tool-versions` via `setup-node`, the same
 major a developer's ratchet run measures on; `.tool-versions`' Bun pin is held to
@@ -2538,6 +2546,13 @@ calling host as `client` / `clientVersion`. On an expected failure it also
 carries `reason` — the same actionable text the model got, because a bare
 `"error"` throws away the only useful part. A genuine bug logs `tool.error` at
 error level with the stack.
+
+When the machine could not be reached, the record also carries `attempts` and
+`upstreamReason`: the network error itself, through `ToolOutcome.logFields`,
+which never reaches the model. Without it a timeout, a refused connection and a
+name that did not resolve wrote the same record. The per-attempt timer aborts
+with a reason that names its limit (`no complete response within 10000 ms`),
+because an abort with no reason says only "The operation was aborted."
 
 The host comes from the request envelope's `io.modelcontextprotocol/clientInfo`,
 which the SDK lifts off `params._meta` before a handler runs — read it from

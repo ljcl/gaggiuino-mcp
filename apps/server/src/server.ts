@@ -28,7 +28,11 @@ import {
   type ToolInteraction,
   verifyRequestState,
 } from "./confirmation";
-import { describeUpstreamError, formatFieldIssues } from "./errors";
+import {
+  describeUpstreamError,
+  formatFieldIssues,
+  UpstreamUnreachableError,
+} from "./errors";
 import { logger } from "./logging";
 import { getAllProfilesText, getProfile } from "./profiles";
 import { advertisedPrompts, tryRenderPrompt } from "./prompts";
@@ -87,6 +91,12 @@ export interface ToolOutcome {
   isError?: boolean;
   /** What the `tool.call` record says instead of ok/error, when that would mislabel it. */
   logOutcome?: string;
+  /**
+   * Extra fields for the `tool.call` record. Never part of the model's text:
+   * the network error behind an unreachable machine is for the operator, who
+   * otherwise saw the same record for a DNS failure and a refused connection.
+   */
+  logFields?: Record<string, unknown>;
   structuredContent?: Record<string, unknown>;
   text: string;
 }
@@ -125,7 +135,18 @@ export async function handleToolCall(
   } catch (error) {
     const actionable = describeUpstreamError(error, getMachineUrl());
     if (actionable === null) throw error;
-    return { isError: true, text: actionable };
+    return {
+      isError: true,
+      ...(error instanceof UpstreamUnreachableError
+        ? {
+            logFields: {
+              attempts: error.attempts,
+              upstreamReason: error.reason,
+            },
+          }
+        : {}),
+      text: actionable,
+    };
   }
 
   if ("inputRequired" in reply) {
@@ -256,6 +277,7 @@ export async function callTool(
       ...(outcome.isError || outcome.logOutcome
         ? { reason: outcome.text }
         : {}),
+      ...outcome.logFields,
     });
     return result;
   } catch (error) {
