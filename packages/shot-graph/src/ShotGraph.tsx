@@ -218,12 +218,17 @@ export function ShotGraph({
         those buttons from assistive tech and trips axe's nested-interactive
         rule. `accessibilityLayer` above gives the plot itself keyboard
         traversal, so the chart is genuinely interactive, not a picture.
+
+        The ratio is CSS, not recharts' `aspect`, so fullscreen can shrink the
+        chart to fit. See `.plot` in ShotGraph.module.css.
       */}
       <ResponsiveContainer
         aria-describedby={descriptionId}
         aria-label={title}
-        aspect={tokens.aspect}
+        className={styles.plot}
+        height="100%"
         role="group"
+        style={{ aspectRatio: tokens.aspect }}
         width="100%"
       >
         <ComposedChart

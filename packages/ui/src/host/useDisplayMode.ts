@@ -22,6 +22,10 @@ export interface DisplayModeControl {
  * answers with the mode it actually applied, which may differ from the one asked
  * for. That answer, and any later `host-context-changed` notification, are both
  * authoritative — whichever arrives last wins.
+ *
+ * The app must also declare each mode it offers, in the `capabilities` it
+ * passes to `useHostRoot`. The spec lets a host decline a mode the app did not
+ * declare, and then the button this hook gates would do nothing.
  */
 export function useDisplayMode(
   app: App | null,

@@ -15,6 +15,41 @@ const ALL_HOST_KEYS = new Set(
     .flatMap((t) => [...Object.keys(t.light), ...Object.keys(t.dark)]),
 );
 
+interface FrameSize {
+  height: number;
+  width: number;
+}
+
+declare global {
+  /**
+   * Resizes the test frame. Only `vitest.setup.ts` sets it, so it exists under
+   * `bun run test:stories` and not in the Storybook UI, where the viewport
+   * toolbar does the job. `undefined` restores the frame's starting size.
+   */
+  var __storyViewport: ((size?: FrameSize) => Promise<void>) | undefined;
+}
+
+interface ViewportOption {
+  styles?: { height?: string; width?: string };
+}
+
+/**
+ * The pixel size of the viewport a story selects, or `undefined` when it
+ * selects none. Reads only the `"<n>px"` sizes this file declares.
+ */
+function selectedViewport(
+  globals: { viewport?: { value?: string } },
+  parameters: { viewport?: { options?: Record<string, ViewportOption> } },
+): FrameSize | undefined {
+  const key = globals.viewport?.value;
+  const styles = key ? parameters.viewport?.options?.[key]?.styles : undefined;
+  const width = Number.parseInt(styles?.width ?? "", 10);
+  const height = Number.parseInt(styles?.height ?? "", 10);
+  return Number.isFinite(width) && Number.isFinite(height)
+    ? { height, width }
+    : undefined;
+}
+
 export default definePreview({
   addons: [a11y(), docs()],
   parameters: {
@@ -41,8 +76,21 @@ export default definePreview({
           styles: { width: "360px", height: "780px" },
           type: "mobile",
         },
+        desktop720: {
+          name: "Desktop 1280×720",
+          styles: { width: "1280px", height: "720px" },
+          type: "desktop",
+        },
       },
     },
+  },
+  /*
+   * Under `bun run test:stories`, render each story at the viewport it
+   * declares, and every other story at the frame's starting size. See
+   * `vitest.setup.ts` for why the addon does not do this itself.
+   */
+  beforeEach: async ({ globals, parameters }) => {
+    await globalThis.__storyViewport?.(selectedViewport(globals, parameters));
   },
   globalTypes: {
     hostTheme: {

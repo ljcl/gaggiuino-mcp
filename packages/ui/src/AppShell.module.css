@@ -19,10 +19,20 @@
 /*
  * Fullscreen hosts hand over the whole viewport, where a rounded card floating
  * in the middle reads as a mistake. Fill it instead.
+ *
+ * The card is exactly one viewport tall, and a flex column, so content can fit
+ * the screen instead of running past it. A child that takes `flex: 1` and
+ * `min-height: 0` gets the height the toolbar and any banner leave. The shot
+ * graph's root does this. Content that cannot shrink that far scrolls inside
+ * the card.
  */
 .card[data-display-mode="fullscreen"] {
-  min-height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
   margin: 0;
+  overflow-y: auto;
   border: none;
   border-radius: 0;
 }

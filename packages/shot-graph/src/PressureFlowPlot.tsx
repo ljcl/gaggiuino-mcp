@@ -227,11 +227,14 @@ export function PressureFlowPlot({
       <p className={styles.visuallyHidden} id={descriptionId}>
         {desc}
       </p>
+      {/* Sized like `ShotGraph`'s chart; see `.plot` in its CSS module. */}
       <ResponsiveContainer
         aria-describedby={descriptionId}
         aria-label={title}
-        aspect={isMobile ? 0.95 : 1.6}
+        className={styles.plot}
+        height="100%"
         role="img"
+        style={{ aspectRatio: isMobile ? 0.95 : 1.6 }}
         width="100%"
       >
         <ComposedChart

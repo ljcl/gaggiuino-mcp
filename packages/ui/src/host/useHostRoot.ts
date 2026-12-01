@@ -67,7 +67,10 @@ export interface UseHostRootOptions<TInput> {
    * "waiting for input" state instead of mounting with a broken payload.
    */
   parseToolInput: (args: Record<string, unknown> | undefined) => TInput | null;
-  /** Features this app provides to the host. Defaults to none. */
+  /**
+   * Features this app provides to the host. Defaults to none. List every
+   * display mode the app can render in; see `useDisplayMode`.
+   */
   capabilities?: McpUiAppCapabilities;
   /**
    * Test seam. The hook that creates the `App` and connects it to the host.

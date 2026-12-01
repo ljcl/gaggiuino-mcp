@@ -1,6 +1,12 @@
-import { AppShell } from "@gaggiuino/ui";
+import {
+  AppShell,
+  CollapseIcon,
+  DownloadIcon,
+  PressureFlowIcon,
+  ToolbarButton,
+} from "@gaggiuino/ui";
 import { type Meta, type StoryObj } from "@storybook/react";
-import { expect, fn, within } from "storybook/test";
+import { expect, fn, waitFor, within } from "storybook/test";
 import {
   emptyShot,
   londiniumShot32,
@@ -395,4 +401,66 @@ export const MobileComparison: Story = {
       </MobileCardShell>
     ),
   ],
+};
+
+/**
+ * Fullscreen at a 1280×720 window, with the toolbar `main.tsx` shows there.
+ *
+ * The plot shrinks to the height the toolbar and the header leave, so the flow
+ * axis and its label stay on screen. Sized from its width alone, the plot ran
+ * 155 px past the bottom of the window.
+ */
+export const InAppShellFullscreen: Story = {
+  globals: { viewport: { value: "desktop720" } },
+  parameters: { layout: "fullscreen" },
+  render: () => (
+    <AppShell
+      actions={
+        <>
+          <ToolbarButton
+            label="Show pressure and flow over time"
+            onClick={fn()}
+            pressed
+          >
+            <PressureFlowIcon />
+          </ToolbarButton>
+          <ToolbarButton label="Export CSV" onClick={fn()}>
+            <DownloadIcon />
+          </ToolbarButton>
+          <ToolbarButton label="Exit fullscreen" onClick={fn()} pressed>
+            <CollapseIcon />
+          </ToolbarButton>
+        </>
+      }
+      displayMode="fullscreen"
+      mode="desktop"
+    >
+      <PressureFlowPlot
+        data={toChartData(londiniumShot33)}
+        onRequestCompare={fn()}
+        primaryMeta={extractMeta(londiniumShot33)}
+      />
+    </AppShell>
+  ),
+  play: async ({ canvasElement }) => {
+    // The story asks for the viewport; this shows the test frame got it.
+    await expect([window.innerWidth, window.innerHeight]).toEqual([1280, 720]);
+
+    const canvas = within(canvasElement);
+    const flowLabel = await canvas.findByText("Flow (ml/s)");
+    await waitFor(() =>
+      expect(flowLabel.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        window.innerHeight,
+      ),
+    );
+
+    // It fits by using the room it has, not by falling to its 200 px floor.
+    const surface = canvasElement.querySelector("svg.recharts-surface");
+    await expect(surface?.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      window.innerHeight,
+    );
+    await expect(surface?.getBoundingClientRect().height).toBeGreaterThan(
+      window.innerHeight / 2,
+    );
+  },
 };

@@ -6,9 +6,38 @@
  * The phantom overflow causes a horizontal scrollbar in Storybook. Clipping
  * the wrapper is safe: all visible chart content stays inside the container
  * width — only the unused negative-margin area is clipped.
+ *
+ * A flex column. In fullscreen it fills the height `AppShell` gives it, so the
+ * chart below can shrink to the height the header leaves. Inline, `AppShell`
+ * gives it no height, and the flex rules change nothing.
  */
 .root {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
   overflow-x: clip;
+}
+
+/*
+ * The chart, on recharts' own container. Its height comes from
+ * `aspect-ratio`, set inline per layout, and not from recharts' `aspect` prop.
+ *
+ * Inline, `.root` has no set height, so `height: 100%` acts as `auto` and the
+ * ratio sets the height: width ÷ ratio, as `aspect` did.
+ *
+ * In fullscreen, `AppShell` gives `.root` a set height. Then `height: 100%`
+ * wins over the ratio, and the chart shrinks to the height the header leaves.
+ * The time axis and the legend, the only series toggles, stay on screen.
+ * `aspect` sets the height from the width alone and cannot shrink: at
+ * 1280×720 it put the legend 64 px below the window.
+ *
+ * The floor keeps a very short window from squeezing the chart to nothing.
+ * The card scrolls instead.
+ */
+.plot {
+  flex: 0 1 auto;
+  min-height: 200px;
 }
 
 /*

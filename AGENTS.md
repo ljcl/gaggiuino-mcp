@@ -1021,6 +1021,11 @@ The `view_shot_graph` tool renders an interactive Recharts chart in MCP-compatib
   `flush` records what it sent, so the sync does not send it again, and it
   never rejects, so a refused update does not stop the message.
   `CompareWaitsForContext` holds the host's answer and pins the order.
+- Fits the window in fullscreen. `AppShell`'s card is then one viewport tall
+  and a flex column, and both views take the height the header leaves. The
+  chart's ratio is CSS `aspect-ratio`, not recharts' `aspect`: `aspect` sizes
+  from the width alone, and at 1280×720 it put the legend, the only series
+  toggles, below the window. The `InAppShellFullscreen` stories pin it.
 
 ### The series registry
 
@@ -1199,7 +1204,10 @@ Three rules the shell exists to enforce:
 - **Every host capability is gated before it is offered.** Fullscreen renders
   only when `availableDisplayModes` includes it; export only when the host
   advertises `downloadFile`. A button that silently does nothing is worse than
-  no button.
+  no button. The gate has a second half: the app declares each display mode it
+  offers in the `capabilities` it passes to `useHostRoot`, which `ui/initialize`
+  sends as `appCapabilities`. The spec lets a host decline a mode the app did
+  not declare, and then the fullscreen button would do nothing.
 - **Components stay presentational.** `AppShell`, `ErrorState`, and
   `ToolbarButton` take props, not an `App`, so Storybook renders every state
   and the hooks stay the only thing that touches the host.
@@ -1943,6 +1951,15 @@ a no-op — whenever Playwright's own pinned build is installed (the normal case
 only resolves a path in sandboxes that ship a *different* pre-installed Chromium and block the
 download (`PLAYWRIGHT_BROWSERS_PATH`/`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` pass through turbo for
 this).
+
+**A story's viewport applies only through `.storybook/vitest.setup.ts`.** The addon tries to
+set it and fails silently: it imports `@vitest/browser/context`, which Vitest 5 no longer serves.
+So every story rendered at Vitest's 414×896 frame, and the `claudeIosCard` stories tested a
+414 px card. The setup file gives `preview.tsx`'s `beforeEach` a way to resize the frame to the
+viewport a story selects (one of the `"<n>px"` options in `preview.tsx`), and back to 414×896
+for every other story. A story that depends on its viewport asserts `window.innerWidth` in its
+play function, so it fails if the viewport stops applying. Remove the workaround once the addon
+imports `vitest/browser`.
 
 `bun run test:stories:coverage` runs the same smoke tests plus v8 render-path coverage of every
 `packages/*` source the stories execute in the browser, writing `coverage-stories/coverage-summary.json`

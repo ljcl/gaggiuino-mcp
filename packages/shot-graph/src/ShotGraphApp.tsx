@@ -403,6 +403,9 @@ export function ShotGraphApp({
   const { app, connectError, hostContext, mode, toolInput } =
     useHostRoot<ToolArgs>({
       appInfo: { name: "Shot Graph", version: "1.0.0" },
+      // The spec lets a host decline a display mode the app did not declare,
+      // and then the fullscreen button would do nothing.
+      capabilities: { availableDisplayModes: ["inline", "fullscreen"] },
       parseToolInput: parseToolArgs,
       useConnect,
     });

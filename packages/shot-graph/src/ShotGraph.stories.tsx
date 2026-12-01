@@ -1,12 +1,14 @@
 import {
   AppShell,
+  CollapseIcon,
   DownloadIcon,
   ExpandIcon,
+  PressureFlowIcon,
   ToolbarButton,
 } from "@gaggiuino/ui";
 import { type Meta, type StoryObj } from "@storybook/react";
 import { useState } from "react";
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import {
   emptyShot,
   londiniumShot32,
@@ -28,6 +30,13 @@ function renderedDashes(canvasElement: HTMLElement): (string | null)[] {
   return Array.from(
     canvasElement.querySelectorAll<SVGPathElement>(".recharts-line-curve"),
   ).map((curve) => curve.getAttribute("stroke-dasharray"));
+}
+
+/** The on-screen box of the first element matching `selector`. */
+function rect(canvasElement: HTMLElement, selector: string): DOMRect {
+  const element = canvasElement.querySelector(selector);
+  if (!element) throw new Error(`Nothing matches ${selector}`);
+  return element.getBoundingClientRect();
 }
 
 /** A comparison stroke is any whose dash starts with the overlay's prefix. */
@@ -438,6 +447,72 @@ export const InAppShell: Story = {
       />
     </AppShell>
   ),
+};
+
+/**
+ * The same composition in fullscreen, at a 1280×720 window, with the toolbar
+ * `main.tsx` shows there.
+ *
+ * The chart shrinks to the height the toolbar and the header leave, so the
+ * time axis and the legend, the only series toggles, stay on screen. Sized
+ * from its width alone, the chart put the legend 64 px below the fold.
+ */
+export const InAppShellFullscreen: Story = {
+  globals: { viewport: { value: "desktop720" } },
+  parameters: { layout: "fullscreen" },
+  render: () => (
+    <AppShell
+      actions={
+        <>
+          <ToolbarButton
+            label="Show pressure against flow"
+            onClick={fn()}
+            pressed={false}
+          >
+            <PressureFlowIcon />
+          </ToolbarButton>
+          <ToolbarButton label="Export CSV" onClick={fn()}>
+            <DownloadIcon />
+          </ToolbarButton>
+          <ToolbarButton label="Exit fullscreen" onClick={fn()} pressed>
+            <CollapseIcon />
+          </ToolbarButton>
+        </>
+      }
+      displayMode="fullscreen"
+      mode="desktop"
+    >
+      <ShotGraph
+        annotations={extractAnnotations(londiniumShot33)}
+        data={toChartData(londiniumShot33)}
+        onRequestCompare={fn()}
+        phases={derivePhaseRegions(londiniumShot33)}
+        primaryMeta={extractMeta(londiniumShot33)}
+      />
+    </AppShell>
+  ),
+  play: async ({ canvasElement }) => {
+    // The story asks for the viewport; this shows the test frame got it.
+    await expect([window.innerWidth, window.innerHeight]).toEqual([1280, 720]);
+
+    const canvas = within(canvasElement);
+    const temperature = await canvas.findByRole("button", {
+      name: "Temperature",
+    });
+    await expect(
+      temperature.getBoundingClientRect().bottom,
+    ).toBeLessThanOrEqual(window.innerHeight);
+    await waitFor(() =>
+      expect(
+        rect(canvasElement, ".recharts-legend-wrapper").bottom,
+      ).toBeLessThanOrEqual(window.innerHeight),
+    );
+
+    // It fits by using the room it has, not by falling to its 200 px floor.
+    await expect(
+      rect(canvasElement, "svg.recharts-surface").height,
+    ).toBeGreaterThan(window.innerHeight / 2);
+  },
 };
 
 /**
