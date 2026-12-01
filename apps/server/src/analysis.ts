@@ -511,6 +511,42 @@ export function formatShotLine(metrics: OutcomeMetrics): string {
   ].join(" | ");
 }
 
+/**
+ * Each event in the shot, labelled with the phase it started in.
+ *
+ * Read off the phase breakdown, so every tool that reports events reports the
+ * ones `get_shot_data` lists, in the same words. A profile that names no
+ * phases has no breakdown, so it reports no events here either.
+ */
+export function shotEvents(summary: ShotSummary): string[] {
+  return summary.phases.flatMap((phase) =>
+    phase.events.map(
+      (event) => `Phase ${phase.phaseNumber} (${phase.type}): ${event}`,
+    ),
+  );
+}
+
+/**
+ * The headline block, then the shot's events, for `get_latest_shot_id`.
+ *
+ * That tool says it is the only call needed for "how was my last shot". A shot
+ * where the pressure collapsed has to say so there, or the answer comes from
+ * the headline numbers alone. A shot with no events reads as the headline
+ * block and nothing more.
+ */
+export function formatShotHeadline(summary: ShotSummary): string {
+  const events = shotEvents(summary);
+  const headline = formatOutcomeMetrics(summary.outcomeMetrics);
+  if (events.length === 0) return headline;
+  return [
+    headline,
+    "",
+    "=== Events ===",
+    ...events.map((event) => `  ${event}`),
+    `  For the phase breakdown, call get_shot_data with shot id ${summary.outcomeMetrics.shotId}.`,
+  ].join("\n");
+}
+
 /** "  Mid:   9.1 bar, 2.1 ml/s, 3.5g in cup" */
 function formatSampleLine(
   label: string,

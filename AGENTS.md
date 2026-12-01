@@ -357,6 +357,17 @@ Overlapping windows **merge into one event**. A fall lasting a second trips
 every window along the way, and a model handed nine events describes nine
 problems.
 
+**Three tools print the events, and all three read them off the phase
+breakdown.** `get_shot_data` lists each event under its phase.
+`get_latest_shot_id` and `list_recent_shots` print the same sentence with its
+phase, through `shotEvents` in `analysis.ts`. `get_latest_shot_id` says it is
+the only call needed for "how was my last shot", so a collapse has to reach
+its answer. Nothing runs the detector outside the breakdown. So a profile
+that names no phases reports no events on any tool, and no tool sends the model
+to a breakdown that cannot show the event it named. The events are in the text
+only. A structured `events` field would change the output schema of both
+tools and re-key their permission grants.
+
 `normalize.ts` holds `SCALE_BY_10` and `normalizeValue` in a module of their
 own because `events.ts` needs them and cannot import `analysis.ts` for them
 without a cycle.

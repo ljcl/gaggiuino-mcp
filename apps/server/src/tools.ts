@@ -4,13 +4,14 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
-  extractOutcomeMetrics,
-  formatOutcomeMetrics,
+  formatShotHeadline,
   formatShotLine,
   formatShotSummary,
   generateShotSummary,
   OutcomeMetricsSchema,
+  type ShotSummary,
   ShotSummarySchema,
+  shotEvents,
 } from "./analysis";
 import {
   type CreatedProfile,
@@ -1428,9 +1429,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       // saves a round trip. A shot record that cannot be read should not cost
       // the caller the id — an unreachable machine still propagates, since by
       // then the id is stale news anyway.
-      let summary: z.output<typeof OutcomeMetricsSchema> | null = null;
+      let summary: ShotSummary | null = null;
       try {
-        summary = extractOutcomeMetrics(await getClient().getShotData(shotId));
+        summary = generateShotSummary(await getClient().getShotData(shotId));
       } catch (error) {
         if (
           !(error instanceof UpstreamHttpError) &&
@@ -1440,13 +1441,18 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         }
       }
 
-      return {
-        structured: { shotId, summary },
-        text:
-          summary === null
-            ? `Latest shot ID: ${shotId}\n\nThe machine could not serve the record for this shot, so there is no summary. Ask for it again, or call get_shot_data with the id.`
-            : `Latest shot ID: ${shotId}\n\n${formatOutcomeMetrics(summary)}`,
-      };
+      // The events reach the text only. A structured `events` field would
+      // change the advertised output schema and re-key every host's
+      // permission grant for this tool.
+      return summary === null
+        ? {
+            structured: { shotId, summary: null },
+            text: `Latest shot ID: ${shotId}\n\nThe machine could not serve the record for this shot, so there is no summary. Ask for it again, or call get_shot_data with the id.`,
+          }
+        : {
+            structured: { shotId, summary: summary.outcomeMetrics },
+            text: `Latest shot ID: ${shotId}\n\n${formatShotHeadline(summary)}`,
+          };
     },
     inputSchema: NoArgs,
     name: "get_latest_shot_id",
@@ -1463,17 +1469,26 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         before: input.before,
         limit: input.limit,
       });
-      const metrics = shots.map(extractOutcomeMetrics);
+      const summaries = shots.map(generateShotSummary);
       const heading =
         input.before === undefined
           ? "# Recent shots (newest first)"
           : `# Shots before #${input.before} (newest first)`;
+      // A shot's events go on indented lines under its row, so a trend read
+      // from the list can leave out a shot whose pressure collapsed.
       const body =
-        metrics.length === 0
+        summaries.length === 0
           ? "No shots found. The machine may have no history, or none older than the id given."
-          : metrics.map(formatShotLine).join("\n");
+          : summaries
+              .flatMap((summary) => [
+                formatShotLine(summary.outcomeMetrics),
+                ...shotEvents(summary).map((event) => `  ${event}`),
+              ])
+              .join("\n");
       return {
-        structured: { shots: metrics },
+        structured: {
+          shots: summaries.map((summary) => summary.outcomeMetrics),
+        },
         text: `${heading}\n\n${body}`,
       };
     },

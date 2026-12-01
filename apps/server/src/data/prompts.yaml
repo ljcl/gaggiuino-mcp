@@ -89,6 +89,10 @@ espresso_shot_analyst:
     - Reducing pressure/flow can manage channeling
     - Watch for: Flow acceleration, pressure drops, visual channeling signs
 
+    ### Events in the shot data
+
+    `get_shot_data` lists events under the phase each one started in (`phases[].events`). `get_latest_shot_id` and `list_recent_shots` print the same events, each with its phase. There is one kind so far. Its text begins "pressure fell", and it means pressure fell faster than 2.5 bar per second, for at least half a second, while the profile's pressure target held steady, and ended below that target. It gives the numbers that were measured and does not name a cause: read it with the rest of the shot. If the scale shows a normal extraction through the fall, suspect the sensor before the puck (see "When Not to Trust the Data"). No event does not prove the puck held. A smaller fall does not cross the threshold, and a shot whose profile names no phases reports no events at all.
+
     ## Flow Rate Targets by Ratio
 
     Use these as guidelines for expected flow during percolation:
