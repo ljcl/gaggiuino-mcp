@@ -12,3 +12,5 @@ SDK; the principles apply to any SDK.
 - `references/mcp-apps-ui.md`: designing UI surfaces and UI security.
 - `references/auth-and-security.md`: OAuth 2.1 resource-server auth and hygiene.
 - `references/testing-and-evaluation.md`: Inspector, scripted tests, evals.
+- `references/extensions.md`: Skills over MCP, elicitation on a stateless server,
+  and tasks.
