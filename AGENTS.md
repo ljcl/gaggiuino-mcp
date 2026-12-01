@@ -1207,12 +1207,18 @@ Three rules the shell exists to enforce:
   no button. The gate has a second half: the app declares each display mode it
   offers in the `capabilities` it passes to `useHostRoot`, which `ui/initialize`
   sends as `appCapabilities`. The spec lets a host decline a mode the app did
-  not declare, and then the fullscreen button would do nothing.
+  not declare, and then the fullscreen button would do nothing. The shot graph
+  declares its modes in `handshake.ts`, and `handshake.test.ts` checks the
+  list, because no test renders `main.tsx`.
 - **Components stay presentational.** `AppShell`, `ErrorState`, and
   `ToolbarButton` take props, not an `App`, so Storybook renders every state
   and the hooks stay the only thing that touches the host. That includes the
-  layout `mode`: on mobile, `ToolbarButton`, `ErrorState`'s retry and the
-  touch `Legend` are 44 px touch targets, and the mobile stories assert it.
+  layout: `ToolbarButton` and `ErrorState` take the layout `mode`, and `Legend`
+  takes a `size`. On mobile each control clears the 44 px touch-target
+  guideline. `ToolbarButton` is 44×44, and `ErrorState`'s retry and each touch
+  `Legend` entry are at least 44 px tall. These stories assert the sizes:
+  `ToolbarButton`'s `Touch`, `AppShell`'s `MobileWithActions`, `ErrorState`'s
+  `MobileBanner` and `Legend`'s `Touch`.
 
 `useHostRoot` seeds host context from `app.getHostContext()` on connect as well
 as from `host-context-changed`. This is load-bearing: hosts send

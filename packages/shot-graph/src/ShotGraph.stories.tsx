@@ -3,6 +3,7 @@ import {
   CollapseIcon,
   DownloadIcon,
   ExpandIcon,
+  MOBILE_BREAKPOINT_PX,
   PressureFlowIcon,
   ToolbarButton,
 } from "@gaggiuino/ui";
@@ -481,10 +482,11 @@ export const MobileComparison: Story = {
 };
 
 /**
- * A comparison at 641 px, the narrowest window that gets the desktop layout
- * (`MOBILE_BREAKPOINT_PX` + 1). Its legend has ten entries. Before the legend
- * was pinned to the chart's width, the comparison row ran past both edges of
- * the chart, and its first and last entries lost 4 px each.
+ * A comparison at 640 px, the narrowest window that gets the desktop layout:
+ * `detectMobile` picks mobile only below `MOBILE_BREAKPOINT_PX`. Its legend
+ * has ten entries. Before the legend was pinned to the chart's width, the
+ * comparison row ran past both edges of the chart, and the clip cut off part
+ * of its first and last entries.
  */
 export const NarrowDesktopComparison: Story = {
   args: {
@@ -507,7 +509,8 @@ export const NarrowDesktopComparison: Story = {
     ),
   ],
   play: async ({ canvasElement }) => {
-    await expect(window.innerWidth).toBe(641);
+    // If the breakpoint moves, move the `narrowDesktop` viewport with it.
+    await expect(window.innerWidth).toBe(MOBILE_BREAKPOINT_PX);
     const entries = await expectLegendInsideChart(canvasElement);
     await expect(entries).toHaveLength(10);
   },
@@ -552,7 +555,7 @@ export const InAppShell: Story = {
  *
  * The chart shrinks to the height the toolbar and the header leave, so the
  * time axis and the legend, the only series toggles, stay on screen. Sized
- * from its width alone, the chart put the legend 64 px below the fold.
+ * from its width alone, the chart put the legend 73 px below the fold.
  */
 export const InAppShellFullscreen: Story = {
   globals: { viewport: { value: "desktop720" } },

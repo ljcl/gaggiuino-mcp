@@ -26,6 +26,7 @@ import { useCallback, useMemo, useState } from "react";
 import { DEFAULT_HIDDEN_SERIES } from "./constants";
 import { buildShotContextSummary } from "./contextSummary";
 import { shotCsv, shotCsvFilename } from "./csv";
+import { HANDSHAKE } from "./handshake";
 import { extractAnnotations, extractMeta, toChartData } from "./normalize";
 import { PressureFlowPlot } from "./PressureFlowPlot";
 import { derivePhaseRegions } from "./phases";
@@ -404,10 +405,7 @@ export function ShotGraphApp({
 }: ShotGraphAppProps) {
   const { app, connectError, hostContext, mode, toolInput } =
     useHostRoot<ToolArgs>({
-      appInfo: { name: "Shot Graph", version: "1.0.0" },
-      // The spec lets a host decline a display mode the app did not declare,
-      // and then the fullscreen button would do nothing.
-      capabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+      ...HANDSHAKE,
       parseToolInput: parseToolArgs,
       useConnect,
     });

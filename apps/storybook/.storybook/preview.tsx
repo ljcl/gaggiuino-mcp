@@ -76,10 +76,11 @@ export default definePreview({
           styles: { width: "360px", height: "780px" },
           type: "mobile",
         },
-        // MOBILE_BREAKPOINT_PX + 1: the narrowest desktop layout.
+        // MOBILE_BREAKPOINT_PX: the narrowest window that gets the desktop
+        // layout, since only a narrower one gets the mobile layout.
         narrowDesktop: {
           name: "Narrowest desktop",
-          styles: { width: "641px", height: "800px" },
+          styles: { width: "640px", height: "800px" },
           type: "desktop",
         },
         desktop720: {

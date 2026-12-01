@@ -342,8 +342,9 @@ export function ShotGraph({
           {/*
             Recharts sizes the legend from the chart margins: as wide as the
             chart minus both margins, starting at the left margin. The margins
-            are negative, so the legend ran 40 px wider than the chart, and
-            `.root` cut off the ends of its outer entries on a 360 px card.
+            are negative, so the legend ran 40 px wider than the chart on
+            mobile and 60 px wider on desktop. `.root` cut off the ends of its
+            outer entries on a 360 px card.
             Pinned to the chart's own box instead.
           */}
           <RechartsLegend

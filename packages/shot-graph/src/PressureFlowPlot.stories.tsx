@@ -408,7 +408,7 @@ export const MobileComparison: Story = {
  *
  * The plot shrinks to the height the toolbar and the header leave, so the flow
  * axis and its label stay on screen. Sized from its width alone, the plot ran
- * 155 px past the bottom of the window.
+ * 164 px past the bottom of the window.
  */
 export const InAppShellFullscreen: Story = {
   globals: { viewport: { value: "desktop720" } },

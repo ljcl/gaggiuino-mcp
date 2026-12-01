@@ -30,10 +30,15 @@
  * ratio sets the height: width ÷ ratio, as `aspect` did.
  *
  * In fullscreen, `AppShell` gives `.root` a set height. Then `height: 100%`
- * wins over the ratio, and the chart shrinks to the height the header leaves.
+ * wins over the ratio, and the chart takes the height the header leaves.
  * The time axis and the legend, the only series toggles, stay on screen.
  * `aspect` sets the height from the width alone and cannot shrink: at
- * 1280×720 it put the legend 64 px below the window.
+ * 1280×720 it put the legend 73 px below the window.
+ *
+ * On a tall window the chart is then taller than its inline ratio. That is on
+ * purpose. Fullscreen is a request for more room, and the axes carry
+ * different units, so the ratio is a layout default, not a fact about the
+ * data. Keeping it would leave the lower part of a portrait screen empty.
  *
  * The floor keeps a very short window from squeezing the chart to nothing.
  * The card scrolls instead.
