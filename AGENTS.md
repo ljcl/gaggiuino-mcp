@@ -1680,6 +1680,29 @@ Three rules keep a persisted cache honest:
   outlives an edit to it. "`.env.example` is checked against the code that reads it" has the
   rule and the test that enforces it.
 
+### Chromium's system packages are cached per runner image
+
+The story tests need Chromium and the system packages it links against.
+`playwright install chromium --with-deps` installed both, and the browser cache helped only the
+first half. On a hit it still ran `apt-get update` and downloaded the same fonts on every run. On
+run 46605718273 the step took 25 s, and the update and the download were 11 s of that (#193).
+
+The two halves now have separate caches. The browser is keyed on the Playwright version, as
+before, and a plain `playwright install chromium` is a no-op on a hit. The system packages are
+keyed on the Playwright version and the runner image (`ImageOS`, `ImageVersion`), because what apt
+must add depends on what the image already has.
+
+- **On a miss**, the full `install-deps` runs. The step compares `dpkg-query` before and after it,
+  and `apt-get download`s the packages it added or upgraded into the cache.
+- **On a hit**, the step installs the cached `.deb` files with no `apt-get update` and no
+  download. The set is everything one install changed, so its dependencies are already on the
+  image or in the set, and apt needs no package lists.
+- **The cache is a shortcut, not the authority.** After the offline install,
+  `playwright install-deps --dry-run chromium` checks the host against Playwright's own package
+  list. It simulates the install and exits 1 when anything is missing, and any gap falls back to
+  the full install. apt refuses a downgrade under `-y`, so a stale entry cannot roll a package
+  back.
+
 ### A job that holds a write credential runs no dependency code
 
 No job that references `secrets.*`, requests `id-token: write`, or holds a write permission

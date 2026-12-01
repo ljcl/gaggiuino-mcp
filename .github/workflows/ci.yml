@@ -81,18 +81,69 @@ jobs:
       # Story smoke tests: every Storybook story renders in real headless
       # Chromium via the Vitest addon. This is the automated UI gate;
       # runs after the unit-test check, coverage below is unaffected.
-      - name: Get Playwright version
-        id: playwright-version
-        run: echo "version=$(bun --print 'require("./package.json").devDependencies.playwright')" >> "$GITHUB_OUTPUT"
+      #
+      # Chromium needs two things, and each has its own cache. The browser is
+      # keyed on the Playwright version. Its system packages come from apt and
+      # also depend on what the runner image already has, so they are keyed on
+      # the image too (#193).
+      - name: Get Playwright version and runner image
+        id: playwright
+        run: |
+          echo "version=$(bun --print 'require("./package.json").devDependencies.playwright')" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
+          key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
 
+      # A no-op when the cache above hit.
       - name: Install Playwright Chromium
-        run: bunx playwright install chromium --with-deps
+        run: bunx playwright install chromium
+
+      - name: Cache Chromium's system packages
+        id: playwright-debs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/playwright-debs
+          key: ${{ runner.os }}-playwright-debs-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
+
+      # `--with-deps` ran `apt-get update` and downloaded the same packages on
+      # every run, cache hit or not. On a hit, this installs the cached .deb
+      # files offline. Playwright's own dry run then checks the result against
+      # its package list, and any gap falls back to the full install. On a
+      # miss, the full install runs, and the packages it added or upgraded are
+      # downloaded into the cache. A failed download caches nothing, so the
+      # next run tries again.
+      - name: Install Chromium's system packages
+        env:
+          CACHE_HIT: ${{ steps.playwright-debs.outputs.cache-hit }}
+        run: |
+          debs="$HOME/.cache/playwright-debs"
+          if [ "$CACHE_HIT" = true ]; then
+            if compgen -G "$debs/*.deb" > /dev/null; then
+              sudo apt-get install -y --no-install-recommends "$debs"/*.deb || true
+            fi
+            if ! bunx playwright install-deps --dry-run chromium; then
+              echo "::warning::The cached packages do not cover Chromium's dependencies. Installing from the archive."
+              bunx playwright install-deps chromium
+            fi
+            exit 0
+          fi
+          installed() {
+            dpkg-query -W -f='${db:Status-Status} ${binary:Package}=${Version}\n' \
+              | awk '$1 == "installed" { print $2 }' | LC_ALL=C sort
+          }
+          before=$(installed)
+          bunx playwright install-deps chromium
+          mapfile -t changed < <(LC_ALL=C comm -13 <(echo "$before") <(installed))
+          rm -rf "$debs"
+          mkdir -p "$debs"
+          if [ "${#changed[@]}" -gt 0 ] && ! (cd "$debs" && apt-get download "${changed[@]}"); then
+            rm -rf "$debs"
+            echo "::warning::Could not download Chromium's system packages for the cache."
+          fi
 
       # With coverage: the same story smoke tests, plus a measure of which
       # packages/* source the stories execute in the browser. The
