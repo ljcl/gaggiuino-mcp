@@ -226,6 +226,22 @@ whose backoff will not fit in the remaining budget is not made at all: skipping
 the wait and retrying immediately is just hammering a machine that has already
 failed.
 
+**Right after an unreachable result, a call makes one attempt.** The machine is
+off most of the day, and a model told so often calls the next tool anyway. Each
+call used to pay the whole ladder again, so four tools against a closed port
+took 18 s. Now, when a network failure comes within `UNREACHABLE_WINDOW_MS`
+(60 s) of the last unreachable result, `perform()` stops after that attempt.
+Each unreachable result starts the window again. Any HTTP answer ends it, so
+5xx, 408 and 429 keep their retries, and a non-JSON 200 or an HTTP error can
+never start it. A cache hit does not touch it. Only a call that may retry starts
+the window: a write with `maxAttempts: 1` does not, because the check after a
+failed write needs its full ladder. The call still makes a real attempt and
+does not answer from memory. A memo would refuse a machine the user switched on
+inside the window, and `/health` would report something nobody observed.
+There is deliberately no shorter timer on that one attempt. A machine that is
+on but slow would time out on every call, and each timeout would start the
+window again.
+
 `perform()` is the retry loop and takes a `BodyReader`, which is what lets
 `selectProfile` POST without parsing an ack whose format is a firmware
 detail — parsing it would turn a successful selection into a failure.

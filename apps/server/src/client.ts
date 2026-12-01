@@ -125,7 +125,10 @@ export interface ClientConfig {
   cacheMaxEntries?: number;
   initialDelayMs?: number;
   maxRetries?: number;
-  /** Injected for tests, and shared by the cache and the overall deadline. */
+  /**
+   * Injected for tests, and shared by the cache, the overall deadline and the
+   * unreachable window.
+   */
   now?: () => number;
   /** Ceiling on one logical request, retries and backoff included. */
   overallTimeoutMs?: number;
@@ -160,6 +163,31 @@ export const LATEST_SHOT_TTL_MS = 5_000;
  * user just deleted.
  */
 export const MACHINE_CONFIG_TTL_MS = 30_000;
+
+/**
+ * How long an unreachable result changes the next call from the full retry
+ * ladder to one attempt.
+ *
+ * The machine is switched off most of the day. A model that gets "could not
+ * reach the machine" often calls the next tool anyway, and each call used to
+ * pay the whole ladder again: three attempts and 4.5 s of backoff, inside the
+ * 20 s deadline. So when an attempt fails within this window of the last
+ * unreachable result, the call stops there: one attempt, no backoff. Each new
+ * unreachable result starts the window again, and any HTTP answer from the
+ * machine ends it. 5xx, 408 and 429 are HTTP answers, so they keep their
+ * retries.
+ *
+ * The call still makes one real attempt, and does not answer from memory. A
+ * memo that refused without trying would report a machine as off after the
+ * user switched it on, and `/health` would report a result nobody observed.
+ * That is the mirror image of the rule that a cache hit never records the
+ * machine as reachable.
+ *
+ * That one attempt keeps the full per-attempt timer. With a shorter one, a
+ * machine that is on but slow would time out on every call, and each timeout
+ * would start the window again.
+ */
+export const UNREACHABLE_WINDOW_MS = 60_000;
 
 /**
  * Statuses worth trying again.
@@ -698,6 +726,23 @@ export function createClient(config: ClientConfig) {
   const cache = createCache<unknown>({ maxEntries: cacheMaxEntries, now });
 
   /**
+   * When a call last ended with the machine unreachable, by `now()`. It is
+   * `undefined` before that, and again once the machine answers.
+   *
+   * Only `perform` reads or writes it. A cache hit never reaches `perform`,
+   * so a hit neither starts the window nor ends it.
+   */
+  let unreachableAt: number | undefined;
+
+  /** Whether the last unreachable result is inside `UNREACHABLE_WINDOW_MS`. */
+  function recentlyUnreachable(): boolean {
+    return (
+      unreachableAt !== undefined &&
+      now() - unreachableAt < UNREACHABLE_WINDOW_MS
+    );
+  }
+
+  /**
    * `body` is a pre-serialized string, never a stream: `perform` may re-send it,
    * and a stream body is consumed by the first attempt.
    *
@@ -842,7 +887,9 @@ export function createClient(config: ClientConfig) {
         });
 
         // An HTTP status — any HTTP status — proves the network path works.
+        // So it also ends the window: the next failure gets the full ladder.
         recordUpstream("ok");
+        unreachableAt = undefined;
 
         if (!response.ok) {
           throw new UpstreamHttpError(
@@ -863,6 +910,10 @@ export function createClient(config: ClientConfig) {
           lastHttpError = error;
         } else {
           lastError = error as Error;
+          // The machine did not answer this attempt, and it did not answer a
+          // moment ago either. One real attempt keeps the answer observed. The
+          // backoff and the retries would only make the user wait again.
+          if (recentlyUnreachable()) break;
         }
 
         if (attempt >= maxAttempts - 1) break;
@@ -886,6 +937,13 @@ export function createClient(config: ClientConfig) {
         ? `no attempt completed within ${overallTimeoutMs}ms`
         : describeNetworkError(lastError);
     recordUpstream("unreachable", reason);
+    // Only a call that may retry starts the window. A write that allows one
+    // attempt does so in order never to repeat itself, and one dropped
+    // connection says less than a whole ladder of them. It may also be the
+    // machine busy with the write, and the check that follows a failed write
+    // must keep its full ladder. A call that broke early on the window above
+    // may retry, so it starts the window again.
+    if (maxAttempts > 1) unreachableAt = now();
     throw new UpstreamUnreachableError(
       Math.max(attempts, 1),
       reason,

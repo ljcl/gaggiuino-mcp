@@ -246,10 +246,11 @@ describe("tool call logging", () => {
       vi.restoreAllMocks();
     }
     const calls = records.filter((record) => record.event === "tool.call");
-    expect(calls).toHaveLength(2);
+    // The second call comes right after the first was unreachable, so it
+    // makes one attempt, not the whole ladder.
+    expect(calls.map((entry) => entry.attempts)).toEqual([2, 1]);
     for (const entry of calls) {
       expect(entry).toMatchObject({
-        attempts: 2,
         outcome: "ok",
         upstreamReason: "getaddrinfo ENOTFOUND gaggiuino.local",
       });

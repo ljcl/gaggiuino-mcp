@@ -17,6 +17,7 @@ import {
   MACHINE_CONFIG_TTL_MS,
   resetClient,
   SHOT_TTL_MS,
+  UNREACHABLE_WINDOW_MS,
 } from "./client";
 import {
   MalformedUpstreamError,
@@ -450,6 +451,210 @@ describe("client", () => {
       // than slept and then abandoned.
       expect(Date.now() - started).toBeLessThan(1_000);
       expect(attempts).toBe(1);
+    });
+  });
+
+  describe("one attempt soon after the machine was unreachable", () => {
+    // The machine is switched off most of the day. A model that is told so
+    // often calls the next tool anyway, and each call used to pay the whole
+    // ladder again.
+    afterEach(() => {
+      vi.restoreAllMocks();
+      resetClient();
+    });
+
+    const answers = {
+      busy: () => HttpResponse.json({ error: "busy" }, { status: 503 }),
+      html: () => HttpResponse.html("<html><title>Router login</title></html>"),
+      missing: () => HttpResponse.json({ error: "no" }, { status: 404 }),
+      off: () => HttpResponse.error(),
+      on: () => HttpResponse.json([mockMachineStatus]),
+    };
+    type Answer = keyof typeof answers;
+
+    /**
+     * A status endpoint that gives `machine.answer` to every request, and a
+     * client on a clock the test moves by hand.
+     */
+    function setup(answer: Answer) {
+      const machine = { answer, requests: 0 };
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/system/status", () => {
+          machine.requests += 1;
+          return answers[machine.answer]();
+        }),
+      );
+      const clock = { now: 0 };
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        initialDelayMs: 1,
+        now: () => clock.now,
+      });
+      /** The requests one `getStatus` call made, whatever it returned. */
+      async function attempts(): Promise<number> {
+        const before = machine.requests;
+        await client.getStatus().catch(() => undefined);
+        return machine.requests - before;
+      }
+      return { attempts, client, clock, machine };
+    }
+
+    it("makes one attempt, not three, on a call inside the window", async () => {
+      const { attempts, client, clock } = setup("off");
+
+      expect(await attempts()).toBe(3);
+      clock.now += UNREACHABLE_WINDOW_MS - 1;
+      // Still the error a full ladder ends in, so the text and the log do
+      // not change. Only the count does.
+      await expect(client.getStatus()).rejects.toMatchObject({
+        attempts: 1,
+        name: "UpstreamUnreachableError",
+      });
+    });
+
+    it("starts the window again with each unreachable result", async () => {
+      const { attempts, clock } = setup("off");
+
+      expect(await attempts()).toBe(3);
+      clock.now += UNREACHABLE_WINDOW_MS / 2;
+      expect(await attempts()).toBe(1);
+      // A full window after the ladder, but half a window after the last
+      // failure.
+      clock.now += UNREACHABLE_WINDOW_MS / 2;
+      expect(await attempts()).toBe(1);
+    });
+
+    it("runs the full ladder again once the window has passed", async () => {
+      const { attempts, clock } = setup("off");
+
+      expect(await attempts()).toBe(3);
+      clock.now += UNREACHABLE_WINDOW_MS;
+      expect(await attempts()).toBe(3);
+    });
+
+    it("answers a machine switched on inside the window", async () => {
+      // A memo that refused without trying would report the machine as off
+      // for the rest of the window.
+      const { client, clock, machine } = setup("off");
+      await client.getStatus().catch(() => undefined);
+
+      machine.answer = "on";
+      clock.now += 1_000;
+      const status = await client.getStatus();
+
+      expect(status.temperature).toBe(91);
+      expect(getUpstreamHealth().state).toBe("ok");
+    });
+
+    it.each<[Answer, number]>([
+      ["on", 1],
+      ["missing", 1],
+      ["html", 1],
+      // Still retried inside the window. A busy machine is not an absent one.
+      ["busy", 3],
+    ])(
+      "ends the window when the machine answers (%s, %i attempts)",
+      async (answer, made) => {
+        const { attempts, clock, machine } = setup("off");
+        expect(await attempts()).toBe(3);
+
+        machine.answer = answer;
+        clock.now += 1_000;
+        expect(await attempts()).toBe(made);
+
+        machine.answer = "off";
+        clock.now += 1_000;
+        expect(await attempts()).toBe(3);
+      },
+    );
+
+    it.each<Answer>(["missing", "html", "busy"])(
+      "does not start the window when the machine answers (%s)",
+      async (answer) => {
+        // Something answered, so it is not off. A wrong device on the URL
+        // must not make the next call give up early.
+        const { attempts, clock, machine } = setup(answer);
+        await attempts();
+
+        machine.answer = "off";
+        clock.now += 1_000;
+        expect(await attempts()).toBe(3);
+      },
+    );
+
+    it("neither starts nor ends the window on a cache hit", async () => {
+      let shotReads = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/shots/1706547890", () => {
+          shotReads += 1;
+          return HttpResponse.json([mockShotData]);
+        }),
+      );
+      const { attempts, client, clock } = setup("off");
+      await client.getShotData("1706547890");
+      expect(await attempts()).toBe(3);
+
+      clock.now += 1_000;
+      await client.getShotData("1706547890");
+      expect(shotReads).toBe(1);
+      // A shot it sent earlier says nothing about whether it answers now.
+      expect(await attempts()).toBe(1);
+    });
+
+    it("does not start the window on a write that allows one attempt", async () => {
+      // An upload makes one attempt so that it never repeats itself. Its
+      // dropped connection may be the machine busy with the write, and the
+      // list_profiles check that follows needs its full ladder.
+      mockServer.use(
+        http.post("http://gaggiuino.local/api/profile", () =>
+          HttpResponse.error(),
+        ),
+      );
+      const { attempts, client, clock } = setup("off");
+      await expect(client.createProfile(mockProfileDefinition)).rejects.toThrow(
+        UpstreamUnreachableError,
+      );
+
+      clock.now += 1_000;
+      expect(await attempts()).toBe(3);
+    });
+
+    it("makes a real attempt, so /health and the error describe it", async () => {
+      // The fast path is one more observation, not a remembered one. The
+      // second failure is a different one, and everything names it.
+      const refused = Object.assign(
+        new TypeError("ECONNREFUSED: Unable to connect."),
+        { code: "ECONNREFUSED" },
+      );
+      const unresolved = Object.assign(
+        new TypeError("getaddrinfo ENOTFOUND gaggiuino.local"),
+        { code: "ENOTFOUND" },
+      );
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(() => Promise.reject(refused));
+      const clock = { now: 0 };
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        initialDelayMs: 1,
+        now: () => clock.now,
+      });
+      await client.getStatus().catch(() => undefined);
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      expect(getUpstreamHealth().lastError).toBe(refused.message);
+
+      fetchSpy.mockImplementation(() => Promise.reject(unresolved));
+      clock.now += 1_000;
+      await expect(client.getStatus()).rejects.toMatchObject({
+        attempts: 1,
+        nameNotResolved: true,
+        reason: unresolved.message,
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(4);
+      expect(getUpstreamHealth()).toMatchObject({
+        lastError: unresolved.message,
+        state: "unreachable",
+      });
     });
   });
 

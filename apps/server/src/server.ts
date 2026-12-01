@@ -417,17 +417,17 @@ export async function readResource(
  * the model at session start, and a name like `get_status` does not say it
  * belongs to an espresso machine. So this says three things the names cannot:
  * what the server is, where to start, and that an unreachable machine means
- * "stop and ask" — every tool waits out the same timeout, so trying the next
- * one only makes the user wait longer. Hosts truncate at 2,048 characters, and
- * `modern.test.ts` holds it under that. It deliberately does not restate the
- * dial-in guidance; it points at the tool that serves it.
+ * "stop and ask" — every tool that reads the machine fails the same way, and
+ * each one still makes the user wait for an attempt. Hosts truncate at 2,048
+ * characters, and `modern.test.ts` holds it under that. It deliberately does
+ * not restate the dial-in guidance; it points at the tool that serves it.
  */
 export const SERVER_INSTRUCTIONS = [
   "This server reads one Gaggiuino, a modified Gaggia espresso machine, and its shot history, and can switch, save and delete its brew profiles.",
   "For the shot just pulled, start with get_latest_shot_id (its id and outcome metrics), then get_shot_data for the phase breakdown. list_profiles shows what the machine holds.",
   "Call get_dial_in_guidance before giving dial-in or profile advice: it carries the user's equipment and how to read a shot.",
   "The same guidance is published as the espresso-dial-in skill, which loads its reference sections only when needed; if the skill is loaded, do not also call get_dial_in_guidance.",
-  "The machine is one ESP32 on Wi-Fi and is often switched off. If a tool says it cannot reach the machine, stop and tell the user rather than trying other tools, which will wait out the same timeout. get_dial_in_guidance and list_profiles still answer from bundled documentation.",
+  "The machine is one ESP32 on Wi-Fi and is often switched off. If a tool says it cannot reach the machine, stop and tell the user rather than trying other tools, which fail the same way until the machine answers. get_dial_in_guidance and list_profiles still answer from bundled documentation.",
   "select_profile, upload_profile and delete_profile change the machine: call them only when the user asks, after confirming with them.",
 ].join(" ");
 
