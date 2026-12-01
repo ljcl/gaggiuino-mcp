@@ -1,5 +1,5 @@
 import { type ShotData } from "./client";
-import { normalizeValue } from "./normalize";
+import { type PairedSample, pairedSamples } from "./normalize";
 
 /**
  * Measured extraction events, detected from a shot's own datapoints.
@@ -70,47 +70,6 @@ export interface PressureCollapse {
 }
 
 /**
- * One instant of the shot, with the three values every check below reads.
- *
- * Deliberately a list of samples rather than three parallel arrays. Indexing
- * three arrays means three `noUncheckedIndexedAccess` guards per iteration for
- * an `undefined` that the zipping already makes impossible — dead branches that
- * would have to be either covered by a test that cannot be written or paid for
- * out of the coverage threshold.
- */
-interface Sample {
-  pressure: number;
-  target: number;
-  time: number;
-}
-
-function toSamples(datapoints: ShotData["datapoints"]): Sample[] {
-  const time = datapoints.timeInShot ?? [];
-  const pressure = datapoints.pressure ?? [];
-  const target = datapoints.targetPressure ?? [];
-
-  // Only instants where all three readings exist become samples. The upstream
-  // boundary schema requires no two series to agree on length, so this is a
-  // shape the firmware can genuinely send — and substituting `0` for a missing
-  // reading would be far worse than dropping it: a pressure series that stops
-  // early would read as a fall to zero bar against a target still holding at
-  // nine, which is a textbook collapse that never happened.
-  return Array.from({ length: time.length }, (_, i) => {
-    const at = time[i];
-    const bar = pressure[i];
-    const commanded = target[i];
-    if (at === undefined || bar === undefined || commanded === undefined) {
-      return undefined;
-    }
-    return {
-      time: normalizeValue(at, "timeInShot"),
-      pressure: normalizeValue(bar, "pressure"),
-      target: normalizeValue(commanded, "targetPressure"),
-    };
-  }).filter((sample) => sample !== undefined);
-}
-
-/**
  * The first sample at least `MIN_WINDOW_SEC` after `from`, if there is one.
  *
  * Never returns the series' final sample, deliberately. A shot ends when its
@@ -119,7 +78,10 @@ function toSamples(datapoints: ShotData["datapoints"]): Sample[] {
  * not the puck failing, and reporting it on every single shot is how a
  * diagnostic stops being read.
  */
-function windowEnd(samples: Sample[], from: Sample): Sample | undefined {
+function windowEnd(
+  samples: PairedSample[],
+  from: PairedSample,
+): PairedSample | undefined {
   for (const candidate of samples.slice(0, -1)) {
     if (candidate.time - from.time >= MIN_WINDOW_SEC) return candidate;
   }
@@ -156,14 +118,14 @@ function windowEnd(samples: Sample[], from: Sample): Sample | undefined {
  * target. Removing either on that basis would leave the moving-target cases
  * uncovered, which is why they are still here.
  */
-function findFallingWindows(samples: Sample[]): PressureCollapse[] {
+function findFallingWindows(samples: PairedSample[]): PressureCollapse[] {
   const raw: PressureCollapse[] = [];
 
   for (const start of samples) {
     const end = windowEnd(samples, start);
     if (end === undefined) break;
 
-    if (start.target <= 0 || end.target <= 0) continue;
+    if (start.target === null || end.target === null) continue;
     if (Math.abs(end.target - start.target) > TARGET_HELD_TOLERANCE_BAR) {
       continue;
     }
@@ -174,7 +136,7 @@ function findFallingWindows(samples: Sample[]): PressureCollapse[] {
     // well above the new target for the whole descent, and the descent can
     // undershoot below it before settling. That undershoot clears the
     // "ended below target" gate below, so this is the check that catches it.
-    if (start.pressure > start.target + TRACKING_MARGIN_BAR) continue;
+    if (start.measured > start.target + TRACKING_MARGIN_BAR) continue;
 
     // No divide-by-zero guard: `windowEnd` only ever returns a sample at least
     // `MIN_WINDOW_SEC` later, so this is >= 0.5 by construction.
@@ -186,9 +148,9 @@ function findFallingWindows(samples: Sample[]): PressureCollapse[] {
     // that decay can run uncomfortably close to the collapse rate — too little
     // margin to rest on the rate alone. Falling *past* the target is the thing
     // that has no benign explanation.
-    if (end.pressure >= end.target) continue;
+    if (end.measured >= end.target) continue;
 
-    const dropBar = start.pressure - end.pressure;
+    const dropBar = start.measured - end.measured;
     if (dropBar / elapsed < COLLAPSE_BAR_PER_SEC) continue;
 
     raw.push({
@@ -228,7 +190,9 @@ function mergeOverlapping(windows: PressureCollapse[]): PressureCollapse[] {
 export function detectPressureCollapses(
   datapoints: ShotData["datapoints"],
 ): PressureCollapse[] {
-  return mergeOverlapping(findFallingWindows(toSamples(datapoints)));
+  return mergeOverlapping(
+    findFallingWindows(pairedSamples(datapoints, "pressure")),
+  );
 }
 
 /** The observation, with its numbers, and no interpretation of them. */

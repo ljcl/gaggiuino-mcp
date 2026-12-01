@@ -248,6 +248,25 @@ describe("deviation from the profile's own targets", () => {
     expect(extractOutcomeMetrics(shot).tempDeviationC).toBeCloseTo(0.8, 5);
   });
 
+  it("counts only the instants the time series reaches", () => {
+    // The same readings, but the record's times stop after three instants.
+    // The last two have no place in the shot, so they are not samples. This
+    // is the rule the collapse detector has always used. The deviation used to
+    // count them anyway and report 0.8.
+    const shot = {
+      ...mockShotData,
+      datapoints: {
+        ...mockShotData.datapoints,
+        timeInShot: [0, 100, 200],
+        temperature: [930, 940, 950, 960, 950],
+        targetTemperature: [950, 950, 950, 950, 950],
+      },
+    };
+
+    // |93-95| + |94-95| + 0, over three samples.
+    expect(extractOutcomeMetrics(shot).tempDeviationC).toBeCloseTo(1, 5);
+  });
+
   it("separates a steady-but-wrong boiler from a wobbling one", () => {
     // The case the spread cannot see: held rock steady, three degrees cold.
     const shot = {

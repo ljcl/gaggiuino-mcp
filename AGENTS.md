@@ -312,6 +312,16 @@ problems.
 own because `events.ts` needs them and cannot import `analysis.ts` for them
 without a cycle.
 
+`pairedSamples` lives there for the same reason. It pairs a measured series
+with its target series, and both this detector and the deviation metrics below
+read a shot through it, so the two cannot disagree about what a sample is. An
+instant is a sample only when its time, reading and target all exist. A target
+of `0` or less comes back as `null`. Each sample keeps its wire `index`, so a
+caller that filters the list can still find the phase that holds it. Before
+the extraction the deviation loop did not require a time. It counted readings
+past the end of a short `timeInShot` series. Now it does not, which is the
+rule the detector always used.
+
 **There is deliberately no flow-based event**, and
 `docs/plans/2026-08-08-flow-based-extraction-events.md` records why so the
 question does not get re-asked from scratch. The short version is that the pump

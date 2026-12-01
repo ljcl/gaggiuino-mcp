@@ -5,7 +5,7 @@ import {
   detectPressureCollapses,
   type PressureCollapse,
 } from "./events";
-import { normalizeValue } from "./normalize";
+import { normalizeValue, type PairedSample, pairedSamples } from "./normalize";
 
 function getLastNormalized(values: number[], fieldName: string): number {
   const last = values.at(-1);
@@ -117,7 +117,8 @@ export type ShotSummary = z.output<typeof ShotSummarySchema>;
  * a target of `0` means the profile is not driving that quantity here, not that
  * it asked for zero, and some profiles spend their opening seconds exactly
  * there while filling. Averaging those samples in reports a shot as several bar
- * off target for doing what it was told.
+ * off target for doing what it was told. `pairedSamples` makes that call, and
+ * decides which instants are samples at all.
  *
  * This is the question `tempStability` cannot answer. A spread says whether the
  * boiler wobbled; it says nothing about whether it wobbled around the right
@@ -128,22 +129,13 @@ export type ShotSummary = z.output<typeof ShotSummarySchema>;
  * Excluding a window either side of each target step was considered and
  * rejected: it moves the answer too little to justify the extra rule.
  */
-function meanDeviationFromTarget(
-  measured: number[],
-  target: number[],
-  fieldName: string,
-): number | null {
+function meanDeviationFromTarget(samples: PairedSample[]): number | null {
   let total = 0;
   let counted = 0;
 
-  for (const [i, rawTarget] of target.entries()) {
-    const commanded = normalizeValue(rawTarget, fieldName);
-    if (commanded <= 0) continue;
-
-    const rawMeasured = measured[i];
-    if (rawMeasured === undefined) continue;
-
-    total += Math.abs(normalizeValue(rawMeasured, fieldName) - commanded);
+  for (const { measured, target } of samples) {
+    if (target === null) continue;
+    total += Math.abs(measured - target);
     counted += 1;
   }
 
@@ -202,14 +194,10 @@ export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
     timeToFirstDripSec,
     tempStability,
     tempDeviationC: meanDeviationFromTarget(
-      temperatures,
-      datapoints.targetTemperature ?? [],
-      "temperature",
+      pairedSamples(datapoints, "temperature"),
     ),
     pressureDeviationBar: meanDeviationFromTarget(
-      pressures,
-      datapoints.targetPressure ?? [],
-      "pressure",
+      pairedSamples(datapoints, "pressure"),
     ),
     targetWeightG: targetWeight,
   };
