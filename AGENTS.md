@@ -379,7 +379,7 @@ deliberate-call record). What makes it shippable is that reaching
 it is deliberate at four independent points, and no two of them fail together:
 
 - **The scope gate**, inherited rather than written: `PROTECTED_TOOLS` derives
-  from `readOnlyHint === false`, so the tool joined the `espresso:write` set
+  from `readOnlyHint !== true`, so the tool joined the `espresso:write` set
   with no gating code. This is the gate that keeps *strangers* out, and it is
   the one that does nothing about the model — the owner has to grant
   `espresso:write` for `upload_profile` to work at all.
@@ -2100,9 +2100,13 @@ Five things are load-bearing.
   would be correct by house style and would silently break the connector.
 - **The scope gate therefore lives in `handleMcp`, before
   `transport.handleRequest`.** Once a tool handler is running its return value is
-  already destined to be wrapped in a `200`. The protected set is *derived* from
-  `annotations.readOnlyHint === false`, so a new write tool inherits the gate;
+  already destined to be wrapped in a `200`. The protected set is *derived*
+  from the annotations, so a new write tool inherits the gate;
   `scopeGate.test.ts` pins the derived set so the inheritance stays visible.
+  The derivation **fails closed**: every tool that does not say
+  `readOnlyHint: true` is protected, so a tool that omits the hint is gated as
+  a write. That is also how the MCP spec defaults the hint, so the gate and the
+  host's approval prompt read an absent hint the same way.
 - **Both scopes are named on an `insufficient_scope` 403**, never just the
   missing one — scopes from an earlier step-up are not reliably carried forward,
   and the value is cached per user per server for about fifteen minutes.

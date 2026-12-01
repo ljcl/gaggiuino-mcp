@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { PROTECTED_TOOLS, protectedToolsIn } from "./scopeGate";
+import {
+  PROTECTED_TOOLS,
+  protectedToolNames,
+  protectedToolsIn,
+} from "./scopeGate";
 
 /**
  * The write tools, written down here and nowhere else in this file.
@@ -19,6 +23,31 @@ function toolCall(name: string) {
 describe("PROTECTED_TOOLS", () => {
   it("is exactly the tools annotated as not read-only", () => {
     expect([...PROTECTED_TOOLS].sort()).toEqual([...WRITE_TOOLS].sort());
+  });
+});
+
+describe("protectedToolNames", () => {
+  // The derivation fails closed. These tools are not in TOOL_DEFINITIONS: they
+  // stand for a future tool that was added with partial annotations.
+  it("protects a tool that has no annotations", () => {
+    const names = protectedToolNames([{ name: "new_tool" }]);
+    expect([...names]).toEqual(["new_tool"]);
+    expect(protectedToolsIn(toolCall("new_tool"), names)).toEqual(["new_tool"]);
+  });
+
+  it("protects a tool whose annotations omit readOnlyHint", () => {
+    const names = protectedToolNames([
+      { annotations: { destructiveHint: true }, name: "partial_tool" },
+    ]);
+    expect([...names]).toEqual(["partial_tool"]);
+  });
+
+  it("leaves out only a tool that says readOnlyHint: true", () => {
+    const names = protectedToolNames([
+      { annotations: { readOnlyHint: true }, name: "read_tool" },
+      { annotations: { readOnlyHint: false }, name: "write_tool" },
+    ]);
+    expect([...names]).toEqual(["write_tool"]);
   });
 });
 

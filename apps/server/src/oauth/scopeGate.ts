@@ -1,4 +1,4 @@
-import { TOOL_DEFINITIONS } from "../tools";
+import { TOOL_DEFINITIONS, type ToolDefinition } from "../tools";
 
 /**
  * Which tool calls need `espresso:write`, decided from the JSON-RPC body before
@@ -17,6 +17,31 @@ import { TOOL_DEFINITIONS } from "../tools";
  */
 
 /**
+ * The names of the tools that need `espresso:write`: every tool that does not
+ * say `readOnlyHint: true`.
+ *
+ * The derivation fails closed. Only an explicit `true` makes a tool a read. A
+ * tool whose annotations omit `readOnlyHint`, or that has no annotations, is
+ * protected like a write. The old test was `readOnlyHint === false`, and it let
+ * a write tool with partial annotations through the gate with no scope check.
+ * The MCP spec gives `readOnlyHint` a default of `false`, so a host also reads
+ * an absent hint as a write. The gate and the host now agree.
+ *
+ * Takes the tools as a parameter so a test can pass a tool that
+ * `TOOL_DEFINITIONS` does not hold.
+ */
+export function protectedToolNames(
+  tools: readonly (Pick<ToolDefinition, "name"> &
+    Partial<Pick<ToolDefinition, "annotations">>)[],
+): ReadonlySet<string> {
+  return new Set(
+    tools
+      .filter((tool) => tool.annotations?.readOnlyHint !== true)
+      .map((tool) => tool.name),
+  );
+}
+
+/**
  * The tools that need `espresso:write`, derived from the annotations rather
  * than listed.
  *
@@ -27,11 +52,8 @@ import { TOOL_DEFINITIONS } from "../tools";
  * A test pins the derived set to `{delete_profile, select_profile,
  * upload_profile}` so that inheritance stays visible rather than silent.
  */
-export const PROTECTED_TOOLS: ReadonlySet<string> = new Set(
-  TOOL_DEFINITIONS.filter(
-    (tool) => tool.annotations.readOnlyHint === false,
-  ).map((tool) => tool.name),
-);
+export const PROTECTED_TOOLS: ReadonlySet<string> =
+  protectedToolNames(TOOL_DEFINITIONS);
 
 function toolNameOf(message: unknown): string | undefined {
   if (typeof message !== "object" || message === null) return undefined;
