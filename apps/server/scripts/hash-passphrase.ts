@@ -16,7 +16,8 @@ import { hashPassphrase } from "../src/oauth/passphrase";
  * with `-i` and never `-t`. A TTY merges stderr into stdout and echoes what is
  * typed, so the prompt and the passphrase would land in `.env` with the hash.
  * `oauth/passphrase.test.ts` runs this file, and `scripts/image-smoke.sh` runs
- * it in every image CI builds.
+ * it in every image CI builds. Keep its imports inside `src/`: the runner
+ * copies this one file from `scripts/`, not the folder.
  */
 
 const rl = createInterface({ input: process.stdin, output: process.stderr });

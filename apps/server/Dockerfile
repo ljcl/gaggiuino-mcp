@@ -81,7 +81,11 @@ LABEL io.modelcontextprotocol.server.name="io.github.ljcl/gaggiuino-mcp"
 # start. World-readable is all 65534 needs, and it is COPY's default.
 COPY --from=prod-deps /app ./
 COPY --from=builder  /app/apps/server/src ./apps/server/src
-COPY --from=builder  /app/apps/server/scripts ./apps/server/scripts
+# One file from scripts/, not the folder. The rest are dev-time generators that
+# write into src/, which is root-owned here. This one is the README's way to
+# make MCP_OAUTH_PASSPHRASE_HASH with no checkout, run with the image's own
+# bun; scripts/image-smoke.sh fails the build if it stops working.
+COPY --from=builder  /app/apps/server/scripts/hash-passphrase.ts ./apps/server/scripts/hash-passphrase.ts
 COPY --from=builder  /app/packages/shot-graph/dist ./packages/shot-graph/dist
 
 USER 65534:65534

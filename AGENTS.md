@@ -1746,15 +1746,18 @@ read its code and cannot rewrite it; compose adds `read_only: true`,
 nothing to disk. If something ever needs a writable path, add a `tmpfs` for that
 path rather than relaxing either. `.dockerignore` also drops the test-only
 modules (`mcpTestClient.ts`, `toolContract.ts`, `tool-contract.json`) and the
-contract generator that imports them.
+contract generator that imports them. From `apps/server/scripts/` the runner
+copies one file, `hash-passphrase.ts` (below), not the folder. The generators
+write into `src/`, which is root-owned in the image, so they have nothing to do
+there.
 
 The runner has no shell, so `docker exec ... /bin/sh` fails by design; exec the
 bun binary directly (it is the image's ENTRYPOINT) as above.
 
 The same entry point is how an operator with no checkout makes
 `MCP_OAUTH_PASSPHRASE_HASH`, which the built-in authorization server refuses to
-start without. The Quick Start promises nothing to clone, so the image ships
-`apps/server/scripts/hash-passphrase.ts` and the README runs it there:
+start without. The Quick Start promises nothing to clone, so the runner copies
+`apps/server/scripts/hash-passphrase.ts`, and the README runs it there:
 `docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts >> .env`.
 Two things about it are load-bearing:
 
@@ -2090,10 +2093,11 @@ tool call, and fills `machine.versions` only once something reads `/api/settings
   the coverage set, and reachable from a test.
 - `scripts/fake-machine.ts` — a port and a listener, nothing else. At the
   **repo root**, which is what keeps it out of the image: `apps/server/Dockerfile`
-  copies `apps/server/src`, `apps/server/scripts` and `packages/shot-graph/dist`,
-  and root `scripts/` is never in the build context. Putting it in
-  `apps/server/scripts/` — the intuitive home, next to `generate-schemas.ts` —
-  would have shipped it in every published image.
+  copies `apps/server/src`, one file from `apps/server/scripts/`
+  (`hash-passphrase.ts`) and `packages/shot-graph/dist`, and root `scripts/` is
+  never in the build context. `apps/server/scripts/` — the intuitive home, next
+  to `generate-schemas.ts` — is in the context, so only that one-file COPY would
+  stand between the fake and every published image.
 
 Three rules keep it honest, and each replaced something easier:
 

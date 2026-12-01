@@ -18,10 +18,11 @@
  *
  * The split is also what keeps the fake out of the published image. This file is
  * at the repo root, and `apps/server/Dockerfile` copies only
- * `apps/server/src`, `apps/server/scripts` and `packages/shot-graph/dist` into
- * the runner — root `scripts/` is never part of the build context that
- * `turbo prune --docker` produces. Putting it in `apps/server/scripts/` would
- * have shipped it.
+ * `apps/server/src`, `apps/server/scripts/hash-passphrase.ts` and
+ * `packages/shot-graph/dist` into the runner — root `scripts/` is never part of
+ * the build context that `turbo prune --docker` produces. `apps/server/scripts/`
+ * is in that context, so only the runner's one-file COPY would keep a fake put
+ * there out of the image.
  *
  * ## What this is not
  *
