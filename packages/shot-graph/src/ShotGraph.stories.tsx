@@ -39,6 +39,45 @@ function rect(canvasElement: HTMLElement, selector: string): DOMRect {
   return element.getBoundingClientRect();
 }
 
+/** The mobile tap-target guideline, in CSS pixels. */
+const TOUCH_TARGET_PX = 44;
+
+/**
+ * Every legend entry, once each lies inside the chart's own box and is at
+ * least `minHeight` tall.
+ *
+ * `.root` clips anything past the chart's edge, so an entry that pokes out is
+ * one the user can neither read nor tap in full. Recharts once laid the legend
+ * out 40 px wider than the chart, and a 360 px card cut off its outer entries.
+ */
+async function expectLegendInsideChart(
+  canvasElement: HTMLElement,
+  minHeight = 0,
+): Promise<HTMLButtonElement[]> {
+  const entries = await waitFor(() => {
+    const found = canvasElement.querySelectorAll<HTMLButtonElement>(
+      ".recharts-legend-wrapper button",
+    );
+    if (found.length === 0) throw new Error("The legend has not rendered");
+    return Array.from(found);
+  });
+  const chart = rect(canvasElement, ".recharts-responsive-container");
+  for (const entry of entries) {
+    const box = entry.getBoundingClientRect();
+    const name = entry.textContent;
+    await expect(box.left, `${name} left edge`).toBeGreaterThanOrEqual(
+      chart.left,
+    );
+    await expect(box.right, `${name} right edge`).toBeLessThanOrEqual(
+      chart.right,
+    );
+    await expect(box.height, `${name} height`).toBeGreaterThanOrEqual(
+      minHeight,
+    );
+  }
+  return entries;
+}
+
 /** A comparison stroke is any whose dash starts with the overlay's prefix. */
 const COMPARISON_PREFIX = "10 4";
 
@@ -371,6 +410,10 @@ function MobileCardShell({ children }: { children: React.ReactNode }) {
   return <AppShell mode="mobile">{children}</AppShell>;
 }
 
+/**
+ * The Claude iOS card: 360 px wide. Every legend entry fits inside the chart
+ * and is a full-size touch target.
+ */
 export const MobileSingle: Story = {
   args: {
     data: toChartData(londiniumShot33),
@@ -392,8 +435,18 @@ export const MobileSingle: Story = {
       </MobileCardShell>
     ),
   ],
+  play: async ({ canvasElement }) => {
+    // The story asks for the viewport; this shows the test frame got it.
+    await expect(window.innerWidth).toBe(360);
+    const entries = await expectLegendInsideChart(
+      canvasElement,
+      TOUCH_TARGET_PX,
+    );
+    await expect(entries).toHaveLength(5);
+  },
 };
 
+/** The comparison on the Claude iOS card, with its dismiss button. */
 export const MobileComparison: Story = {
   args: {
     data: toChartData(londiniumShot33, londiniumShot32),
@@ -402,6 +455,7 @@ export const MobileComparison: Story = {
     annotations: extractAnnotations(londiniumShot33),
     comparisonAnnotations: extractAnnotations(londiniumShot32),
     mode: "mobile",
+    onDismissCompare: fn(),
   },
   globals: {
     viewport: { value: "claudeIosCard" },
@@ -414,6 +468,49 @@ export const MobileComparison: Story = {
       </MobileCardShell>
     ),
   ],
+  play: async ({ canvasElement }) => {
+    await expect(window.innerWidth).toBe(360);
+    await expectLegendInsideChart(canvasElement, TOUCH_TARGET_PX);
+
+    const dismiss = within(canvasElement)
+      .getByRole("button", { name: "Dismiss comparison" })
+      .getBoundingClientRect();
+    await expect(dismiss.width).toBeGreaterThanOrEqual(TOUCH_TARGET_PX);
+    await expect(dismiss.height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX);
+  },
+};
+
+/**
+ * A comparison at 641 px, the narrowest window that gets the desktop layout
+ * (`MOBILE_BREAKPOINT_PX` + 1). Its legend has ten entries. Before the legend
+ * was pinned to the chart's width, the comparison row ran past both edges of
+ * the chart, and its first and last entries lost 4 px each.
+ */
+export const NarrowDesktopComparison: Story = {
+  args: {
+    data: toChartData(londiniumShot33, londiniumShot32),
+    primaryMeta: extractMeta(londiniumShot33),
+    comparisonMeta: extractMeta(londiniumShot32),
+    annotations: extractAnnotations(londiniumShot33),
+    comparisonAnnotations: extractAnnotations(londiniumShot32),
+    onDismissCompare: fn(),
+  },
+  globals: {
+    viewport: { value: "narrowDesktop" },
+  },
+  parameters: { layout: "fullscreen" },
+  decorators: [
+    (Story) => (
+      <AppShell mode="desktop">
+        <Story />
+      </AppShell>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    await expect(window.innerWidth).toBe(641);
+    const entries = await expectLegendInsideChart(canvasElement);
+    await expect(entries).toHaveLength(10);
+  },
 };
 
 /**

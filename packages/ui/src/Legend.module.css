@@ -49,8 +49,10 @@
   border: none;
 }
 
+/* Touch targets on mobile need to clear the 44px guideline. */
 .legend[data-size="touch"] .legendButton {
   gap: 5px;
+  min-height: 44px;
   padding: 8px 1px;
 }
 

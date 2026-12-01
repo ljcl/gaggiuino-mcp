@@ -1210,7 +1210,9 @@ Three rules the shell exists to enforce:
   not declare, and then the fullscreen button would do nothing.
 - **Components stay presentational.** `AppShell`, `ErrorState`, and
   `ToolbarButton` take props, not an `App`, so Storybook renders every state
-  and the hooks stay the only thing that touches the host.
+  and the hooks stay the only thing that touches the host. That includes the
+  layout `mode`: on mobile, `ToolbarButton`, `ErrorState`'s retry and the
+  touch `Legend` are 44 px touch targets, and the mobile stories assert it.
 
 `useHostRoot` seeds host context from `app.getHostContext()` on connect as well
 as from `host-context-changed`. This is load-bearing: hosts send

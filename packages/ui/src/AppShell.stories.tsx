@@ -139,6 +139,7 @@ export const MobileWithError: Story = {
     children: (
       <ErrorState
         message="No shot with id '1706547890' exists on the machine. Gaggiuino keeps only a limited shot history, so older ids expire."
+        mode="mobile"
         onRetry={fn()}
         title="Couldn't load this shot"
       />

@@ -62,6 +62,28 @@ export const Banner: Story = {
   },
 };
 
+/**
+ * The banner on the Claude iOS card. Its compact retry is 24 px tall on
+ * desktop; on mobile it clears the 44 px touch-target guideline.
+ */
+export const MobileBanner: Story = {
+  args: {
+    message: MACHINE_UNREACHABLE,
+    mode: "mobile",
+    onRetry: fn(),
+    variant: "banner",
+  },
+  globals: { viewport: { value: "claudeIosCard" } },
+  play: async ({ canvasElement }) => {
+    const retry = await within(canvasElement).findByRole("button", {
+      name: "Retry",
+    });
+    await expect(retry.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+      44,
+    );
+  },
+};
+
 export const BannerWithoutRetry: Story = {
   args: {
     message: "No previous shot found — this is the oldest shot on the machine.",

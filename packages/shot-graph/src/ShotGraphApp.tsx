@@ -298,6 +298,7 @@ function AppContent({
           message={
             primary.error ?? "The machine returned no data for this shot."
           }
+          mode={mode}
           onRetry={primary.retry}
           title="Couldn't load this shot"
         />
@@ -322,6 +323,7 @@ function AppContent({
       {comparisonFailure && (
         <ErrorState
           message={comparisonFailure.message}
+          mode={mode}
           onRetry={comparisonFailure.onRetry}
           retrying={compareLoading}
           variant="banner"

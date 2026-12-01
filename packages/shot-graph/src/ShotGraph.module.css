@@ -1,11 +1,14 @@
 @import "@gaggiuino/design-system/tokens.css";
 
 /*
- * Recharts renders its SVG wider than the container because ComposedChart
- * uses negative horizontal margins (chartMarginX) to pull axis labels inward.
- * The phantom overflow causes a horizontal scrollbar in Storybook. Clipping
- * the wrapper is safe: all visible chart content stays inside the container
- * width — only the unused negative-margin area is clipped.
+ * The clip is a guard, not a fix. ComposedChart's negative side margins
+ * (chartMarginX) pull the axis labels inward, and recharts lays out some
+ * boxes from those margins. Anything laid out past the chart's edge would
+ * otherwise put a horizontal scrollbar under the card. What the clip hides,
+ * the user cannot see or tap. The legend was one such box: on a 360 px card
+ * it ran 20 px past each side of the chart, and the clip cut off the ends of
+ * its outer entries. `ShotGraph` now pins it to the chart's width.
+ * The mobile stories assert that every legend entry stays inside the chart.
  *
  * A flex column. In fullscreen it fills the height `AppShell` gives it, so the
  * chart below can shrink to the height the header leaves. Inline, `AppShell`
