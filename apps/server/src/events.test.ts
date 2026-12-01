@@ -3,27 +3,8 @@ import {
   londiniumShot33,
 } from "@gaggiuino/shot-graph/fixtures";
 import { describe, expect, it } from "vitest";
+import { flat, series } from "./__fixtures__/pressureSeries";
 import { describePressureCollapse, detectPressureCollapses } from "./events";
-
-/** Raw x10 wire units, the format the machine actually sends. */
-function series(
-  pressureBar: number[],
-  targetBar: number[],
-  startSec = 10,
-  intervalSec = 0.15,
-) {
-  return {
-    timeInShot: pressureBar.map((_, i) =>
-      Math.round((startSec + i * intervalSec) * 10),
-    ),
-    pressure: pressureBar.map((v) => Math.round(v * 10)),
-    targetPressure: targetBar.map((v) => Math.round(v * 10)),
-  };
-}
-
-function flat(value: number, count: number): number[] {
-  return Array.from({ length: count }, () => value);
-}
 
 /** Raw x10 units, with the sample times stated rather than derived. */
 function atTimes(

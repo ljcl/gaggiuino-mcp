@@ -468,6 +468,42 @@ describe("tool dispatch", () => {
       });
     });
 
+    it("puts the dose, the basket note and the description's lead in the text", async () => {
+      // The dial_in_new_bag prompt sends the model to the profile's recommended
+      // dose when the user gives none. A host that forwards only the text used
+      // to show the model neither the dose nor any description.
+      machineProfiles([{ id: "17", name: "LMD 9-8 v1.5 (milk)" }]);
+      const result = await handleToolCall("list_profiles", {});
+
+      expect(result.text).toContain(
+        [
+          "### LMD 9-8 v1.5 (Milk) (`lmd-9-8-v1.5-milk`)",
+          "- Machine profile id: 17",
+          "- Type: pressure-to-flow",
+          "- Best for: medium, medium-dark roasts",
+          "- Target ratio: 1:2",
+          "- Target time: 25-35s",
+          "- Recommended dose: 18-20g",
+          "- Basket: Standard 20g basket (not high-extraction)",
+          "- About: Optimized for milk drinks with medium to medium-dark roasts, using a pressure-to-flow transition to prevent overextraction.",
+        ].join("\n"),
+      );
+      expect(result.text).toContain(
+        "get_profile_info returns the whole description",
+      );
+    });
+
+    it("prints no basket line for a profile without a basket note", async () => {
+      machineProfiles([{ id: "15", name: "Zer0" }]);
+      const result = await handleToolCall("list_profiles", {});
+      const zer0 = String(result.text)
+        .split("\n\n")
+        .find((block) => block.startsWith("### Zer0 "));
+
+      expect(zer0).toContain("- Recommended dose: 18-20g");
+      expect(zer0).not.toContain("Basket");
+    });
+
     it("flags a documented profile the machine is not holding", async () => {
       machineProfiles([{ id: "15", name: "Zer0" }]);
       const result = await handleToolCall("list_profiles", {});
@@ -559,6 +595,28 @@ describe("tool dispatch", () => {
         machineProfileId: "15",
         name: "Zer0",
       });
+    });
+
+    it("puts the dose and the basket note in the text", async () => {
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([{ id: "17", name: "LMD 9-8 v1.5 (milk)" }]),
+        ),
+        http.get("http://gaggiuino.local/api/profile/17", () =>
+          HttpResponse.json(mockProfileDefinition),
+        ),
+      );
+      const result = await handleToolCall("get_profile_info", {
+        profile_id: "17",
+      });
+
+      expect(result.text).toContain(
+        [
+          "**Target time:** 25-35s",
+          "**Recommended dose:** 18-20g",
+          "**Basket:** Standard 20g basket (not high-extraction)",
+        ].join("\n"),
+      );
     });
 
     it("refuses to pick between two machine profiles with one name", async () => {

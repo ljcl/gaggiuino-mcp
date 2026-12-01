@@ -742,6 +742,36 @@ function formatRawShotData(shot: Record<string, unknown>): string {
   return lines.join("\n");
 }
 
+/** The documentation fields a dose line can carry, with their labels. */
+const DOSE_FIELDS = [
+  ["Recommended dose", "recommendedDose"],
+  ["Basket", "basketNotes"],
+] as const;
+
+/**
+ * The dose and basket lines, each only when documented. The `dial_in_new_bag`
+ * prompt tells the model to use the profile's recommended dose when the user
+ * gives none, and some hosts show the model only the text.
+ */
+function formatDoseLines(
+  entry: CatalogEntry,
+  label: (name: string) => string,
+): string[] {
+  return DOSE_FIELDS.flatMap(([name, key]) => {
+    const value = entry[key];
+    return value === null ? [] : [`${label(name)} ${value}`];
+  });
+}
+
+/** A description's first paragraph, on one line. */
+function firstParagraph(description: string): string {
+  return description
+    .trim()
+    .split(/\n\s*\n/, 1)
+    .join("")
+    .replace(/\s*\n\s*/g, " ");
+}
+
 function formatProfileLine(entry: CatalogEntry): string {
   const lines = [`### ${entry.name} (\`${entry.id}\`)`];
   if (entry.onMachine === false) {
@@ -759,7 +789,9 @@ function formatProfileLine(entry: CatalogEntry): string {
     `- Best for: ${entry.roastLevels.join(", ")} roasts`,
     `- Target ratio: ${entry.targetRatio}`,
     `- Target time: ${entry.targetTime}`,
+    ...formatDoseLines(entry, (name) => `- ${name}:`),
   );
+  lines.push(`- About: ${firstParagraph(entry.description ?? "")}`);
   return lines.join("\n");
 }
 
@@ -768,6 +800,7 @@ function formatCatalog(catalog: ProfileCatalog): string {
     "# Brew Profiles",
     "",
     catalog.note,
+    "Each 'About' line is the first paragraph of the profile's description. get_profile_info returns the whole description, with its dial-in tips.",
     "",
     ...catalog.entries.map(formatProfileLine).flatMap((block) => [block, ""]),
   ].join("\n");
@@ -1548,6 +1581,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
           `**Best for:** ${entry.roastLevels.join(", ")} roasts`,
           `**Target ratio:** ${entry.targetRatio}`,
           `**Target time:** ${entry.targetTime}`,
+          ...formatDoseLines(entry, (name) => `**${name}:**`),
           "",
           "## Description",
           "",

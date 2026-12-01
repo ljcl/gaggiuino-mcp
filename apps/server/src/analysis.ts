@@ -363,15 +363,20 @@ function extractPhaseSummary(shotData: ShotData): PhaseSummary[] {
       nextStart === undefined ? lastIndex : Math.max(startIdx, nextStart - 1);
     const midIdx = Math.floor((startIdx + exitIdx) / 2);
 
-    const startTime = normalizeValue(times[startIdx] ?? 0, "timeInShot");
-    const endTime = normalizeValue(times[boundaryIdx] ?? 0, "timeInShot");
+    const rawStart = times[startIdx] ?? 0;
+    const rawEnd = times[boundaryIdx] ?? 0;
+    const startTime = normalizeValue(rawStart, "timeInShot");
+    const endTime = normalizeValue(rawEnd, "timeInShot");
 
     return {
       phaseNumber: i + 1,
       // The cap above means the profile always has a phase at this position;
       // the fallback is for a phase the firmware sent without a `type`.
       type: profilePhases[i]?.type ?? "UNKNOWN",
-      durationSec: endTime - startTime,
+      // Subtract in the wire's whole tenths, then convert. The difference of
+      // two converted times carries binary rounding: 29.2 - 4.9 gives
+      // 24.299999999999997, and a model repeats that number as it reads it.
+      durationSec: normalizeValue(rawEnd - rawStart, "timeInShot"),
       samples: {
         entry: sampleAtIndex(datapoints, startIdx),
         mid: sampleAtIndex(datapoints, midIdx),
@@ -439,6 +444,13 @@ function formatDeviation(deviation: number | null, unit: string): string {
     : `, ${deviation.toFixed(1)}${unit} off target`;
 }
 
+/** "2.5s", or "N/A" with no unit when the scale saw no drip. */
+function formatFirstDrip(metrics: OutcomeMetrics): string {
+  return metrics.timeToFirstDripSec === null
+    ? "N/A"
+    : `${metrics.timeToFirstDripSec.toFixed(1)}s`;
+}
+
 /**
  * The headline block, without the phase breakdown.
  *
@@ -453,7 +465,7 @@ export function formatOutcomeMetrics(metrics: OutcomeMetrics): string {
     "=== Outcome Metrics ===",
     `  Duration: ${metrics.totalDurationSec.toFixed(1)}s`,
     formatWeightLine(metrics),
-    `  Time to First Drip: ${metrics.timeToFirstDripSec ?? "N/A"}s`,
+    `  Time to First Drip: ${formatFirstDrip(metrics)}`,
     `  Peak Pressure: ${metrics.peakPressureBar.toFixed(1)} bar`,
     `  Water Pumped: ${metrics.waterPumpedMl.toFixed(1)}ml`,
     `  Temperature: ${metrics.tempStability}${formatDeviation(metrics.tempDeviationC, "C")}`,
@@ -465,21 +477,46 @@ export function formatOutcomeMetrics(metrics: OutcomeMetrics): string {
   ].join("\n");
 }
 
-/** One shot on one line, for listings where a full summary would be noise. */
+/**
+ * One shot on one line, for listings where a full summary would be noise.
+ *
+ * The line still carries every headline number. The guidance reads a run of
+ * shots from this text: water pumped against final weight and peak pressure,
+ * and the two deviations as a trend. Some hosts give the model the text and
+ * not the structured content, so a number left out here is a `get_shot_data`
+ * call per shot. A deviation with no target is left out rather than shown as
+ * zero.
+ */
 export function formatShotLine(metrics: OutcomeMetrics): string {
   const weight =
     metrics.targetWeightG !== null
       ? `${metrics.finalWeightG.toFixed(1)}g of ${metrics.targetWeightG}g`
       : `${metrics.finalWeightG.toFixed(1)}g`;
+  const pressureDeviation =
+    metrics.pressureDeviationBar === null
+      ? []
+      : [
+          `pressure vs target ${metrics.pressureDeviationBar.toFixed(1)} bar in PRESSURE phases`,
+        ];
   return [
     `#${metrics.shotId}`,
     metrics.profileName,
     `${metrics.totalDurationSec.toFixed(1)}s`,
     weight,
+    `${metrics.waterPumpedMl.toFixed(1)}ml pumped`,
     `peak ${metrics.peakPressureBar.toFixed(1)} bar`,
-    `first drip ${metrics.timeToFirstDripSec === null ? "N/A" : `${metrics.timeToFirstDripSec.toFixed(1)}s`}`,
-    `temp ${metrics.tempStability}`,
+    ...pressureDeviation,
+    `first drip ${formatFirstDrip(metrics)}`,
+    `temp ${metrics.tempStability}${formatDeviation(metrics.tempDeviationC, "C")}`,
   ].join(" | ");
+}
+
+/** "  Mid:   9.1 bar, 2.1 ml/s, 3.5g in cup" */
+function formatSampleLine(
+  label: string,
+  sample: PhaseSummary["samples"]["entry"],
+): string {
+  return `  ${label.padEnd(6)} ${sample.pressure.toFixed(1)} bar, ${sample.flow.toFixed(1)} ml/s, ${sample.weight.toFixed(1)}g in cup`;
 }
 
 export function formatShotSummary(summary: ShotSummary): string {
@@ -500,13 +537,10 @@ export function formatShotSummary(summary: ShotSummary): string {
 
   for (const phase of phases) {
     lines.push(`\nPhase ${phase.phaseNumber} (${phase.type}):`);
-    lines.push(`  Duration: ${phase.durationSec}s`);
-    lines.push(
-      `  Entry: ${phase.samples.entry.pressure.toFixed(1)} bar, ${phase.samples.entry.flow.toFixed(1)} ml/s`,
-    );
-    lines.push(
-      `  Exit:  ${phase.samples.exit.pressure.toFixed(1)} bar, ${phase.samples.exit.flow.toFixed(1)} ml/s`,
-    );
+    lines.push(`  Duration: ${phase.durationSec.toFixed(1)}s`);
+    lines.push(formatSampleLine("Entry:", phase.samples.entry));
+    lines.push(formatSampleLine("Mid:", phase.samples.mid));
+    lines.push(formatSampleLine("Exit:", phase.samples.exit));
     if (phase.events.length > 0) {
       lines.push("  Events:");
       for (const event of phase.events) {

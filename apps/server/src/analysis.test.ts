@@ -13,6 +13,7 @@ import {
 import {
   extractOutcomeMetrics,
   formatOutcomeMetrics,
+  formatShotLine,
   formatShotSummary,
   generateShotSummary,
 } from "./analysis";
@@ -160,6 +161,34 @@ describe("formatShotSummary", () => {
     expect(text).toContain("    - pressure fell 2.3 bar in 0.4s at 12.1s");
   });
 
+  it("prints each phase's entry, midpoint and exit, with the weight in the cup", () => {
+    // The get_shot_data description promises all three readings. The midpoint
+    // and every weight used to reach structuredContent only, so a host that
+    // forwards only the text never showed them to the model.
+    const text = formatShotSummary(
+      generateShotSummary(ShotDataSchema.parse(londiniumShot33)),
+    );
+
+    expect(text).toContain(
+      [
+        "Phase 2 (PRESSURE):",
+        "  Duration: 24.3s",
+        "  Entry: 3.9 bar, 6.7 ml/s, 0.0g in cup",
+        "  Mid:   9.1 bar, 0.3 ml/s, 3.5g in cup",
+        "  Exit:  6.1 bar, 2.1 ml/s, 37.6g in cup",
+      ].join("\n"),
+    );
+  });
+
+  it("prints N/A with no unit when the scale saw no drip", () => {
+    const text = formatOutcomeMetrics(
+      extractOutcomeMetrics(mockShotEmptyDatapoints),
+    );
+
+    expect(text).toContain("  Time to First Drip: N/A\n");
+    expect(text).not.toContain("N/As");
+  });
+
   it("shows target weight comparison when available", () => {
     const summary = generateShotSummary(mockShotData);
     const text = formatShotSummary(summary);
@@ -176,6 +205,44 @@ describe("formatShotSummary", () => {
     // legitimately mention a target, so a bare "target:" search would pass or
     // fail for reasons that have nothing to do with the weight.
     expect(text).not.toMatch(/Final Weight:.*target/);
+  });
+});
+
+describe("formatShotLine", () => {
+  it("carries every headline number, the deviations included", () => {
+    // list_recent_shots prints this line, and the guidance reads a trend from
+    // it: water pumped against final weight and peak pressure, and the
+    // deviations shot to shot.
+    const line = formatShotLine(
+      extractOutcomeMetrics(ShotDataSchema.parse(londiniumShot33)),
+    );
+
+    expect(line).toBe(
+      "#33 | Londinium | 29.2s | 37.6g of 40g | 63.6ml pumped | peak 9.3 bar | pressure vs target 0.3 bar in PRESSURE phases | first drip 2.5s | temp stable",
+    );
+  });
+
+  it("adds the temperature deviation when the record carries a target", () => {
+    const shot = {
+      ...mockShotData,
+      datapoints: {
+        ...mockShotData.datapoints,
+        temperature: [920, 920, 920, 920, 920],
+        targetTemperature: [950, 950, 950, 950, 950],
+      },
+    };
+
+    expect(formatShotLine(extractOutcomeMetrics(shot))).toContain(
+      "| temp stable, 3.0C off target",
+    );
+  });
+
+  it("leaves out a deviation nothing was measured for, rather than print zero", () => {
+    const line = formatShotLine(extractOutcomeMetrics(mockShotEmptyDatapoints));
+
+    expect(line).not.toContain("pressure vs target");
+    expect(line).not.toContain("off target");
+    expect(line).toContain("| first drip N/A |");
   });
 });
 
@@ -409,8 +476,13 @@ describe("phase segmentation agrees with the chart", () => {
       const regions = derivePhaseRegions(shot);
 
       expect(phases).toHaveLength(regions.length);
+      // The chart's region edges are converted times, so their difference
+      // carries binary rounding. The machine's times are whole tenths, so
+      // rounding that difference to a tenth recovers the exact duration.
       expect(phases.map((phase) => phase.durationSec)).toEqual(
-        regions.map((region) => region.end - region.start),
+        regions.map(
+          (region) => Math.round((region.end - region.start) * 10) / 10,
+        ),
       );
     });
 
@@ -423,6 +495,17 @@ describe("phase segmentation agrees with the chart", () => {
       }
     });
   }
+
+  it("reports a phase's duration in exact tenths, as the machine timed it", () => {
+    // Phase 2 of shot 33 runs from 4.9s to 29.2s. Subtracting the two times
+    // after conversion gives 24.299999999999997, and the text printed it.
+    const summary = generateShotSummary(ShotDataSchema.parse(londiniumShot33));
+
+    expect(summary.phases.map((phase) => phase.durationSec)).toEqual([
+      4.7, 24.3,
+    ]);
+    expect(formatShotSummary(summary)).toContain("  Duration: 24.3s");
+  });
 
   it("keeps only the strongest boundaries a two-phase profile has room for", () => {
     // Three pressure steps over 10 raw units, but the profile names two phases,

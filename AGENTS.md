@@ -125,6 +125,14 @@ annotations, and the handler. Nothing about a tool is declared twice.
   today. A firmware that starts logging water-filter changes is carried through
   with no schema change. Enumerate the services and it becomes the settings
   case, and the schema starts dropping things.
+- **The text carries what the model is told to read.** Hosts differ in which
+  channel they give the model, and some forward only `content`. So a field
+  that a description, a prompt or the guidance points at is printed in the
+  text too, not only in `structuredContent`. `toolText.test.ts` takes each
+  shot and profile tool's fields from its advertised output schema. Each field
+  is in one of two tables: printed (the test finds each value in the text) or
+  not printed (with the reason). A new field fails the test until it is in one
+  of them. Text is not a grant key, so a change here re-keys nothing.
 - **Annotations are honest, not decorative.** Every tool but three is
   `readOnlyHint: true`. `select_profile`, `upload_profile` and `delete_profile`
   carry `readOnlyHint: false`, because that flag is what a host keys an approval
