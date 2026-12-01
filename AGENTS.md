@@ -1413,8 +1413,9 @@ Node runs a task, so without it a Node upgrade would replay results measured on 
 and `packages/*/coverage/coverage-summary.json`, plus `coverage-stories/coverage-summary.json` when
 present, into one markdown table. Packages without a report (no tests, or coverage not run) are
 simply absent from the table. It also diffs against a `coverage-baseline/` directory when one
-exists. `.github/workflows/ci.yml`'s `check` job restores that baseline from cache before calling
-this script and re-saves it after main pushes, so PR job summaries show deltas vs `main`.
+exists. `.github/workflows/ci.yml`'s `check` job downloads the reports that `test` and `stories`
+upload, restores that baseline from cache before calling this script, and re-saves it after main
+pushes, so PR job summaries show deltas vs `main`.
 
 ## Verification sweep
 
@@ -1499,7 +1500,7 @@ checkout.
 Biome runs as a root task (`//#lint`) — fast enough not to need decomposing.
 Knip runs as a root task (`//#knip`) too: it is a whole-graph dead-code
 analyzer, not something that decomposes per-package. `.github/workflows/ci.yml` runs knip as
-part of the turbo `check` job, plus an informational JSON summary into the job summary.
+part of the turbo `test` job, plus an informational JSON summary into the job summary.
 `--affected` schedules a root task only when a root file changed, so a diff inside one package
 would skip both. CI's PR path and `check:affected` therefore run them without `--affected`.
 
@@ -1620,10 +1621,10 @@ the built ref, so a backfill of a tag that predates it still runs it.
 
 ## CI
 
-`.github/workflows/ci.yml` runs two jobs on every pull request against `main`, every push to
-`main`, and a weekly schedule.
+`.github/workflows/ci.yml` runs on every pull request against `main`, every push to `main`, and
+a weekly schedule. `test` and `stories` run side by side, and `check` reports both.
 
-- **`check`** — checkout, the composite `.github/actions/setup` action (Bun, Turborepo cache,
+- **`test`** — checkout, the composite `.github/actions/setup` action (Bun, Turborepo cache,
   `bun install --frozen-lockfile`), a **Bun version skew** guard asserting root
   `package.json`'s `packageManager` matches the Dockerfile's `oven/bun` base tags, then
   Biome as a dedicated step outside turbo
@@ -1631,11 +1632,15 @@ the built ref, so a backfill of a tag that predates it still runs it.
   land inline on the PR diff — a turbo task-name prefix would stop GitHub parsing them. PRs then
   run `turbo run test typecheck build --affected` against the PR's base commit
   (`TURBO_SCM_BASE`), then knip unscoped, plus `turbo boundaries`; pushes to `main` run the same
-  tasks unscoped (full check). Both continue with Playwright Chromium setup,
-  `turbo run test:stories:coverage`, `turbo run test:coverage`, a coverage-baseline restore/publish
-  (`coverage:summary` into the job summary, with a delta vs the cached `main` baseline), a baseline
-  save on `main` pushes, the bundle size budget, and an informational knip JSON summary into the
+  tasks unscoped (full check). Both continue with `turbo run test:coverage`, an upload of the
+  coverage reports, the bundle size budget, and an informational knip JSON summary into the
   job summary.
+- **`stories`** — the setup action, Playwright Chromium setup, `turbo run test:stories:coverage`,
+  and an upload of its coverage report.
+- **`check`** — needs both. It downloads the two coverage uploads, restores the cached `main`
+  baseline, publishes `coverage:summary` into its job summary with a delta vs that baseline, and
+  saves a new baseline on `main` pushes when both jobs passed. Then it fails unless both passed.
+  It is the required context; see "Required status checks".
 - **`audit`** — `bun audit --audit-level=high`. Advisory (`continue-on-error`) on PRs and `main`
   pushes; hard-failing on the weekly `schedule` trigger, where **`audit-issue`** opens (or
   comments on) one "Weekly dependency audit is failing" issue and closes it when the run passes
@@ -1662,9 +1667,9 @@ the built ref, so a backfill of a tag that predates it still runs it.
 The setup action restores `.turbo/cache` under one key per workflow, job and commit, and the
 cache action saves it again when the job succeeds. Cache entries are immutable. The key used to
 be one per commit for every job, so the first job to finish took it and the others logged
-"Unable to reserve cache". That was `audit`, which runs no turbo task, so `check` never kept a
-cache and every task ran cold (#250). `audit` now passes `turbo-cache: "false"`, and a new job
-gets its own key from `github.job`.
+"Unable to reserve cache". That was `audit`, which runs no turbo task, so `check` (now `test`)
+never kept a cache and every task ran cold (#250). `audit` and `check` now pass
+`turbo-cache: "false"`, and a new job gets its own key from `github.job`.
 
 Three rules keep a persisted cache honest:
 
@@ -1766,6 +1771,13 @@ ubuntu-latest)`), so requiring those directly would leave protection waiting for
 context that stops reporting the day a runner label changes. It passes on `skipped`, which
 is the docs-only PR case the `changes` path filter exists to produce.
 
+`check` is an aggregate too (#192). The story tests moved out of it into `stories`, which runs
+beside `test`, and the aggregate kept the name, so branch protection needed no change. It runs
+with `!cancelled()`: a job skipped because a job it needs failed reports success, and a required
+context would then pass a red build. Unlike `docker`, it does not pass on `skipped`, because
+neither job it needs has a path filter. Do not require `test` or `stories` directly. `check`
+already fails when either does.
+
 `pr-title` runs on `pull_request_target`; its check run still attaches to the PR head SHA,
 so requiring it works (verified against the live API).
 
@@ -1786,7 +1798,7 @@ public and Pages builds from Actions, so a red run there is a real regression to
 Every story also runs as a Vitest browser-mode smoke test: `bun run test:stories` locally, cached
 as the `//#test:stories` turbo root task (inputs: story/package sources, the Storybook config, and
 `scripts/playwright-chromium.ts`, which the root config imports).
-`.github/workflows/ci.yml`'s `check` job runs this on every PR and main push. The root
+`.github/workflows/ci.yml`'s `stories` job runs this on every PR and main push. The root
 `vitest.stories.config.ts` (deliberately not `vitest.config.ts` — vitest searches parent
 directories for a config, so a default-named root config would hijack `apps/server`'s bare
 `vitest run`) defines a single `storybook` project via `@storybook/addon-vitest`'s `storybookTest`

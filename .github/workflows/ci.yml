@@ -16,7 +16,10 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # Lint, unit tests, typecheck, build, knip, boundaries, unit coverage and
+  # the bundle budget. The story smoke tests run in `stories` beside it, and
+  # `check` reports both (#192).
+  test:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -78,10 +81,62 @@ jobs:
           bun run turbo run test typecheck build knip
           bun run turbo boundaries
 
-      # Story smoke tests: every Storybook story renders in real headless
-      # Chromium via the Vitest addon. This is the automated UI gate;
-      # runs after the unit-test check, coverage below is unaffected.
-      #
+      # Coverage is computed on every run. `check` publishes it in its job
+      # summary, so test-depth regressions are visible at review time.
+      - name: Coverage
+        run: bun run turbo run test:coverage
+
+      # Two patterns, so the artifact's root is their common ancestor, the
+      # workspace, and each report keeps its path when `check` downloads it.
+      - name: Keep the coverage for the summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-test
+          path: |
+            apps/*/coverage/coverage-summary.json
+            packages/*/coverage/coverage-summary.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+      # Bundle size budget for the MCP App. The build is requested explicitly
+      # because the PR path above runs `--affected`, which legitimately skips
+      # shot-graph on a PR that does not touch it — and a size gate that
+      # silently no-ops is not a gate. It is a turbo cache hit in that case.
+      # --strict therefore makes a missing artifact an error rather than a
+      # notice. Run outside turbo so the markdown reaches the job summary
+      # without a task-name prefix on every line.
+      - name: Bundle size
+        run: |
+          set -o pipefail
+          bun run turbo run build --filter=@gaggiuino/shot-graph
+          bun run size --strict | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Informational dead-code readout beside the turbo `knip` gate above (a
+      # green build already means zero issues). Re-runs the analysis with the
+      # JSON reporter; --no-exit-code plus the script's always-zero exit keep it
+      # from ever failing the build.
+      - name: Knip summary
+        if: ${{ !cancelled() }}
+        run: |
+          bun run knip --reporter json --no-exit-code 2>/dev/null \
+            | bun scripts/knip-summary.ts >> "$GITHUB_STEP_SUMMARY" || true
+
+  # Story smoke tests: every Storybook story renders in real headless
+  # Chromium via the Vitest addon. This is the automated UI gate. It runs in
+  # a job of its own, so the browser install runs beside the unit work, not
+  # after it, and a story failure does not hide the unit results (#192).
+  # A shallow checkout is enough: no `--affected` here, and turbo hashes the
+  # task the same way at any depth.
+  stories:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup
+
       # Chromium needs two things, and each has its own cache. The browser is
       # keyed on the Playwright version. Its system packages come from apt and
       # also depend on what the runner image already has, so they are keyed on
@@ -146,15 +201,55 @@ jobs:
           fi
 
       # With coverage: the same story smoke tests, plus a measure of which
-      # packages/* source the stories execute in the browser. The
-      # summary row lands in the coverage table below.
+      # packages/* source the stories execute in the browser. `check`
+      # publishes the summary row.
       - name: Story tests
         run: bun run turbo run test:stories:coverage
 
-      # Coverage is computed on every run and surfaced in the job summary,
-      # so test-depth regressions are visible at review time.
-      - name: Coverage
-        run: bun run turbo run test:coverage
+      # One file, so the artifact's root is its directory. `check` downloads
+      # it back into coverage-stories/.
+      - name: Keep the coverage for the summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-stories
+          path: coverage-stories/coverage-summary.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  # The required `check` context. It waits for `test` and `stories`,
+  # publishes the coverage table from both, and fails unless both passed.
+  # `!cancelled()` makes it run when a job it needs failed: a job skipped
+  # that way reports success, and branch protection would merge a red
+  # build. The same shape as docker.yml's `docker` job.
+  check:
+    needs: [test, stories]
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Only scripts/coverage-summary.ts runs here, and it runs no turbo task.
+      - uses: ./.github/actions/setup
+        with:
+          turbo-cache: "false"
+
+      # A job that failed may have uploaded nothing, so its download may
+      # fail too, and the table shows what there is. A job that passed
+      # always uploads, so a failed download then is a fault in this file.
+      - name: Download unit coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: ${{ needs.test.result != 'success' }}
+        with:
+          name: coverage-test
+
+      - name: Download story coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: ${{ needs.stories.result != 'success' }}
+        with:
+          name: coverage-stories
+          path: coverage-stories
 
       # Restore the latest main coverage snapshot into coverage-baseline/ so the
       # summary can annotate each moved cell with its delta vs main.
@@ -181,8 +276,10 @@ jobs:
       # the next PR diffs against it. Rebuilt from scratch (not the restored
       # copy) so a package that stops emitting coverage drops out of the baseline
       # too. Cached with a SHA-stamped key because cache entries are immutable.
+      # Saved only when both jobs passed. A baseline without the story row
+      # would leave the next PR's story row with no delta.
       - name: Stage coverage baseline
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && needs.test.result == 'success' && needs.stories.result == 'success'
         run: |
           rm -rf coverage-baseline
           for f in apps/*/coverage/coverage-summary.json \
@@ -194,34 +291,23 @@ jobs:
           done
 
       - name: Save coverage baseline
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && needs.test.result == 'success' && needs.stories.result == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: coverage-baseline
           key: coverage-baseline-${{ github.sha }}
 
-      # Bundle size budget for the MCP App. The build is requested explicitly
-      # because the PR path above runs `--affected`, which legitimately skips
-      # shot-graph on a PR that does not touch it — and a size gate that
-      # silently no-ops is not a gate. It is a turbo cache hit in that case.
-      # --strict therefore makes a missing artifact an error rather than a
-      # notice. Run outside turbo so the markdown reaches the job summary
-      # without a task-name prefix on every line.
-      - name: Bundle size
+      - name: Require test and stories
+        env:
+          TEST: ${{ needs.test.result }}
+          STORIES: ${{ needs.stories.result }}
         run: |
-          set -o pipefail
-          bun run turbo run build --filter=@gaggiuino/shot-graph
-          bun run size --strict | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # Informational dead-code readout beside the turbo `knip` gate above (a
-      # green build already means zero issues). Re-runs the analysis with the
-      # JSON reporter; --no-exit-code plus the script's always-zero exit keep it
-      # from ever failing the build.
-      - name: Knip summary
-        if: ${{ !cancelled() }}
-        run: |
-          bun run knip --reporter json --no-exit-code 2>/dev/null \
-            | bun scripts/knip-summary.ts >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$TEST" = success ] && [ "$STORIES" = success ]; then
+            echo "test and stories passed."
+            exit 0
+          fi
+          echo "::error::test: $TEST, stories: $STORIES. Both must pass." >&2
+          exit 1
 
   audit:
     runs-on: ubuntu-latest

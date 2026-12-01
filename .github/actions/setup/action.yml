@@ -30,7 +30,8 @@ runs:
     # One cache entry per workflow, job and commit. Cache entries are
     # immutable, and the key used to be one per commit for every job. The first
     # job to finish took it and every other job failed to save. That was
-    # `audit`, which runs no turbo task, so `check` never kept a cache (#250).
+    # `audit`, which runs no turbo task, so `check` (now `test`) never kept a
+    # cache (#250).
     #
     # The restore-keys prefix finds this job's most recent entry: on a PR, from
     # the PR's own earlier runs first, then from main. The post step saves the

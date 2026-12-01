@@ -5,6 +5,8 @@
 #
 # Required contexts and what each one stops from merging:
 #   check     ci.yml        lint, test, typecheck, build, knip, boundaries
+#                           (the `test` job) and the story smoke tests (the
+#                           `stories` job); `check` aggregates the two
 #   docker    docker.yml    a PR that breaks the image build
 #   pr-title  pr-title.yml  a non-Conventional-Commit PR title, which squashes
 #                           onto main as an unparseable subject and silently
