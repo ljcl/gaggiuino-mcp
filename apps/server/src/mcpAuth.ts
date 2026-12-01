@@ -375,8 +375,8 @@ export interface AuthGrant {
  * Both halves are always present so the caller never has to narrow a union to
  * reach the grant: past the gate, `grant` is authoritative, and on the way out
  * `refusal` is the response to send. Returning them together is also what lets
- * `http.ts` verify a token once and use the same result for both the gate and
- * the scope check, rather than verifying it twice.
+ * `checkRequest` verify a token once and give the same result to the scope
+ * check, rather than verifying it twice.
  */
 export interface AuthOutcome {
   grant: AuthGrant;
@@ -466,30 +466,68 @@ export async function authenticate(
 }
 
 /**
- * Returns the rejection to send, or `undefined` to let the request through.
+ * Why the gate refused a request. For the operator's log only, like
+ * `AuthOutcome.reason`.
  *
- * Origin and Host are checked before the credential so that an unauthenticated
- * cross-origin probe cannot use the difference between 401 and 403 to discover
- * whether authentication is configured at all.
+ * `origin-not-allowed` and `host-not-allowed` come from the two checks that run
+ * before any credential is read. The others are `authenticate`'s reasons.
+ */
+export type RefusalReason =
+  | "origin-not-allowed"
+  | "host-not-allowed"
+  | NonNullable<AuthOutcome["reason"]>;
+
+/**
+ * What the whole gate decided. The same shape as `AuthOutcome`, so `grant` is
+ * always present and `refusal` is the response to send. `reason` is set
+ * whenever `refusal` is.
+ */
+export interface GateOutcome extends Omit<AuthOutcome, "reason"> {
+  reason?: RefusalReason;
+}
+
+/** A refusal from a check that ran before any credential was read. */
+function refusedBeforeAuth(
+  config: SecurityConfig,
+  refusal: Response,
+  reason: RefusalReason,
+): GateOutcome {
+  return {
+    grant: { mode: config.oauth ? "oauth" : "none", scopes: [] },
+    reason,
+    refusal,
+  };
+}
+
+/**
+ * The whole `/mcp` gate, in its one correct order: Origin, then Host, then the
+ * credential.
  *
- * `auth` is a parameter so a caller that already authenticated the request can
- * pass the result in rather than have it recomputed; omitting it does the work
- * here, which is what every test and every non-`/mcp` caller wants.
+ * Origin and Host come first so that an unauthenticated cross-origin probe
+ * cannot use the difference between 401 and 403 to learn whether
+ * authentication is configured at all.
  *
- * When omitted, authentication runs only after Origin and Host pass: verifying
- * a token against an external issuer can mean a JWKS fetch, and a cross-origin
- * probe should never be able to make this server call out to its IdP.
+ * Authentication runs only after both pass. Verifying a token against an
+ * external issuer can mean a discovery or JWKS fetch, and a cross-origin probe
+ * must never be able to make this server call out to its IdP. That is why this
+ * function owns the order and takes no precomputed result: when `http.ts`
+ * authenticated first and passed the result in, every refused probe still paid
+ * for verification (#176).
+ *
+ * It returns the grant as well as the refusal, so the caller verifies a token
+ * once and gives the same grant to the scope check.
  */
 export async function checkRequest(
   req: Request,
   config: SecurityConfig,
-  auth?: AuthOutcome,
-): Promise<Response | undefined> {
-  return (
-    checkOrigin(req, config.allowedOrigins) ??
-    checkHost(req, config.allowedHosts) ??
-    (auth ?? (await authenticate(req, config))).refusal
-  );
+): Promise<GateOutcome> {
+  const badOrigin = checkOrigin(req, config.allowedOrigins);
+  if (badOrigin) {
+    return refusedBeforeAuth(config, badOrigin, "origin-not-allowed");
+  }
+  const badHost = checkHost(req, config.allowedHosts);
+  if (badHost) return refusedBeforeAuth(config, badHost, "host-not-allowed");
+  return authenticate(req, config);
 }
 
 export interface SecurityReport {

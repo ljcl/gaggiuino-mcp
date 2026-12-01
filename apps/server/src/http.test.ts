@@ -4,9 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getClient, resetClient } from "./client";
 import { createFetchHandler, type FetchHandler } from "./http";
 import { setLogLevel } from "./logging";
-import { type SecurityConfig } from "./mcpAuth";
+import { loadSecurityConfig, type SecurityConfig } from "./mcpAuth";
 import { PROTOCOL_VERSION } from "./mcpTestClient";
-import { TEST_OAUTH_CONFIG, TEST_PASSPHRASE_HASH } from "./oauth/__fixtures__";
+import {
+  TEST_EXTERNAL_ISSUER,
+  TEST_OAUTH_CONFIG,
+  TEST_PASSPHRASE_HASH,
+} from "./oauth/__fixtures__";
 import { ALL_SCOPES_HEADER } from "./oauth/scopes";
 import { signToken } from "./oauth/tokens";
 import { mockServer } from "./test-setup";
@@ -213,6 +217,80 @@ describe("/mcp security gate", () => {
     // prober learns nothing about which revision this server speaks.
     const response = await handler.fetch(post(legacyInitializeBody()));
     expect(response.status).toBe(401);
+  });
+});
+
+describe("/mcp gate order", () => {
+  // `mcpAuth.ts` documents that Origin and Host are checked before the token,
+  // so a cross-origin probe can never make this server call its IdP. These
+  // drive the real handler because the defect was here: `http.ts` verified the
+  // token first and only then ran the Origin and Host checks.
+
+  /**
+   * A well-formed RS256 token, so verification gets past decoding to the key
+   * lookup — the step that fetches discovery and the JWKS.
+   */
+  const RS256_TOKEN = `${Buffer.from(
+    JSON.stringify({ alg: "RS256", kid: "k1", typ: "JWT" }),
+  ).toString("base64url")}.e30.c2ln`;
+
+  /** A delegated config whose issuer records every fetch and reaches none. */
+  function delegated(
+    fetched: string[],
+    overrides: Partial<SecurityConfig> = {},
+  ): SecurityConfig {
+    const { oauth } = loadSecurityConfig(
+      { MCP_OAUTH_ISSUER: TEST_EXTERNAL_ISSUER, MCP_PUBLIC_URL: ISSUER },
+      {
+        fetchImpl: ((url: string) => {
+          fetched.push(String(url));
+          return Promise.reject(new Error("unreachable"));
+        }) as unknown as typeof fetch,
+      },
+    );
+    return { ...OPEN, ...overrides, oauth };
+  }
+
+  it("verifies a token that passes Origin and Host against the IdP", async () => {
+    // The control. Without it the two tests below would pass for a token
+    // that never reached the key lookup at all.
+    const fetched: string[] = [];
+    handler = createFetchHandler({ security: delegated(fetched) });
+    const response = await handler.fetch(
+      rpc("tools/list", {}, { authorization: `Bearer ${RS256_TOKEN}` }),
+    );
+    expect(response.status).toBe(401);
+    expect(fetched.length).toBeGreaterThan(0);
+  });
+
+  it("makes no IdP fetch for a request refused on Origin", async () => {
+    const fetched: string[] = [];
+    handler = createFetchHandler({ security: delegated(fetched) });
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        { authorization: `Bearer ${RS256_TOKEN}`, origin: "https://evil.test" },
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(fetched).toEqual([]);
+  });
+
+  it("makes no IdP fetch for a request refused on Host", async () => {
+    const fetched: string[] = [];
+    handler = createFetchHandler({
+      security: delegated(fetched, { allowedHosts: ["localhost:8000"] }),
+    });
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        { authorization: `Bearer ${RS256_TOKEN}`, host: "evil.test" },
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(fetched).toEqual([]);
   });
 });
 
@@ -594,28 +672,57 @@ describe("refused-client logging", () => {
 });
 
 describe("rejection logging", () => {
-  it("records why the gate refused a request", async () => {
-    // Silent rejections made the two failures an operator actually hits — an
-    // Origin off the allowlist and a token that does not match — look
-    // identical to the server being unreachable.
-    // Captures the real sink so the default `console.error` path stays in the
-    // loop, as the tool-call logging tests do.
+  /**
+   * The `security.rejected` record for one request. Captures the real sink so
+   * the default `console.error` path stays in the loop, as the tool-call
+   * logging tests do.
+   */
+  async function rejectionRecord(
+    req: Request,
+  ): Promise<Record<string, unknown> | undefined> {
     const records: Array<Record<string, unknown>> = [];
     const spy = vi.spyOn(console, "error").mockImplementation((line) => {
       records.push(JSON.parse(String(line)));
     });
     setLogLevel("warn");
     try {
-      await handler.fetch(
-        rpc("tools/list", {}, { origin: "https://evil.test" }),
-      );
+      await handler.fetch(req);
     } finally {
       spy.mockRestore();
       setLogLevel("silent");
     }
-    const record = records.find((entry) => entry.event === "security.rejected");
+    return records.find((entry) => entry.event === "security.rejected");
+  }
+
+  it("records why the gate refused a request", async () => {
+    // Silent rejections made the two failures an operator actually hits — an
+    // Origin off the allowlist and a token that does not match — look
+    // identical to the server being unreachable. An Origin refusal happens
+    // before the token is read, so its reason comes from the gate itself.
+    const record = await rejectionRecord(
+      rpc("tools/list", {}, authorized({ origin: "https://evil.test" })),
+    );
     expect(record).toMatchObject({
+      hasAuthorization: true,
+      method: "POST",
       origin: "https://evil.test",
+      reason: "origin-not-allowed",
+      status: 403,
+    });
+  });
+
+  it("names a Host refusal as one", async () => {
+    // Both refusals are 403s, so the status alone cannot say which check
+    // failed.
+    handler = createFetchHandler({
+      security: { ...GATED, allowedHosts: ["localhost:8000"] },
+    });
+    const record = await rejectionRecord(
+      rpc("tools/list", {}, authorized({ host: "evil.test" })),
+    );
+    expect(record).toMatchObject({
+      method: "POST",
+      reason: "host-not-allowed",
       status: 403,
     });
   });

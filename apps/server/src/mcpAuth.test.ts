@@ -108,36 +108,43 @@ describe("checkRequest — origin", () => {
   it("allows requests with no Origin header", async () => {
     // curl, Claude Desktop, the container healthcheck: not browsers, so not
     // the confused-deputy case the allowlist exists for.
-    expect(await checkRequest(request(), OPEN)).toBeUndefined();
+    expect((await checkRequest(request(), OPEN)).refusal).toBeUndefined();
   });
 
   it("rejects a browser origin when the allowlist is empty", async () => {
-    const response = await checkRequest(
+    const outcome = await checkRequest(
       request({ origin: "https://evil.example" }),
       OPEN,
     );
-    expect(response?.status).toBe(403);
-    const body = (await response?.json()) as { error: { message: string } };
+    expect(outcome.refusal?.status).toBe(403);
+    expect(outcome.reason).toBe("origin-not-allowed");
+    const body = (await outcome.refusal?.json()) as {
+      error: { message: string };
+    };
     expect(body.error.message).toContain("https://evil.example");
   });
 
   it("allows an origin on the allowlist", async () => {
     const config = { ...OPEN, allowedOrigins: ["https://claude.ai"] };
     expect(
-      await checkRequest(request({ origin: "https://claude.ai" }), config),
+      (await checkRequest(request({ origin: "https://claude.ai" }), config))
+        .refusal,
     ).toBeUndefined();
     expect(
-      await checkRequest(
-        request({ origin: "https://claude.ai.evil.test" }),
-        config,
-      ),
+      (
+        await checkRequest(
+          request({ origin: "https://claude.ai.evil.test" }),
+          config,
+        )
+      ).refusal,
     ).toBeDefined();
   });
 
   it("honours the explicit wildcard escape hatch", async () => {
     const config = { ...OPEN, allowedOrigins: ["*"] };
     expect(
-      await checkRequest(request({ origin: "https://anything.test" }), config),
+      (await checkRequest(request({ origin: "https://anything.test" }), config))
+        .refusal,
     ).toBeUndefined();
   });
 });
@@ -145,17 +152,21 @@ describe("checkRequest — origin", () => {
 describe("checkRequest — host", () => {
   it("skips host validation when no allowlist is configured", async () => {
     expect(
-      await checkRequest(request({ host: "whatever.test" }), OPEN),
+      (await checkRequest(request({ host: "whatever.test" }), OPEN)).refusal,
     ).toBeUndefined();
   });
 
   it("rejects a host outside the allowlist", async () => {
     const config = { ...OPEN, allowedHosts: ["gaggiuino.local:8000"] };
+    const refused = await checkRequest(
+      request({ host: "attacker.test" }),
+      config,
+    );
+    expect(refused.refusal?.status).toBe(403);
+    expect(refused.reason).toBe("host-not-allowed");
     expect(
-      (await checkRequest(request({ host: "attacker.test" }), config))?.status,
-    ).toBe(403);
-    expect(
-      await checkRequest(request({ host: "gaggiuino.local:8000" }), config),
+      (await checkRequest(request({ host: "gaggiuino.local:8000" }), config))
+        .refusal,
     ).toBeUndefined();
   });
 
@@ -164,28 +175,29 @@ describe("checkRequest — host", () => {
     // it. Worth asserting separately because the absent case reaches a
     // different arm — the message has to name something, and `undefined`
     // interpolated into it would read as a host called "undefined".
-    const response = await checkRequest(request(), {
+    const { refusal } = await checkRequest(request(), {
       ...OPEN,
       allowedHosts: ["gaggiuino.local:8000"],
     });
-    expect(response?.status).toBe(403);
-    const body = (await response?.json()) as { error: { message: string } };
+    expect(refusal?.status).toBe(403);
+    const body = (await refusal?.json()) as { error: { message: string } };
     expect(body.error.message).toContain("(none)");
   });
 });
 
 describe("checkRequest — credential", () => {
   it("lets every request through when OAuth is not configured", async () => {
-    expect(await checkRequest(request(), OPEN)).toBeUndefined();
+    expect((await checkRequest(request(), OPEN)).refusal).toBeUndefined();
   });
 
   it("challenges a request with no Authorization header", async () => {
-    const response = await checkRequest(request(), OAUTH);
-    expect(response?.status).toBe(401);
-    expect(response?.headers.get("WWW-Authenticate")).toContain(
+    const { reason, refusal } = await checkRequest(request(), OAUTH);
+    expect(refusal?.status).toBe(401);
+    expect(reason).toBe("missing");
+    expect(refusal?.headers.get("WWW-Authenticate")).toContain(
       "resource_metadata=",
     );
-    const body = (await response?.json()) as { jsonrpc: string };
+    const body = (await refusal?.json()) as { jsonrpc: string };
     // JSON-RPC shaped so an MCP client surfaces something it can parse.
     expect(body.jsonrpc).toBe("2.0");
   });
@@ -193,7 +205,7 @@ describe("checkRequest — credential", () => {
   it("rejects a bare credential with no scheme", async () => {
     expect(
       (await checkRequest(request({ authorization: "correct-horse" }), OAUTH))
-        ?.status,
+        .refusal?.status,
     ).toBe(401);
   });
 });
@@ -206,11 +218,76 @@ describe("checkRequest — ordering", () => {
       ...OAUTH,
       allowedOrigins: ["https://claude.ai"],
     };
-    const response = await checkRequest(
+    const { refusal } = await checkRequest(
       request({ origin: "https://evil.test" }),
       config,
     );
-    expect(response?.status).toBe(403);
+    expect(refusal?.status).toBe(403);
+  });
+
+  describe("with an external issuer", () => {
+    // The invariant the `checkRequest` docblock states: a request refused on
+    // Origin or Host never makes this server call its IdP. Each test counts
+    // the fetches the issuer makes.
+
+    /**
+     * A well-formed RS256 token, so verification gets past decoding to the key
+     * lookup — the step that fetches discovery and the JWKS.
+     */
+    const RS256_TOKEN = `${Buffer.from(
+      JSON.stringify({ alg: "RS256", kid: "k1", typ: "JWT" }),
+    ).toString("base64url")}.e30.c2ln`;
+
+    function delegated(
+      fetched: string[],
+      overrides: Partial<SecurityConfig> = {},
+    ): SecurityConfig {
+      const { oauth } = loadSecurityConfig(
+        { MCP_OAUTH_ISSUER: TEST_EXTERNAL_ISSUER, MCP_PUBLIC_URL: ISSUER },
+        {
+          fetchImpl: ((url: string) => {
+            fetched.push(String(url));
+            return Promise.reject(new Error("unreachable"));
+          }) as unknown as typeof fetch,
+        },
+      );
+      return { ...OPEN, ...overrides, oauth };
+    }
+
+    it("calls the IdP for a request that passes Origin and Host", async () => {
+      // The control. Without it the two tests below would pass for a token
+      // that never reached the key lookup at all.
+      const fetched: string[] = [];
+      const outcome = await checkRequest(
+        request({ authorization: `Bearer ${RS256_TOKEN}` }),
+        delegated(fetched),
+      );
+      expect(outcome.reason).toBe("unknown-key");
+      expect(fetched.length).toBeGreaterThan(0);
+    });
+
+    it("never calls the IdP for a request refused on Origin", async () => {
+      const fetched: string[] = [];
+      const outcome = await checkRequest(
+        request({
+          authorization: `Bearer ${RS256_TOKEN}`,
+          origin: "https://evil.test",
+        }),
+        delegated(fetched),
+      );
+      expect(outcome.reason).toBe("origin-not-allowed");
+      expect(fetched).toEqual([]);
+    });
+
+    it("never calls the IdP for a request refused on Host", async () => {
+      const fetched: string[] = [];
+      const outcome = await checkRequest(
+        request({ authorization: `Bearer ${RS256_TOKEN}`, host: "evil.test" }),
+        delegated(fetched, { allowedHosts: ["gaggiuino.local:8000"] }),
+      );
+      expect(outcome.reason).toBe("host-not-allowed");
+      expect(fetched).toEqual([]);
+    });
   });
 });
 
@@ -503,22 +580,44 @@ describe("checkRequest — OAuth", () => {
     const config = { ...OAUTH, allowedOrigins: ["https://claude.ai"] };
     expect(
       (await checkRequest(request({ origin: "https://evil.test" }), config))
-        ?.status,
+        .refusal?.status,
     ).toBe(403);
   });
 
   it("refuses an unauthenticated request with a discoverable 401", async () => {
-    const response = await checkRequest(request(), OAUTH);
-    expect(response?.status).toBe(401);
-    expect(response?.headers.get("WWW-Authenticate")).toContain(
+    const { refusal } = await checkRequest(request(), OAUTH);
+    expect(refusal?.status).toBe(401);
+    expect(refusal?.headers.get("WWW-Authenticate")).toContain(
       "resource_metadata=",
     );
   });
 
-  it("accepts a precomputed authentication rather than redoing it", async () => {
-    const req = request({ authorization: `Bearer ${accessToken()}` });
-    const auth = await authenticate(req, OAUTH, () => NOW_MS);
-    expect(await checkRequest(req, OAUTH, auth)).toBeUndefined();
+  it("returns the grant it verified, so the scope check reuses it", async () => {
+    // The token is verified once, here. `http.ts` hands this grant to the
+    // scope gate instead of authenticating a second time.
+    const token = signToken(
+      {
+        aud: RESOURCE,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        iat: Math.floor(Date.now() / 1000),
+        iss: ISSUER,
+        jti: "id",
+        scope: "espresso:read",
+        sub: "owner",
+      },
+      SECRET,
+      "access-token",
+    );
+    const outcome = await checkRequest(
+      request({ authorization: `Bearer ${token}` }),
+      OAUTH,
+    );
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.grant).toEqual({
+      mode: "oauth",
+      scopes: ["espresso:read"],
+      subject: "owner",
+    });
   });
 });
 

@@ -6,7 +6,6 @@ import { buildHealth } from "./health";
 import { logger } from "./logging";
 import {
   type AuthGrant,
-  authenticate,
   checkRequest,
   corsHeaders,
   handlePreflight,
@@ -213,37 +212,40 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
         const preflight = handlePreflight(req, options.security);
         if (preflight) return preflight;
 
-        // Authenticated once, here, and the result is used for both the gate
-        // and the scope check below — rather than verifying the same token
-        // twice on every call.
-        const auth = await authenticate(req, options.security);
-        const rejection = await checkRequest(req, options.security, auth);
-        if (rejection) {
+        // One call runs the whole gate in order: Origin, Host, then the token.
+        // A request refused on Origin or Host is therefore never verified, so
+        // a cross-origin probe cannot make this server call its IdP. The gate
+        // also returns the grant, and the scope check reuses it rather than
+        // verifying the same token twice.
+        const gate = await checkRequest(req, options.security);
+        if (gate.refusal) {
           // A silent rejection makes the two failures an operator actually
           // hits — a host whose Origin is not on the allowlist, and a token
           // that does not match — indistinguishable from the server being
-          // unreachable. The status carries which one it was; 403 is Origin or
-          // Host, 401 is the token.
+          // unreachable.
           logger.warn("security.rejected", {
             // Whether a credential was presented at all, which is the one fact
             // that separates "the client never sent the token" from "the token
             // it sent was wrong". There is an open upstream report of Claude
             // completing authorization and then never sending the bearer
             // (anthropics/claude-ai-mcp#540) that nobody could evidence; if it
-            // ever bites this server, this field is the evidence.
+            // ever bites this server, this field is the evidence. On an
+            // Origin or Host refusal it records presence only: the token was
+            // never read.
             hasAuthorization: req.headers.get("authorization") !== null,
             method: req.method,
             origin: req.headers.get("origin") ?? undefined,
-            // The specific verification failure, which is deliberately not in
-            // the response body — see `AuthOutcome.reason`.
-            reason: auth.reason,
-            status: rejection.status,
+            // Which check refused: `origin-not-allowed`, `host-not-allowed`,
+            // or the specific token failure. Deliberately not in the response
+            // body — see `AuthOutcome.reason`.
+            reason: gate.reason,
+            status: gate.refusal.status,
           });
-          return rejection;
+          return gate.refusal;
         }
 
         return withCors(
-          await handleMcp(req, auth.grant),
+          await handleMcp(req, gate.grant),
           corsHeaders(req, options.security),
         );
       }

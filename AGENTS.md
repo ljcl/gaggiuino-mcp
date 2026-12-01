@@ -1888,8 +1888,9 @@ covered:
   port. The `/mcp` half is the v2 SDK's `createMcpHandler`; see One protocol
   revision below.
 - `mcpAuth.ts` — `loadSecurityConfig` / `checkRequest` / `describeSecurity`,
-  plus `handlePreflight` / `corsHeaders`. `checkRequest` returns the `Response`
-  to send, or `undefined` to proceed.
+  plus `handlePreflight` / `corsHeaders`. `checkRequest` runs the whole gate in
+  order and returns a `GateOutcome`: the grant to proceed with, or the
+  `refusal` to send and its `reason`.
 - `mcpTestClient.ts` — the 2026-07-28 wire client the suites share
   (excluded from the coverage set with `test-setup.ts`; it is scaffolding).
 
@@ -1900,7 +1901,11 @@ Five things about the gate are load-bearing:
   token's health.
 - **Origin is checked before the token.** Otherwise the 401/403 split tells an
   unauthenticated cross-origin prober whether authentication is configured at
-  all.
+  all. The token is not even verified until Origin and Host pass, so a refused
+  probe never makes this server call its IdP. `checkRequest` owns that order
+  and takes no precomputed result. `http.ts` once authenticated first and passed
+  the result in, which kept the 403 but still verified every refused token
+  (#176).
 - **An absent `Origin` always passes.** Non-browser clients (Claude Desktop,
   `curl`) send none, so the empty default allowlist blocks exactly the
   browser-initiated cross-origin case and nothing else. That is what lets the
@@ -1916,9 +1921,11 @@ Five things about the gate are load-bearing:
   cannot read it has no session to continue with. Preflights settle *before*
   the token check, because a browser sends `OPTIONS` with no `Authorization`
   header by design; they still require an allowlisted Origin.
-- **Every rejection is logged** (`security.rejected`, with method, origin, and
-  status). A silent 401 or 403 leaves the two failures an operator actually hits
-  indistinguishable from the server being unreachable.
+- **Every rejection is logged** (`security.rejected`, with method, origin,
+  status and reason). A silent 401 or 403 leaves the two failures an operator
+  actually hits indistinguishable from the server being unreachable. The reason
+  is `origin-not-allowed`, `host-not-allowed`, or the token failure, because an
+  Origin and a Host refusal are both 403s.
 
 Validation runs as middleware in `fetch`, ahead of the SDK handler: a
 rejected request costs nothing, and the v1 SDK's transport-level equivalents
@@ -2335,9 +2342,9 @@ that is false, and silently dropping them is how that belief survives to the day
 it matters.
 
 `authenticate` and `checkRequest` are async, because fetching a key is. One
-detail worth keeping: `checkRequest` does not evaluate `authenticate` as a
-default argument — Origin and Host are checked *first*, so a cross-origin probe
-can never make this server call out to its IdP.
+detail worth keeping: `checkRequest` calls `authenticate` only after Origin and
+Host pass, and `http.ts` calls `checkRequest` rather than authenticating ahead
+of it. So a cross-origin probe can never make this server call out to its IdP.
 
 `writeToolDisabled` (`tools.ts`) answers only the third state — no authorization
 server configured at all — as a single check on `oauth`.
