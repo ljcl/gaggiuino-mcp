@@ -1553,6 +1553,13 @@ the built ref, so a backfill of a tag that predates it still runs it.
   entry stops applying and the run goes red again, so the list cannot grow into the standing
   failure it exists to prevent.
 
+  Most direct dependencies here are exact pins, so `bun audit fix` also rewrites `package.json`.
+  It moves only the packages an advisory names. Storybook publishes its packages in lockstep, and
+  the fix for #291 moved `storybook` and two addons to 10.6.2 while the rest of the family stayed
+  on 10.6.0. Move the rest of such a family to the same version by hand, then run `bun install`.
+  A bump that reaches the server's `zod` or MCP SDK can reshape the advertised schemas (#222), so
+  regenerate `tool-contract.json` and check that it did not move.
+
 ### A job that holds a write credential runs no dependency code
 
 No job that references `secrets.*`, requests `id-token: write`, or holds a write permission
