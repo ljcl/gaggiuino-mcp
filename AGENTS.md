@@ -1732,6 +1732,10 @@ Two workflows are split for this, and each split names what it protects:
 BuildKit `RUN` steps, which see none of the runner's environment, files, or login. That is the
 exception the rule allows, and a `run: bun ...` step added to those legs would break it.
 
+`publish-mcp.yml` holds `id-token: write` and must run one binary it did not build,
+mcp-publisher, because that binary is what spends the token. It checks the binary's signed
+checksum first. "Releases" has the steps.
+
 `codeql.yml` analyses the `actions` language too, which flags a privileged checkout of PR code
 statically.
 
@@ -2628,6 +2632,17 @@ Releases are automated by release-please (`.github/workflows/release-please.yml`
   an **anonymous** pull token decides: 200 proceeds, 401/403 fails immediately telling
   you to make the package public, 404 retries briefly for tag propagation. Package
   visibility is UI-only — GitHub exposes no REST endpoint for it.
+- **`publish-mcp.yml` verifies mcp-publisher before it unpacks it.** The registry rejects
+  stale publisher binaries, so the job installs the latest release, not a pinned one. The
+  job gives that binary its OIDC token, so a swapped binary could publish as
+  `io.github.ljcl/*`. The step resolves latest to one tag and downloads three files from
+  that release: the tarball, the checksums file, and the cosign bundle for the checksums
+  file. cosign checks that the registry's own `release.yml`, at that tag, signed the
+  checksums file. `sha256sum` then checks the tarball against it (#195). A hash pinned in
+  this repo would be stronger against a bad registry release, but it would break the
+  publish each time the registry moved on. If the registry changes how it names or signs a
+  release, the step fails and the binary does not run. The fix is an edit to the step and a
+  new tag, because a re-run uses the workflow as it was at the tag.
 - **`latest` moves only on a `v*` tag push.** A main push publishes `edge` and
   `main-<sha>`. `latest` is what the README and `docker-compose.yml` default to, and it
   used to be the main build: the `refactor!` that became 5.0.0 was `latest` before any
