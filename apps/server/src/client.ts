@@ -173,6 +173,23 @@ function isRetriableStatus(status: number): boolean {
   return status >= 500 || status === 408 || status === 429;
 }
 
+type HttpMethod = "DELETE" | "GET" | "POST";
+
+/**
+ * The cache key for one request: its method, then its path.
+ *
+ * The path alone is not enough. `/api/profile-select/*` already takes two
+ * verbs: POST selects and DELETE deletes. Under a bare-path key, a cached read
+ * on a path that a write also uses could answer with the write's entry. With
+ * the method in the key, two verbs cannot share an entry.
+ *
+ * Today only `request` writes the cache, and it only sends GET. The method
+ * stays in the key so that this stays safe if that changes.
+ */
+export function cacheKey(method: HttpMethod, path: string): string {
+  return `${method}:${path}`;
+}
+
 /**
  * Schemas for what the machine sends back. They are deliberately loose: only
  * the fields this server would crash without are required, unknown keys are
@@ -584,19 +601,22 @@ export function createClient(config: ClientConfig) {
   } = config;
 
   const normalizedBaseUrl = baseUrl.replace(/\/$/, "");
+  /**
+   * Response bodies as the machine sent them, keyed by `cacheKey`.
+   *
+   * `unknown` is the honest type. A cached body is not trusted as any type
+   * until `request` runs it through the caller's schema, so no read takes its
+   * type from a cast.
+   */
   const cache = createCache<unknown>({ maxEntries: cacheMaxEntries, now });
 
   /**
    * `body` is a pre-serialized string, never a stream: `perform` may re-send it,
    * and a stream body is consumed by the first attempt.
    *
-   * Two arms, so the *type* rather than a comment rules out caching a write.
-   * `perform` keys the cache on `path` alone with no method prefix. Three verbs
-   * now share `/api/profile-select/*` — GET is never sent there, POST selects
-   * and DELETE deletes — so the unprefixed key is safe only because **no write
-   * on that path passes `ttlMs`**, and therefore none of them ever writes a
-   * cache entry another could read. Adding a cached GET to a path something
-   * else writes is what would break it.
+   * There is no cache option here. `perform` is the retry loop and nothing
+   * else, and only `request` (a GET) caches. So no write can store an entry, and
+   * the type says so rather than a comment.
    *
    * `maxAttempts` defaults to the client's `maxRetries`, which — despite the
    * name — already counts attempts rather than retries: `maxRetries: 3` produces
@@ -607,16 +627,13 @@ export function createClient(config: ClientConfig) {
     | {
         body?: never;
         maxAttempts?: number;
-        method?: "DELETE" | "GET" | "POST";
-        /** Serve this path from cache for this long. Omit to always fetch. */
-        ttlMs?: number;
+        method?: HttpMethod;
       }
-    /** A write with a JSON body. Never cached — there is no representation to cache. */
+    /** A write with a JSON body. */
     | {
         body: string;
         maxAttempts?: number;
         method: "POST";
-        ttlMs?: never;
       };
 
   /**
@@ -630,24 +647,12 @@ export function createClient(config: ClientConfig) {
    */
   type BodyReader<T> = (response: Response, path: string) => Promise<T>;
 
-  function jsonReader<T>(
-    schema: z.ZodType<T>,
-    /**
-     * Whether a one-element array should be treated as the object inside it.
-     * True for every endpoint that returns a single record, and false for the
-     * ones whose array *is* the answer.
-     */
-    unwrap: boolean,
-  ): BodyReader<T> {
-    return async (response, path) => {
-      const body = await response.json();
-      const parsed = schema.safeParse(unwrap ? unwrapArray(body) : body);
-      if (!parsed.success) {
-        throw new MalformedUpstreamError(path, describeIssues(parsed.error));
-      }
-      return parsed.data;
-    };
-  }
+  /**
+   * For JSON endpoints. It reads the body and does not check it: `request`
+   * runs the schema, so that the cache can hold the body as the machine sent
+   * it.
+   */
+  const jsonReader: BodyReader<unknown> = (response) => response.json();
 
   /** For endpoints whose whole answer is the status code. */
   const statusReader: BodyReader<void> = async (response) => {
@@ -659,8 +664,9 @@ export function createClient(config: ClientConfig) {
   /**
    * For a write whose answer is worth reading but must never fail the call.
    *
-   * `statusReader`'s reasoning one step further. `jsonReader` is wrong here in
-   * two ways: `response.json()` on a non-JSON ack throws a `SyntaxError`, which
+   * `statusReader`'s reasoning one step further. The JSON path the reads use
+   * (`jsonReader`, then `request`'s schema check) is wrong here in two ways:
+   * `response.json()` on a non-JSON ack throws a `SyntaxError`, which
    * is not a `MalformedUpstreamError` and so falls through to the unreachable
    * branch — "the machine may be powered off", said about a machine that has
    * just saved a profile — and a schema mismatch would fail a call that already
@@ -682,23 +688,8 @@ export function createClient(config: ClientConfig) {
   async function perform<T>(
     path: string,
     read: BodyReader<T>,
-    {
-      body,
-      maxAttempts = maxRetries,
-      method = "GET",
-      ttlMs,
-    }: RequestOptions = {},
+    { body, maxAttempts = maxRetries, method = "GET" }: RequestOptions = {},
   ): Promise<T> {
-    if (ttlMs !== undefined) {
-      const hit = cache.get(path);
-      // Deliberately no `recordUpstream("ok")` here. A cache hit says the
-      // machine answered *once*, not that it is answering now, and /health
-      // exists to answer exactly that question — reporting a machine as up
-      // because we still remember its last shot would make the endpoint lie
-      // for as long as the TTL.
-      if (hit !== undefined) return hit as T;
-    }
-
     // The deadline is what a host actually feels. Three attempts at a 10s
     // timeout plus 1.5s and 3s of backoff is ~34s, past the point where most
     // hosts abandon a tool call — so the model gets a timeout with no message
@@ -742,15 +733,8 @@ export function createClient(config: ClientConfig) {
           );
         }
 
-        const value = await read(response, path);
-        if (ttlMs !== undefined) cache.set(path, value, ttlMs);
-        return value;
+        return await read(response, path);
       } catch (error) {
-        // A body we cannot parse is a definitive answer: the machine is
-        // running firmware this server does not understand, and asking it
-        // again produces the same bytes.
-        if (error instanceof MalformedUpstreamError) throw error;
-
         if (error instanceof UpstreamHttpError) {
           if (!isRetriableStatus(error.status)) throw error;
           lastHttpError = error;
@@ -780,13 +764,56 @@ export function createClient(config: ClientConfig) {
     throw new UpstreamUnreachableError(Math.max(attempts, 1), reason);
   }
 
-  function request<T>(
+  interface ReadOptions {
+    /** Serve this path from cache for this long. Omit to always fetch. */
+    ttlMs?: number;
+    /**
+     * Whether a one-element array should be treated as the object inside it.
+     * True for every endpoint that returns a single record, and false for the
+     * ones whose array *is* the answer.
+     */
+    unwrap?: boolean;
+  }
+
+  /**
+   * A GET whose answer is JSON, checked against `schema`, and served from
+   * cache for `ttlMs` when one is given.
+   *
+   * The cache holds the body as the machine sent it, not the parsed value.
+   * Every call runs the body through the caller's own schema, a cache hit
+   * included. So the type of a hit comes from that schema and not from a cast,
+   * and a body cached for one reader cannot reach another reader as the wrong
+   * type. The parse costs tens of microseconds for a whole shot; the round
+   * trip it saves costs a second. It also gives each caller its own copy, so a
+   * caller that changes its result cannot change what the next caller gets.
+   */
+  async function request<T>(
     path: string,
     schema: z.ZodType<T>,
-    options: RequestOptions & { unwrap?: boolean } = {},
+    { ttlMs, unwrap = true }: ReadOptions = {},
   ): Promise<T> {
-    const { unwrap = true, ...rest } = options;
-    return perform(path, jsonReader(schema, unwrap), rest);
+    const key = cacheKey("GET", path);
+    // Deliberately no `recordUpstream("ok")` on a hit. A cache hit says the
+    // machine answered *once*, not that it is answering now, and /health
+    // exists to answer exactly that question — reporting a machine as up
+    // because we still remember its last shot would make the endpoint lie for
+    // as long as the TTL.
+    const cached = ttlMs === undefined ? undefined : cache.get(key);
+    const body =
+      cached === undefined ? await perform(path, jsonReader) : cached;
+
+    // Thrown here, after `perform` has returned, so a body that fails its
+    // schema is never retried. That is a definitive answer: the machine is
+    // running firmware this server does not understand, and asking it again
+    // produces the same bytes.
+    const parsed = schema.safeParse(unwrap ? unwrapArray(body) : body);
+    if (!parsed.success) {
+      throw new MalformedUpstreamError(path, describeIssues(parsed.error));
+    }
+    if (cached === undefined && ttlMs !== undefined) {
+      cache.set(key, body, ttlMs);
+    }
+    return parsed.data;
   }
 
   return {
@@ -918,7 +945,10 @@ export function createClient(config: ClientConfig) {
         // profile. Answering that check from a pre-upload snapshot reports a
         // write that landed as missing, and walks the caller straight into the
         // duplicate that `maxAttempts: 1` exists to prevent.
-        cache.delete("/api/profiles/all");
+        //
+        // The key names GET, not POST: the entry to drop is the one the read
+        // stored.
+        cache.delete(cacheKey("GET", "/api/profiles/all"));
       }
     },
 
@@ -969,8 +999,8 @@ export function createClient(config: ClientConfig) {
         // `get_profile_info` serve the full definition of a profile that no
         // longer exists for up to `MACHINE_CONFIG_TTL_MS`, which reads as "the
         // delete silently failed".
-        cache.delete("/api/profiles/all");
-        cache.delete(`/api/profile/${id}`);
+        cache.delete(cacheKey("GET", "/api/profiles/all"));
+        cache.delete(cacheKey("GET", `/api/profile/${id}`));
       }
     },
   };

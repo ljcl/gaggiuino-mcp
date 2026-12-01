@@ -215,6 +215,15 @@ failed.
 firmware detail — parsing it would turn a successful selection into a failure
 and then retry it.
 
+`perform()` has no cache. `request()` is the only path that caches, and it only
+sends GET. It stores the body as the machine sent it, under
+`cacheKey(method, path)`, and parses every hit again with the caller's own
+schema. The method in the key keeps two verbs on one path apart:
+`/api/profile-select/*` already takes POST and DELETE. The re-parse means the
+type of a hit comes from a schema, not from a cast, and each caller gets its own
+copy. It costs tens of microseconds for a whole shot. A write's eviction names
+the GET key, because that is the entry the read stored.
+
 **A write this server performs invalidates the cache the write invalidated.**
 `createProfile` drops `/api/profiles/all` in a `finally`, not on success, and the
 failure path is the reason. The TTL cannot cover this: thirty seconds is "edited

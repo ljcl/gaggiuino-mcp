@@ -7,7 +7,9 @@ import {
   mockProfileDefinitionFull,
   mockShotData,
 } from "./__fixtures__/api-responses";
+import { createCache } from "./cache";
 import {
+  cacheKey,
   createClient,
   getUpstreamHealth,
   MACHINE_CONFIG_TTL_MS,
@@ -679,6 +681,38 @@ describe("client", () => {
       expect((await client.getShotData("7")).id).toBe("7");
     });
 
+    it("keys an entry by method as well as path", () => {
+      // Two verbs already share /api/profile-select/*. Under a bare-path key,
+      // an entry one verb stored is one another verb could read back.
+      const cache = createCache<string>({ maxEntries: 4 });
+      cache.set(cacheKey("POST", "/api/profile"), "the write's ack", 60_000);
+
+      expect(cache.get(cacheKey("GET", "/api/profile"))).toBeUndefined();
+    });
+
+    it("gives each caller its own copy of a cached shot", async () => {
+      // The cache holds the body and parses it again on every hit, so one
+      // caller changing its result cannot change the next caller's.
+      let requests = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/shots/1706547890", () => {
+          requests += 1;
+          return HttpResponse.json([mockShotData]);
+        }),
+      );
+
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+      const first = await client.getShotData("1706547890");
+      first.datapoints.pressure?.push(999);
+      const second = await client.getShotData("1706547890");
+
+      expect(requests).toBe(1);
+      expect(second.datapoints.pressure).not.toContain(999);
+      expect(second.datapoints.pressure).toEqual(
+        mockShotData.datapoints.pressure,
+      );
+    });
+
     it("does not let a cache hit claim the machine is reachable", async () => {
       // /health answers "is the machine up right now". Remembering a shot it
       // sent ten minutes ago is not evidence that it is.
@@ -698,6 +732,66 @@ describe("client", () => {
 
       expect(getUpstreamHealth().state).toBe("unknown");
     });
+  });
+
+  describe("write evictions", () => {
+    // A write drops the entry a read stored. Keys carry the method, so an
+    // eviction that named the write's own key would drop nothing.
+    const outcomes: Array<[string, () => Response]> = [
+      ["lands", () => HttpResponse.json({ id: 4 })],
+      ["fails", () => HttpResponse.error()],
+    ];
+
+    function countReads() {
+      const reads = { definition: 0, list: 0 };
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () => {
+          reads.list += 1;
+          return HttpResponse.json([{ id: "15", name: "Zer0" }]);
+        }),
+        http.get("http://gaggiuino.local/api/profile/15", () => {
+          reads.definition += 1;
+          return HttpResponse.json(mockProfileDefinition);
+        }),
+      );
+      return reads;
+    }
+
+    it.each(outcomes)(
+      "re-reads the profile list after an upload that %s",
+      async (_, answer) => {
+        const reads = countReads();
+        mockServer.use(http.post("http://gaggiuino.local/api/profile", answer));
+        const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+        await client.getMachineProfiles();
+        await client
+          .createProfile(mockProfileDefinition)
+          .catch(() => undefined);
+        await client.getMachineProfiles();
+
+        expect(reads.list).toBe(2);
+      },
+    );
+
+    it.each(outcomes)(
+      "re-reads the list and the definition after a delete that %s",
+      async (_, answer) => {
+        const reads = countReads();
+        mockServer.use(
+          http.delete("http://gaggiuino.local/api/profile-select/15", answer),
+        );
+        const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+        await client.getMachineProfiles();
+        await client.getProfileDefinition("15");
+        await client.deleteProfileFromMachine("15").catch(() => undefined);
+        await client.getMachineProfiles();
+        await client.getProfileDefinition("15");
+
+        expect(reads).toEqual({ definition: 2, list: 2 });
+      },
+    );
   });
 
   describe("upstream payload validation", () => {
