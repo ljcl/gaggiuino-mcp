@@ -4,7 +4,11 @@ import {
   getMachineUrl,
   type MachineProfileDefinition,
 } from "./client";
-import { describeUpstreamError, UpstreamHttpError } from "./errors";
+import {
+  describeUpstreamError,
+  UpstreamHttpError,
+  unreachableLogFields,
+} from "./errors";
 import { type CatalogEntry, type ProfileCatalog } from "./profileCatalog";
 import {
   GLOBAL_STOP_CONDITION_KEYS,
@@ -151,6 +155,8 @@ export function definitionFailureNote(
 
 export interface ProfileDefinitionResult {
   definition: ProfileDefinition | null;
+  /** Why the machine could not be reached, for the `tool.call` record only. */
+  logFields?: Record<string, unknown>;
   note: string;
 }
 
@@ -170,6 +176,7 @@ export async function loadProfileDefinition(
   if (entry.onMachine === null) {
     return {
       definition: null,
+      logFields: catalog.logFields,
       note: `The machine could not be reached, so this server could not read its own definition of this profile. ${catalog.note}`,
     };
   }
@@ -195,6 +202,7 @@ export async function loadProfileDefinition(
   } catch (error) {
     return {
       definition: null,
+      logFields: unreachableLogFields(error),
       note: definitionFailureNote(error, entry.machineProfileId),
     };
   }

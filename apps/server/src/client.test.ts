@@ -337,9 +337,9 @@ describe("client", () => {
 
     /**
      * What each runtime's fetch rejects with when the name does not resolve,
-     * and when the connection is refused. Captured from Bun 1.4.2 and
-     * Node 22 against a `.local` name with no mDNS and a closed port. Bun
-     * puts the code on the error, and Node on its `cause`.
+     * and when the connection is refused. Seen on Bun 1.4.4 and Node 22
+     * against a `.local` name with no mDNS and a closed port. Bun puts the
+     * code on the error, and Node on its `cause`.
      */
     const failures: Array<[string, () => Error, string, boolean]> = [
       [
@@ -369,11 +369,11 @@ describe("client", () => {
         () =>
           Object.assign(
             new TypeError(
-              "Unable to connect. Is the computer able to access the url?",
+              "ECONNREFUSED: Unable to connect. Is the computer able to access the url?",
             ),
-            { code: "ConnectionRefused", errno: 0 },
+            { code: "ECONNREFUSED", errno: 0 },
           ),
-        "Unable to connect. Is the computer able to access the url?",
+        "ECONNREFUSED: Unable to connect. Is the computer able to access the url?",
         false,
       ],
     ];
@@ -990,7 +990,7 @@ describe("client", () => {
         expect(error).toMatchObject({
           detail:
             "body is not JSON (content-type text/html): <!DOCTYPE html> <html> <head><title>Router login</title></head> </html>",
-          notJson: true,
+          foreign: true,
           path: "/api/system/status",
         });
         expect(attempts).toBe(1);
@@ -1016,10 +1016,59 @@ describe("client", () => {
 
         await expect(client.getStatus()).rejects.toMatchObject({
           detail: "body is empty (no content-type)",
+          // Nothing marks it as another device's, so it keeps the firmware
+          // advice rather than "check GAGGIUINO_URL".
+          foreign: false,
           name: "MalformedUpstreamError",
-          notJson: true,
         });
         expect(attempts).toBe(1);
+      });
+
+      it("blames the machine, not the URL, for a body labelled JSON that does not parse", async () => {
+        // The machine labels its answers application/json. A broken body
+        // with that label is a firmware bug, and the same bytes come back
+        // every time.
+        let attempts = 0;
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/system/status", () => {
+            attempts += 1;
+            return new HttpResponse('[{"pressure":nan}]', {
+              headers: { "content-type": "application/json" },
+            });
+          }),
+        );
+        const client = createClient({
+          baseUrl: "http://gaggiuino.local",
+          initialDelayMs: 1,
+        });
+
+        await expect(client.getStatus()).rejects.toMatchObject({
+          detail:
+            'body is not JSON (content-type application/json): [{"pressure":nan}]',
+          foreign: false,
+          name: "MalformedUpstreamError",
+        });
+        expect(attempts).toBe(1);
+      });
+
+      it("counts unlabelled markup as another device's page", async () => {
+        // Bytes, not a string: a string body gets a text/plain label.
+        mockServer.use(
+          http.get(
+            "http://gaggiuino.local/api/system/status",
+            () =>
+              new HttpResponse(
+                new TextEncoder().encode("  <html><title>Login</title></html>"),
+              ),
+          ),
+        );
+        const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+        await expect(client.getStatus()).rejects.toMatchObject({
+          detail:
+            "body is not JSON (no content-type): <html><title>Login</title></html>",
+          foreign: true,
+        });
       });
 
       it("quotes only the start of a long page", async () => {

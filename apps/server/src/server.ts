@@ -31,7 +31,7 @@ import {
 import {
   describeUpstreamError,
   formatFieldIssues,
-  UpstreamUnreachableError,
+  unreachableLogFields,
 } from "./errors";
 import { logger } from "./logging";
 import { getAllProfilesText, getProfile } from "./profiles";
@@ -95,6 +95,8 @@ export interface ToolOutcome {
    * Extra fields for the `tool.call` record. Never part of the model's text:
    * the network error behind an unreachable machine is for the operator, who
    * otherwise saw the same record for a DNS failure and a refused connection.
+   * Set by the dispatcher for an error that reaches it, and carried over from
+   * a reply whose handler caught the error itself.
    */
   logFields?: Record<string, unknown>;
   structuredContent?: Record<string, unknown>;
@@ -137,14 +139,7 @@ export async function handleToolCall(
     if (actionable === null) throw error;
     return {
       isError: true,
-      ...(error instanceof UpstreamUnreachableError
-        ? {
-            logFields: {
-              attempts: error.attempts,
-              upstreamReason: error.reason,
-            },
-          }
-        : {}),
+      logFields: unreachableLogFields(error),
       text: actionable,
     };
   }
@@ -154,11 +149,20 @@ export async function handleToolCall(
   }
 
   if ("isError" in reply) {
-    return { isError: true, logOutcome: reply.logOutcome, text: reply.text };
+    return {
+      isError: true,
+      logFields: reply.logFields,
+      logOutcome: reply.logOutcome,
+      text: reply.text,
+    };
   }
 
   if (!tool.outputSchema) {
-    return { logOutcome: reply.logOutcome, text: reply.text };
+    return {
+      logFields: reply.logFields,
+      logOutcome: reply.logOutcome,
+      text: reply.text,
+    };
   }
 
   // Parsing on the way out keeps `structuredContent` and the advertised
@@ -169,6 +173,7 @@ export async function handleToolCall(
       string,
       unknown
     >,
+    logFields: reply.logFields,
     logOutcome: reply.logOutcome,
     text: reply.text,
   };

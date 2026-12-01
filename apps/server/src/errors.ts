@@ -85,11 +85,14 @@ export class MalformedUpstreamError extends Error {
     readonly path: string,
     readonly detail: string,
     /**
-     * True when the body was not JSON at all, as opposed to JSON of the wrong
-     * shape. The machine answers its reads in JSON. So a body that is not JSON
-     * more likely came from a different device on the machine's address.
+     * True when a body that did not parse was not labelled as JSON either: an
+     * HTML page, plain text, or unlabelled markup. The machine labels every
+     * answer `application/json` (`docs/upstream/rest-api.md` L536). So such a
+     * body more likely came from a different device on the machine's address.
+     * A body labelled JSON that does not parse is the machine's own, and keeps
+     * the firmware advice.
      */
-    readonly notJson = false,
+    readonly foreign = false,
   ) {
     super(`Malformed response from ${path}: ${detail}`);
     this.name = "MalformedUpstreamError";
@@ -144,6 +147,25 @@ function describeUnreachable(
 }
 
 /**
+ * The `tool.call` fields that say why the machine could not be reached, or
+ * `undefined` for any other error.
+ *
+ * `describeUpstreamError` leaves the network error out of the model's text.
+ * The operator still needs it: without it a timeout, a refused connection and
+ * a name that did not resolve wrote the same record. The dispatcher adds these
+ * fields when the error reaches it. A tool that catches the error and answers
+ * anyway, from the bundled documentation or with advice of its own, passes
+ * them on in its reply. So the record is the same on both paths.
+ */
+export function unreachableLogFields(
+  error: unknown,
+): Record<string, unknown> | undefined {
+  return error instanceof UpstreamUnreachableError
+    ? { attempts: error.attempts, upstreamReason: error.reason }
+    : undefined;
+}
+
+/**
  * Render an upstream failure as text a model can act on, or return `null` when
  * the error is not one of ours (in which case the caller should not pretend to
  * understand it).
@@ -179,7 +201,7 @@ export function describeUpstreamError(
   }
 
   if (error instanceof MalformedUpstreamError) {
-    if (error.notJson) {
+    if (error.foreign) {
       return `Something at ${machineUrl} answered ${error.path}, but not with JSON: ${error.detail}. The Gaggiuino answers in JSON, so this is probably a different device or web page on that address, such as a router page, a captive portal, or another device that now has the machine's IP address. Ask the user to check that GAGGIUINO_URL is the Gaggiuino's own address. If it is, the machine may be mid-reboot, and retrying may help.`;
     }
     return `The Gaggiuino machine returned a response for ${error.path} that this server could not understand: ${error.detail}. The machine may be mid-reboot, or running firmware this server does not support. Retrying may help; if it does not, this is a bug worth reporting.`;

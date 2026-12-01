@@ -606,6 +606,23 @@ function describeNonJson(contentType: string | null, text: string): string {
 }
 
 /**
+ * Whether a body that did not parse came from something other than the
+ * machine.
+ *
+ * The machine labels every answer `application/json`
+ * (`docs/upstream/rest-api.md` L536). So a body with another label, such as an
+ * HTML page or plain text, is probably another device's. A body with no label
+ * counts only when it starts like markup. A body labelled JSON that does not
+ * parse, or an empty one with no label, is the machine's own fault: a firmware
+ * bug, or a reboot part-way through an answer. Checking the URL is the wrong
+ * advice for those.
+ */
+function isForeignBody(contentType: string | null, text: string): boolean {
+  if (contentType !== null) return !/json/i.test(contentType);
+  return text.trimStart().startsWith("<");
+}
+
+/**
  * A network failure in words, for the log and `/health`.
  *
  * Node's fetch says only "fetch failed" and puts the real error on `cause`.
@@ -621,7 +638,7 @@ function describeNetworkError(error: Error): string {
 
 /**
  * The codes a failed host-name lookup carries. `ENOTFOUND` is what both
- * runtimes send for a `.local` name that nothing resolves (seen on Bun 1.4.2
+ * runtimes send for a `.local` name that nothing resolves (seen on Bun 1.4.4
  * and Node 22). The `EAI_*` codes are getaddrinfo's other answers for a name
  * it could not resolve.
  */
@@ -729,6 +746,8 @@ export function createClient(config: ClientConfig) {
    * the two runtimes: on an empty body Bun's `response.json()` returns `null`
    * and Node's throws, so the same answer used to be "malformed" on one and
    * "unreachable" on the other. `JSON.parse("")` throws on both.
+   * `isForeignBody` then decides whether the user is told to check the URL or
+   * that the machine sent something it could not parse.
    *
    * A body that fails in the middle of the stream still throws from `text()`.
    * That is a network failure, and it is still retried.
@@ -738,10 +757,11 @@ export function createClient(config: ClientConfig) {
     try {
       return JSON.parse(text) as unknown;
     } catch {
+      const contentType = response.headers.get("content-type");
       throw new MalformedUpstreamError(
         path,
-        describeNonJson(response.headers.get("content-type"), text),
-        true,
+        describeNonJson(contentType, text),
+        isForeignBody(contentType, text),
       );
     }
   };

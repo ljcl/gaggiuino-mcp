@@ -1,5 +1,5 @@
 import { getClient, getMachineUrl, type MachineProfile } from "./client";
-import { describeUpstreamError } from "./errors";
+import { describeUpstreamError, unreachableLogFields } from "./errors";
 import { listProfileEntries } from "./profiles";
 
 /**
@@ -62,6 +62,13 @@ export interface CatalogEntry {
 
 export interface ProfileCatalog {
   entries: CatalogEntry[];
+  /**
+   * Why the machine's list could not be read, for the `tool.call` record
+   * (`unreachableLogFields`). Never part of tool output. A tool that answers
+   * from this catalog passes it on in its reply, so a fallback to the
+   * documentation does not hide the network error from the operator.
+   */
+  logFields?: Record<string, unknown>;
   /** Why the entries look the way they do; carried into tool output verbatim. */
   note: string;
   source: "documentation" | "machine";
@@ -125,11 +132,15 @@ function machineOnlyEntry(
 }
 
 /** The documentation on its own, for when the machine cannot be asked. */
-function documentationOnly(note: string): ProfileCatalog {
+function documentationOnly(
+  note: string,
+  logFields: Record<string, unknown> | undefined,
+): ProfileCatalog {
   return {
     entries: listProfileEntries().map((profile) =>
       documentedEntry(profile, null, null),
     ),
+    logFields,
     note,
     source: "documentation",
   };
@@ -149,6 +160,7 @@ export async function loadProfileCatalog(): Promise<ProfileCatalog> {
       "the request failed for a reason this server does not recognise";
     return documentationOnly(
       `The machine's own profile list could not be read, so these are this server's bundled documentation and may not match what is on the machine. ${reason}`,
+      unreachableLogFields(error),
     );
   }
 

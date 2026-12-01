@@ -110,6 +110,11 @@ afterEach(async () => {
 });
 
 describe("tool call logging", () => {
+  // Some tests shorten the client's timeouts. Later tests get the defaults.
+  afterEach(() => {
+    resetClient();
+  });
+
   /**
    * Tool failures come back as `isError` results — right for the model,
    * invisible to the operator unless logged. These capture the real sink, so
@@ -218,6 +223,37 @@ describe("tool call logging", () => {
     });
     expect(result.isError).toBe(true);
     expect(textOf(result)).not.toContain("no complete response");
+  });
+
+  it("logs the network error when a tool answers anyway from the documentation", async () => {
+    // list_profiles and get_profile_info fall back to the bundled
+    // documentation, so the call succeeds. Without the fields, a name that
+    // did not resolve wrote a bare "ok", the same record as a timeout.
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.reject(
+        Object.assign(new TypeError("getaddrinfo ENOTFOUND gaggiuino.local"), {
+          code: "ENOTFOUND",
+        }),
+      ),
+    );
+    resetClient({ initialDelayMs: 1, maxRetries: 2 });
+    const { records, restore } = captureLogs();
+    try {
+      await call("list_profiles");
+      await call("get_profile_info", { profile_id: "zer0" });
+    } finally {
+      restore();
+      vi.restoreAllMocks();
+    }
+    const calls = records.filter((record) => record.event === "tool.call");
+    expect(calls).toHaveLength(2);
+    for (const entry of calls) {
+      expect(entry).toMatchObject({
+        attempts: 2,
+        outcome: "ok",
+        upstreamReason: "getaddrinfo ENOTFOUND gaggiuino.local",
+      });
+    }
   });
 
   it("logs no upstream fields for a failure the machine answered", async () => {

@@ -214,7 +214,9 @@ looked reasonable in isolation.
   rather than an `UpstreamUnreachableError`: a machine that answered 503 three
   times is reachable and faulty, which is different advice to give the user.
   501 is the one 5xx that is not retried. "Not implemented" is a definitive
-  answer, and the fake machine refuses every write with it.
+  answer, and the fake machine refuses every write with it. Every write tool
+  then says nothing changed and quotes the machine's reason. `upload_profile`
+  and `delete_profile` do not give their may-have-landed advice for it.
 
 There is also an **overall deadline** (`overallTimeoutMs`, 20s) on top of the
 per-attempt timeout, because three attempts at 10s plus 1.5s and 3s of backoff
@@ -230,14 +232,18 @@ detail — parsing it would turn a successful selection into a failure.
 
 **A 200 whose body is not JSON is an answer, not an outage.** `jsonReader` reads
 the body as text and parses it itself. When that fails it throws a
-`MalformedUpstreamError` with `notJson` set, the content type and the start of
-the body. `perform` does not retry it, `/health` stays `ok`, and the text tells
-the user to check `GAGGIUINO_URL`. A router page, a captive portal, or another
-device on the machine's old IP address answers this way, and it used to cost
-three requests and end in "the machine may be powered off". `response.json()`
-cannot be used here: on an empty body Bun returns `null` and Node throws, so the
-two runtimes put the same answer in two different classes. A body that breaks
-off part-way still throws from `text()`, so it stays a retried network failure.
+`MalformedUpstreamError` with the content type and the start of the body.
+`perform` does not retry it, and `/health` stays `ok`. A router page, a captive
+portal, or another device on the machine's old IP address answers this way, and
+it used to cost three requests and end in "the machine may be powered off".
+The advice depends on the label. The machine labels every answer
+`application/json`, so a body with another label, or unlabelled markup, sets
+`foreign` and the text tells the user to check `GAGGIUINO_URL`. A body labelled
+JSON that does not parse, or an empty unlabelled one, is the machine's own
+fault and keeps the firmware text. `response.json()` cannot be used here: on an
+empty body Bun returns `null` and Node throws, so the two runtimes put the same
+answer in two different classes. A body that breaks off part-way still throws
+from `text()`, so it stays a retried network failure.
 
 `perform()` has no cache. `request()` is the only path that caches, and it only
 sends GET. It stores the body as the machine sent it, under
@@ -2550,9 +2556,21 @@ error level with the stack.
 When the machine could not be reached, the record also carries `attempts` and
 `upstreamReason`: the network error itself, through `ToolOutcome.logFields`,
 which never reaches the model. Without it a timeout, a refused connection and a
-name that did not resolve wrote the same record. The per-attempt timer aborts
-with a reason that names its limit (`no complete response within 10000 ms`),
-because an abort with no reason says only "The operation was aborted."
+name that did not resolve wrote the same record.
+
+The fields reach the record on both paths an unreachable machine can take. The
+dispatcher adds them when the error reaches its catch. A handler that catches
+the error itself passes `unreachableLogFields(error)` on in its reply.
+`list_profiles` and `get_profile_info` do this when they answer from the
+bundled documentation, so their record says `ok` and still names the cause.
+The degraded catalog carries the fields into the `select_profile` and
+`delete_profile` refusals. `upload_profile` and `delete_profile` pass them on
+with their own advice. A new handler that catches `UpstreamUnreachableError`
+must pass them on too, or its record hides the cause again.
+
+The per-attempt timer aborts with a reason that names its limit
+(`no complete response within 10000 ms`), because an abort with no reason says
+only "The operation was aborted."
 
 The host comes from the request envelope's `io.modelcontextprotocol/clientInfo`,
 which the SDK lifts off `params._meta` before a handler runs — read it from

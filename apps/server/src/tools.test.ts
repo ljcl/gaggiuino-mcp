@@ -519,6 +519,22 @@ describe("tool dispatch", () => {
       );
       // "We did not check" is not the same claim as "it is not there".
       expect(profilesOf(result).every((p) => p.onMachine === null)).toBe(true);
+      // The answer is a success, but the log still says why the machine's
+      // list was not read.
+      expect(result.logFields).toMatchObject({
+        attempts: expect.any(Number),
+        upstreamReason: expect.any(String),
+      });
+    });
+
+    it("logs nothing extra when the list came from the machine", async () => {
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([{ id: "15", name: "Zer0" }]),
+        ),
+      );
+      const result = await handleToolCall("list_profiles", {});
+      expect(result.logFields).toBeUndefined();
     });
   });
 
@@ -685,6 +701,51 @@ describe("tool dispatch", () => {
         expect(result.isError).toBeFalsy();
         expect(result.text).toContain("HTTP 503");
         expect(result.structuredContent).toMatchObject({ definition: null });
+        // The machine answered, so there is no network error to log.
+        expect(result.logFields).toBeUndefined();
+      });
+
+      it("logs the network error when the definition read could not reach the machine", async () => {
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profile/15", () =>
+            HttpResponse.error(),
+          ),
+        );
+        const result = await handleToolCall("get_profile_info", {
+          profile_id: "zer0",
+        });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({ definition: null });
+        expect(result.logFields).toMatchObject({
+          upstreamReason: expect.any(String),
+        });
+      });
+
+      it("logs the network error when the profile list could not be read", async () => {
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profiles/all", () =>
+            HttpResponse.error(),
+          ),
+        );
+        const result = await handleToolCall("get_profile_info", {
+          profile_id: "zer0",
+        });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.logFields).toMatchObject({
+          upstreamReason: expect.any(String),
+        });
+
+        // A profile only the machine knows is missing from the documentation,
+        // and the refusal carries the same fields.
+        const missing = await handleToolCall("get_profile_info", {
+          profile_id: "42",
+        });
+        expect(missing.isError).toBe(true);
+        expect(missing.logFields).toMatchObject({
+          upstreamReason: expect.any(String),
+        });
       });
 
       it("does not ask the machine for a profile it does not hold", async () => {
@@ -1100,6 +1161,26 @@ describe("tool dispatch", () => {
       // The generic unreachable text would say this instead, and it would be
       // the wrong advice about a request that may have succeeded.
       expect(result.text).not.toContain("powered off");
+      // The advice is this tool's own, but the log still gets the error.
+      expect(result.logFields).toMatchObject({
+        attempts: 1,
+        upstreamReason: expect.any(String),
+      });
+    });
+
+    it("says a 501 saved nothing, after one request", async () => {
+      // The fake machine refuses every write this way. A 501 is definitive,
+      // so the may-have-landed advice would send the caller to check for a
+      // profile that cannot exist.
+      machineRejects(501, "The fake Gaggiuino is read-only.");
+      const result = await handleToolCall("upload_profile", { profile: valid });
+
+      expect(requests).toBe(1);
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("nothing was saved");
+      expect(result.text).toContain("The fake Gaggiuino is read-only.");
+      expect(result.text).toContain("Retrying will not help");
+      expect(result.text).not.toContain("cannot confirm");
     });
 
     it("does not retry a 503 either", async () => {
@@ -1260,6 +1341,9 @@ describe("tool dispatch", () => {
       expect(result.isError).toBe(true);
       expect(result.text).toContain("Nothing was saved");
       expect(result.text).toContain("powered off");
+      expect(result.logFields).toMatchObject({
+        upstreamReason: expect.any(String),
+      });
       expect(requests).toBe(0);
     });
 
@@ -1540,6 +1624,9 @@ describe("tool dispatch", () => {
         });
         expect(result.isError).toBe(true);
         expect(result.text).toContain("could not be reached");
+        expect(result.logFields).toMatchObject({
+          upstreamReason: expect.any(String),
+        });
       });
 
       it("names the id it could not find", async () => {
@@ -1806,6 +1893,9 @@ describe("tool dispatch", () => {
         });
         expect(result.isError).toBe(true);
         expect(result.text).toContain("status check");
+        expect(result.logFields).toMatchObject({
+          upstreamReason: expect.any(String),
+        });
         expect(deleted).toEqual([]);
       });
 
@@ -1852,6 +1942,9 @@ describe("tool dispatch", () => {
         });
         expect(result.isError).toBe(true);
         expect(result.text).toContain("could not be reached");
+        expect(result.logFields).toMatchObject({
+          upstreamReason: expect.any(String),
+        });
         expect(deleted).toEqual([]);
       });
 
@@ -1962,6 +2055,39 @@ describe("tool dispatch", () => {
         expect(result.isError).toBe(true);
         expect(result.text).toContain("list_profiles");
         expect(result.text).toContain("ids are reused");
+        expect(result.logFields).toMatchObject({
+          attempts: 1,
+          upstreamReason: expect.any(String),
+        });
+      });
+
+      it("says a 501 deleted nothing, after one request", async () => {
+        let attempts = 0;
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profiles/all", () =>
+            HttpResponse.json([{ id: "27", name: "[TEST] mcp upload" }]),
+          ),
+          http.get("http://gaggiuino.local/api/system/status", () =>
+            HttpResponse.json([{ ...mockMachineStatus, profileId: "15" }]),
+          ),
+          http.delete("http://gaggiuino.local/api/profile-select/:id", () => {
+            attempts += 1;
+            return HttpResponse.text("The fake Gaggiuino is read-only.", {
+              status: 501,
+            });
+          }),
+        );
+
+        const result = await handleToolCall("delete_profile", {
+          confirm_name: "[TEST] mcp upload",
+          profile_id: "27",
+        });
+        expect(attempts).toBe(1);
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain("'[TEST] mcp upload' was not deleted");
+        expect(result.text).toContain("The fake Gaggiuino is read-only.");
+        expect(result.text).toContain("Retrying will not help");
+        expect(result.text).not.toContain("cannot confirm");
       });
 
       it("calls a 404 ambiguous rather than blaming the id", async () => {

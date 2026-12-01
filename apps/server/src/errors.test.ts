@@ -4,6 +4,7 @@ import {
   MalformedUpstreamError,
   UpstreamHttpError,
   UpstreamUnreachableError,
+  unreachableLogFields,
 } from "./errors";
 
 describe("describeUpstreamError", () => {
@@ -73,7 +74,7 @@ describe("describeUpstreamError", () => {
   });
 
   describe("a body that is not JSON", () => {
-    it("points at GAGGIUINO_URL, not at a machine that may be off", () => {
+    it("points another device's page at GAGGIUINO_URL, not at a machine that may be off", () => {
       const text = describeUpstreamError(
         new MalformedUpstreamError(
           "/api/system/status",
@@ -87,6 +88,23 @@ describe("describeUpstreamError", () => {
       expect(text).toContain("<title>Router login</title>");
       expect(text).toContain("GAGGIUINO_URL");
       expect(text).not.toContain("powered off");
+    });
+
+    it("keeps the firmware advice for a body labelled JSON that did not parse", () => {
+      // The machine labels its answers JSON. A broken body with that label is
+      // the machine's own, and the URL is not what is wrong.
+      const text = describeUpstreamError(
+        new MalformedUpstreamError(
+          "/api/system/status",
+          'body is not JSON (content-type application/json): [{"pressure":nan}]',
+        ),
+        "http://192.168.1.20",
+      );
+
+      expect(text).toContain("this server could not understand");
+      expect(text).toContain("bug worth reporting");
+      expect(text).not.toContain("GAGGIUINO_URL");
+      expect(text).not.toContain("different device");
     });
 
     it("keeps the firmware advice for JSON of the wrong shape", () => {
@@ -128,5 +146,30 @@ describe("describeUpstreamError", () => {
         "The Gaggiuino machine does not support /api/maintenance (HTTP 501), so it did nothing. Retrying will not help.",
       );
     });
+  });
+});
+
+describe("unreachableLogFields", () => {
+  it("carries the attempts and the network error for the log", () => {
+    expect(
+      unreachableLogFields(
+        new UpstreamUnreachableError(
+          2,
+          "getaddrinfo ENOTFOUND gaggiuino.local",
+        ),
+      ),
+    ).toEqual({
+      attempts: 2,
+      upstreamReason: "getaddrinfo ENOTFOUND gaggiuino.local",
+    });
+  });
+
+  it("adds nothing for a machine that answered, or for a bug", () => {
+    expect(
+      unreachableLogFields(
+        new UpstreamHttpError(503, "Service Unavailable", "/api/system/status"),
+      ),
+    ).toBeUndefined();
+    expect(unreachableLogFields(new Error("boom"))).toBeUndefined();
   });
 });

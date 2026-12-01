@@ -25,6 +25,7 @@ import {
   MalformedUpstreamError,
   UpstreamHttpError,
   UpstreamUnreachableError,
+  unreachableLogFields,
 } from "./errors";
 import { MISSING_GUIDANCE_TEXT, renderDialInGuidance } from "./guidance";
 import { MAX_RECENT_SHOTS, walkShotsBack } from "./history";
@@ -605,13 +606,20 @@ const MaintenanceOutput = z.object({
 type ObjectSchema = z.ZodObject;
 
 /**
- * `logOutcome` names an outcome the plain ok/error split would mislabel in the
- * `tool.call` record — a user who declined a confirmation form is neither a
- * success nor a failure of the tool. It never reaches the model.
+ * What a reply adds to the `tool.call` record. Neither field reaches the model.
+ *
+ * `logOutcome` names an outcome the plain ok/error split would mislabel — a
+ * user who declined a confirmation form is neither a success nor a failure of
+ * the tool. `logFields` carries the network error from a handler that caught
+ * an unreachable machine and answered anyway (`unreachableLogFields`).
  */
-interface ErrorReply {
-  isError: true;
+interface LogExtras {
+  logFields?: Record<string, unknown>;
   logOutcome?: string;
+}
+
+interface ErrorReply extends LogExtras {
+  isError: true;
   text: string;
 }
 
@@ -625,8 +633,8 @@ interface InputRequiredReply {
 }
 
 type SuccessReply<O> = O extends ObjectSchema
-  ? { logOutcome?: string; structured: z.input<O>; text: string }
-  : { logOutcome?: string; text: string };
+  ? LogExtras & { structured: z.input<O>; text: string }
+  : LogExtras & { text: string };
 
 type ToolReply<O> = ErrorReply | InputRequiredReply | SuccessReply<O>;
 
@@ -641,7 +649,7 @@ export interface ToolDefinition {
   ) => Promise<
     | ErrorReply
     | InputRequiredReply
-    | { logOutcome?: string; structured?: unknown; text: string }
+    | (LogExtras & { structured?: unknown; text: string })
   >;
   inputSchema: ObjectSchema;
   meta?: Record<string, unknown>;
@@ -921,6 +929,7 @@ export function describeUploadFailure(
   if (error instanceof UpstreamUnreachableError) {
     return {
       isError: true,
+      logFields: unreachableLogFields(error),
       text: `The machine did not answer while saving '${profileName}', so this server cannot tell you whether the profile was saved or not — the request may have been applied before the connection failed. Call list_profiles and look for '${profileName}' before calling upload_profile again: a second upload would create a second profile, because the machine assigns a fresh id every time.`,
     };
   }
@@ -938,6 +947,14 @@ export function describeUploadFailure(
       return {
         isError: true,
         text: `The machine rejected the profile and saved nothing (HTTP ${error.status}).${machineSaid} It requires a name and at least one phase. Fix the profile and call upload_profile again — this failure is safe to repeat, because nothing was created.`,
+      };
+    }
+    if (error.status === 501) {
+      // A definitive refusal, which the client does not retry. Nothing was
+      // created, so the may-have-landed advice below would be wrong.
+      return {
+        isError: true,
+        text: `The machine does not implement saving profiles (HTTP 501 for ${error.path}), so nothing was saved.${machineSaid} Retrying will not help. The user can build the profile on the machine itself.`,
       };
     }
     return {
@@ -971,6 +988,7 @@ export function describeDeleteFailure(
   if (error instanceof UpstreamUnreachableError) {
     return {
       isError: true,
+      logFields: unreachableLogFields(error),
       text: `The machine did not answer while deleting '${profileName}', so this server cannot tell you whether the profile was deleted or not — the request may have been applied before the connection failed. Call list_profiles and look for '${profileName}'. Do not simply repeat the delete: the machine's documentation does not say whether profile ids are reused after one is removed, so a second delete against the same id could remove a different profile.`,
     };
   }
@@ -982,6 +1000,14 @@ export function describeDeleteFailure(
       return {
         isError: true,
         text: `The machine answered 404 for '${profileName}' (${error.path}). That means one of two things and this server cannot tell them apart: the profile was already gone, or this firmware has no delete endpoint. Call list_profiles — if '${profileName}' is absent it is deleted and there is nothing more to do; if it is still listed, this firmware cannot delete profiles over the API and the user needs to remove it on the machine itself.`,
+      };
+    }
+    if (error.status === 501) {
+      // A definitive refusal, which the client does not retry. Nothing was
+      // removed, so the could-not-confirm advice below would be wrong.
+      return {
+        isError: true,
+        text: `The machine does not implement deleting profiles (HTTP 501 for ${error.path}), so '${profileName}' was not deleted.${machineSaid} Retrying will not help. The user can remove it on the machine itself.`,
       };
     }
     return {
@@ -1105,6 +1131,7 @@ function resolveOne(
     return {
       refusal: {
         isError: true,
+        logFields: lookup.catalog.logFields,
         text: `No profile matching '${profileId}'.${nothingHappened} Available ids: ${lookup.catalog.entries.map((candidate) => candidate.id).join(", ")}.`,
       },
     };
@@ -1113,6 +1140,7 @@ function resolveOne(
     return {
       refusal: {
         isError: true,
+        logFields: lookup.catalog.logFields,
         text: `'${profileId}' matches ${lookup.candidates.length} profiles: ${describeCandidates(lookup.candidates)}. The machine does not require profile names to be unique, so this server will not pick one.${nothingHappened} Call again with the machineProfileId of the one that is meant — if the user has not said which, ask them.`,
       },
     };
@@ -1196,6 +1224,7 @@ async function resolveProfile(
       return {
         reply: {
           isError: true,
+          logFields: picked.catalog.logFields,
           logOutcome: "choice_gone",
           text: `The profile the user picked (machine profile id ${chosen}) is no longer on the machine; its profile list changed while the question was open.${nothingHappened} Call list_profiles and ask the user again.`,
         },
@@ -1283,6 +1312,7 @@ async function refuseTakenName(name: string): Promise<ErrorReply | undefined> {
     if (reason === null) throw error;
     return {
       isError: true,
+      logFields: unreachableLogFields(error),
       text: `Nothing was saved: this server checks that '${name}' is not already a profile name on the machine before creating it, and could not read the machine's profile list to do so. ${reason}`,
     };
   }
@@ -1470,6 +1500,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     handler: async () => {
       const catalog = await loadProfileCatalog();
       return {
+        logFields: catalog.logFields,
         structured: {
           note: catalog.note,
           profiles: catalog.entries,
@@ -1529,6 +1560,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       }
       lines.push("", ...formatProfileDefinition(definition));
       return {
+        logFields: definition.logFields,
         structured: {
           ...entry,
           definition: definition.definition,
@@ -1628,6 +1660,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       if (entry.machineProfileId === null) {
         return {
           isError: true,
+          logFields: catalog.logFields,
           text:
             catalog.source === "machine"
               ? `'${entry.name}' is documented on this server but is not loaded on the machine, so it cannot be selected. Ask the user to add it on the machine first. Call list_profiles to see what is currently loaded.`
@@ -1713,6 +1746,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       if (entry.machineProfileId === null) {
         return {
           isError: true,
+          logFields: catalog.logFields,
           text:
             catalog.source === "machine"
               ? `'${entry.name}' is not on the machine, so there is nothing to delete. Call list_profiles to see what is actually loaded.`
@@ -1748,9 +1782,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       let selectedProfileId: string | undefined;
       try {
         selectedProfileId = (await getClient().getStatus()).profileId;
-      } catch {
+      } catch (error) {
         return {
           isError: true,
+          logFields: unreachableLogFields(error),
           text: `Refusing to delete '${entry.name}': the machine did not answer a status check, so this server cannot tell whether that profile is the one currently selected. Nothing was deleted. Try again when the machine is reachable.`,
         };
       }
