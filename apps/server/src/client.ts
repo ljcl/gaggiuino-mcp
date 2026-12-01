@@ -112,7 +112,7 @@
 
 import { z } from "zod";
 import { createCache } from "./cache";
-import { DEFAULT_MACHINE_URL } from "./config";
+import { loadMachineUrl } from "./config";
 import {
   MalformedUpstreamError,
   UpstreamHttpError,
@@ -817,6 +817,13 @@ export function createClient(config: ClientConfig) {
   }
 
   return {
+    /**
+     * Where this client sends its requests, with no trailing slash. Error text
+     * and `/health` read the process-wide client's copy through
+     * `getMachineUrl`, so they name the URL that was actually used.
+     */
+    baseUrl: normalizedBaseUrl,
+
     async getLatestShotId(): Promise<string> {
       const data = await request("/api/shots/latest", LatestShotSchema, {
         ttlMs: LATEST_SHOT_TTL_MS,
@@ -1006,24 +1013,44 @@ export function createClient(config: ClientConfig) {
   };
 }
 
-export const MACHINE_URL =
-  process.env.GAGGIUINO_URL?.trim() || DEFAULT_MACHINE_URL;
-
 let cachedClient: ReturnType<typeof createClient> | null = null;
 let clientOverrides: Partial<ClientConfig> = {};
 
-/** The process-wide client for the configured machine. */
+/**
+ * The process-wide client for the configured machine.
+ *
+ * `GAGGIUINO_URL` is read here, each time a client is built, and not once at
+ * module load. It goes through `loadMachineUrl`, the same check `index.ts` runs
+ * at startup, so the client uses the URL the startup log names. A `baseUrl` in
+ * the `resetClient` config still wins.
+ */
 export function getClient() {
   if (!cachedClient) {
-    cachedClient = createClient({ baseUrl: MACHINE_URL, ...clientOverrides });
+    cachedClient = createClient({
+      baseUrl: loadMachineUrl(),
+      ...clientOverrides,
+    });
   }
   return cachedClient;
 }
 
 /**
+ * The URL the process-wide client sends its requests to.
+ *
+ * Error text and `/health` name the machine through this and never through
+ * their own copy of the environment. A copy can go stale; this cannot, because
+ * it is the client's own value.
+ */
+export function getMachineUrl(): string {
+  return getClient().baseUrl;
+}
+
+/**
  * Drop the cached client so tests can re-intercept its requests. The optional
  * config applies to the client built on the next `getClient()` call, which is
- * how tests exercise the retry path without waiting out the real backoff.
+ * how tests exercise the retry path without waiting out the real backoff. That
+ * client also reads `GAGGIUINO_URL` again, so this is a full seam: change the
+ * variable, reset, and the next client uses the new URL.
  */
 export function resetClient(config: Partial<ClientConfig> = {}) {
   cachedClient = null;

@@ -1,7 +1,7 @@
 import {
+  getMachineUrl,
   getUpstreamHealth,
   getUpstreamVersions,
-  MACHINE_URL,
   type MachineVersions,
   type UpstreamHealth,
 } from "./client";
@@ -57,7 +57,7 @@ export interface HealthOptions {
 
 export function buildHealth(options: HealthOptions = {}): HealthPayload {
   const {
-    machineUrl = MACHINE_URL,
+    machineUrl = getMachineUrl(),
     upstream = getUpstreamHealth,
     uptimeSec = () => process.uptime(),
     versions = getUpstreamVersions,

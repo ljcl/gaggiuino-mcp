@@ -160,12 +160,25 @@ export function parseIssuerUrl(value: string | undefined): string | undefined {
     : `${url.origin}${url.pathname.replace(/\/$/, "")}`;
 }
 
+/**
+ * The machine URL from `GAGGIUINO_URL`, validated.
+ *
+ * `loadServerConfig` calls this at startup, and `client.ts` calls it each time
+ * it builds a client. One function for both means the client uses the same
+ * value the startup log names.
+ */
+export function loadMachineUrl(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return parseMachineUrl(env.GAGGIUINO_URL);
+}
+
 export function loadServerConfig(
   env: Record<string, string | undefined> = process.env,
 ): ServerConfig {
   return {
     host: env.HOST?.trim() || DEFAULT_HOST,
-    machineUrl: parseMachineUrl(env.GAGGIUINO_URL),
+    machineUrl: loadMachineUrl(env),
     port: parsePort(env.PORT),
   };
 }

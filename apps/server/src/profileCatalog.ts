@@ -1,4 +1,4 @@
-import { getClient, MACHINE_URL, type MachineProfile } from "./client";
+import { getClient, getMachineUrl, type MachineProfile } from "./client";
 import { describeUpstreamError } from "./errors";
 import { listProfileEntries } from "./profiles";
 
@@ -145,7 +145,7 @@ export async function loadProfileCatalog(): Promise<ProfileCatalog> {
     // this module exists to prevent. The upstream diagnostic is already
     // written to be actionable, so it is reused rather than restated.
     const reason =
-      describeUpstreamError(error, MACHINE_URL) ??
+      describeUpstreamError(error, getMachineUrl()) ??
       "the request failed for a reason this server does not recognise";
     return documentationOnly(
       `The machine's own profile list could not be read, so these are this server's bundled documentation and may not match what is on the machine. ${reason}`,

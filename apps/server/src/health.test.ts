@@ -1,5 +1,5 @@
 import { HttpResponse, http } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockMachineStatus } from "./__fixtures__/api-responses";
 import { getClient, getUpstreamHealth, resetClient } from "./client";
 import { buildHealth } from "./health";
@@ -21,6 +21,18 @@ describe("buildHealth", () => {
   it("names the configured machine so a bad GAGGIUINO_URL is visible", () => {
     const payload = buildHealth({ machineUrl: "http://192.168.1.50" });
     expect(payload.machine.url).toBe("http://192.168.1.50");
+  });
+
+  it("names the URL the client uses, read when the client is built", () => {
+    // Not a copy of the environment taken at import: after a reset, /health
+    // and the client agree on the new value.
+    vi.stubEnv("GAGGIUINO_URL", "http://10.0.0.9/");
+    try {
+      resetClient();
+      expect(buildHealth().machine.url).toBe("http://10.0.0.9");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports unknown before anything has talked to the machine", () => {

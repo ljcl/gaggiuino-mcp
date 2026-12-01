@@ -21,7 +21,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { MACHINE_URL } from "./client";
+import { getMachineUrl } from "./client";
 import {
   interactionFor,
   NO_INTERACTION,
@@ -123,7 +123,7 @@ export async function handleToolCall(
   try {
     reply = await tool.handler(parsed.data, interaction);
   } catch (error) {
-    const actionable = describeUpstreamError(error, MACHINE_URL);
+    const actionable = describeUpstreamError(error, getMachineUrl());
     if (actionable === null) throw error;
     return { isError: true, text: actionable };
   }

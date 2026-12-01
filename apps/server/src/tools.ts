@@ -15,7 +15,7 @@ import {
 import {
   type CreatedProfile,
   getClient,
-  MACHINE_URL,
+  getMachineUrl,
   type MachineMaintenance,
   type MachineProfile,
 } from "./client";
@@ -1279,7 +1279,7 @@ async function refuseTakenName(name: string): Promise<ErrorReply | undefined> {
   try {
     held = await getClient().getMachineProfiles();
   } catch (error) {
-    const reason = describeUpstreamError(error, MACHINE_URL);
+    const reason = describeUpstreamError(error, getMachineUrl());
     if (reason === null) throw error;
     return {
       isError: true,

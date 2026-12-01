@@ -2134,6 +2134,39 @@ describe("tool dispatch", () => {
       expect(result.text).toContain("Could not reach the Gaggiuino machine");
     });
 
+    describe("naming the machine", () => {
+      // The URL in the advice comes from the client, so it is the one the
+      // failed request went to — not a copy of the environment taken at import.
+      beforeEach(() => {
+        vi.stubEnv("GAGGIUINO_URL", "http://10.0.0.9");
+        resetClient({ initialDelayMs: 1 });
+        mockServer.use(
+          http.get("http://10.0.0.9/api/system/status", () =>
+            HttpResponse.error(),
+          ),
+          http.get("http://10.0.0.9/api/profiles/all", () =>
+            HttpResponse.error(),
+          ),
+        );
+      });
+
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it("names it in a failed call's result", async () => {
+        const result = await handleToolCall("get_status", {});
+        expect(result.text).toContain("machine at http://10.0.0.9.");
+      });
+
+      it("names it in the note a degraded answer carries", async () => {
+        const result = await handleToolCall("list_profiles", {});
+        expect(String(result.structuredContent?.note)).toContain(
+          "machine at http://10.0.0.9.",
+        );
+      });
+    });
+
     it("maps a 5xx to a machine-fault result", async () => {
       mockServer.use(
         http.get("http://gaggiuino.local/api/system/status", () =>

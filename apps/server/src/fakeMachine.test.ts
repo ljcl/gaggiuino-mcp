@@ -4,7 +4,7 @@ import {
   FAKE_SHOT_ID_BASE,
   routeFakeMachine,
 } from "./__fixtures__/fakeMachine";
-import { createClient, MACHINE_URL, resetClient } from "./client";
+import { createClient, getMachineUrl, resetClient } from "./client";
 import { handleToolCall } from "./server";
 import { mockServer } from "./test-setup";
 
@@ -29,15 +29,14 @@ import { mockServer } from "./test-setup";
  * `onUnhandledRequest: "error"` intact — a real localhost fetch from inside this
  * suite is intercepted and fails, and the repo's precedent
  * (`externalIssuer.test.ts`) is to inject rather than punch a hole. Mounting at
- * `MACHINE_URL` rather than an invented host is what lets `handleToolCall` reach
- * it: `MACHINE_URL` is read once at module load, so an env var set in a test
- * arrives far too late.
+ * `getMachineUrl()` rather than an invented host is what lets `handleToolCall`
+ * reach it: the process-wide client the tools use sends its requests there.
  */
 
 /** The fake, routed exactly as `scripts/fake-machine.ts` routes it. */
 function mountFakeMachine(): void {
   mockServer.use(
-    http.all(`${MACHINE_URL}/*`, ({ request }) => {
+    http.all(`${getMachineUrl()}/*`, ({ request }) => {
       const { pathname } = new URL(request.url);
       const { body, status } = routeFakeMachine(request.method, pathname);
       // Serialized by hand rather than through `HttpResponse.json`, which is
@@ -53,7 +52,7 @@ function mountFakeMachine(): void {
 }
 
 function fakeClient() {
-  return createClient({ baseUrl: MACHINE_URL, initialDelayMs: 1 });
+  return createClient({ baseUrl: getMachineUrl(), initialDelayMs: 1 });
 }
 
 beforeEach(() => {

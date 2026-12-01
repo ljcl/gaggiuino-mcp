@@ -1,5 +1,5 @@
 import { delay, HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   mockMachineStatus,
   mockMachineStatusFromHardware,
@@ -11,6 +11,8 @@ import { createCache } from "./cache";
 import {
   cacheKey,
   createClient,
+  getClient,
+  getMachineUrl,
   getUpstreamHealth,
   MACHINE_CONFIG_TTL_MS,
   resetClient,
@@ -868,6 +870,40 @@ describe("client", () => {
       const shot = await client.getShotData("1");
 
       expect(shot.id).toBe("1706547890");
+    });
+  });
+
+  describe("the process-wide client", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      resetClient();
+    });
+
+    it("reads GAGGIUINO_URL when it builds a client, not at import", async () => {
+      // resetClient is the seam, so a test that changes the variable and
+      // resets has to reach the new machine.
+      let requests = 0;
+      mockServer.use(
+        http.get("http://10.0.0.9/api/system/status", () => {
+          requests += 1;
+          return HttpResponse.json([mockMachineStatus]);
+        }),
+      );
+      vi.stubEnv("GAGGIUINO_URL", " http://10.0.0.9/ ");
+      resetClient({ initialDelayMs: 1 });
+
+      await getClient().getStatus();
+
+      expect(requests).toBe(1);
+      // The validated form index.ts logs at startup, not the raw variable.
+      expect(getMachineUrl()).toBe("http://10.0.0.9");
+    });
+
+    it("names the URL a resetClient override set", () => {
+      vi.stubEnv("GAGGIUINO_URL", "http://10.0.0.9");
+      resetClient({ baseUrl: "http://10.0.0.7/" });
+
+      expect(getMachineUrl()).toBe("http://10.0.0.7");
     });
   });
 });

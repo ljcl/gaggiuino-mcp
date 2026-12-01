@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   getClient,
-  MACHINE_URL,
+  getMachineUrl,
   type MachineProfileDefinition,
 } from "./client";
 import { describeUpstreamError, UpstreamHttpError } from "./errors";
@@ -144,7 +144,7 @@ export function definitionFailureNote(
   if (error instanceof UpstreamHttpError && error.status === 404) {
     return `The machine did not serve a definition for profile id '${machineProfileId}' (HTTP 404). Either this firmware predates the per-profile export endpoint, or the profile was removed since the list was read — the machine does not distinguish the two. Everything above still applies; call list_profiles to re-read what it currently holds.`;
   }
-  const reason = describeUpstreamError(error, MACHINE_URL);
+  const reason = describeUpstreamError(error, getMachineUrl());
   if (reason === null) throw error;
   return `The machine's own definition of this profile could not be read, so only what this server documents is shown. ${reason}`;
 }

@@ -172,7 +172,12 @@ annotations, and the handler. Nothing about a tool is declared twice.
 
 `resetClient(config?)` in `client.ts` is a labelled test seam: it drops the
 cached client and applies the config to the next one, which is how tests
-exercise the retry path without waiting out the real backoff.
+exercise the retry path without waiting out the real backoff. The next client
+also reads `GAGGIUINO_URL` again, through the same `loadMachineUrl` check that
+`index.ts` runs at startup, so a test can change the variable, reset, and reach
+the new URL. Error text and `/health` name the machine through
+`getMachineUrl()`, which returns the client's own `baseUrl`. No module keeps a
+copy of the URL that could go stale.
 
 ### The upstream is one ESP32 on Wi-Fi
 
@@ -1819,9 +1824,9 @@ Three rules keep it honest, and each replaced something easier:
   Parsing with the schemas directly would prove much less: only two are exported,
   and `MachineSettingsSchema` / `MachineMaintenanceSchema` are `z.looseObject({})`
   and accept anything — so those two are asserted through their tools instead.
-  It mounts at `MACHINE_URL` rather than an invented host because `MACHINE_URL` is
-  read once at module load, so an env var set inside a test arrives far too late
-  for `handleToolCall`.
+  It mounts at `getMachineUrl()` rather than an invented host because that is
+  where the process-wide client sends its requests, and that client is the one
+  `handleToolCall` uses.
 - **Writes are refused with a 501, not acknowledged.** The fake holds no state, so
   a faked `select_profile` is contradicted by the next `list_profiles`. Declining
   is the honest answer and it is what keeps this stateless — the moment it grows a
