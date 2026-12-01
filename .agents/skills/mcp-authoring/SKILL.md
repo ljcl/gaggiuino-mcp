@@ -33,6 +33,17 @@ Quick rules of thumb:
 - **UI:** add one when *seeing* beats *reading* (browsing many items, comparing
   side-by-side, or interactive selection). See [references/mcp-apps-ui.md](references/mcp-apps-ui.md).
 
+### Beyond the four: skills, elicitation, tasks
+
+| You need                                                   | Use             | Examples                                  |
+| ---------------------------------------------------------- | --------------- | ----------------------------------------- |
+| Procedure or reference the model loads only when needed    | **Skill**       | a runbook, a domain guide split by topic  |
+| A human decision in the middle of a call                   | **Elicitation** | type a name to confirm, pick one of many  |
+| Work that outlasts one request                             | **Task**        | wait for a job, a long export             |
+
+All three depend on what the client declares, request by request, so each needs a
+fallback for a client without it. See [references/extensions.md](references/extensions.md).
+
 ## Core principles
 
 1. **Tools for actions, resources for data, prompts for templates, UI for sight.**
@@ -105,3 +116,5 @@ await server.connect(new StdioServerTransport());
   [references/auth-and-security.md](references/auth-and-security.md)
 - **Testing and evaluating your server** →
   [references/testing-and-evaluation.md](references/testing-and-evaluation.md)
+- **Publishing skills, asking the user mid-call (elicitation), or long-running work (tasks)** →
+  [references/extensions.md](references/extensions.md)
