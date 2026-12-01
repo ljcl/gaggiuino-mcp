@@ -66,6 +66,40 @@ numeric axis rather than a `Scatter`: `ComposedChart`, `Line`, `XAxis` and
 / +3.0 kB gzip — three times the entire feature, for a chart type that would
 also have discarded the time ordering the plot exists to show.
 
+## Re-measured 2026-12-01: zod trimmed (#255)
+
+| | Raw | Gzip |
+| --- | --- | --- |
+| `app.html`, before | 1,127,462 B | 302,801 B |
+| `app.html`, with `extAppsZodShim` | 835,796 B | 238,308 B |
+
+Gzip is the budget script's own `Bun.gzipSync`. The drop is −25.9% raw and
+−21.3% gzip, with no change to what the app does.
+
+The split comes from a sourcemap of the minified JavaScript. The app was built
+with the same plugins, but without single-file inlining, so the map survives:
+
+| Package | Before | After |
+| --- | --- | --- |
+| zod | 335,813 B (165,925 B of it locales) | 92,342 B |
+| recharts (the package alone) | 263,896 B | 263,798 B |
+| All JavaScript | 1,070,084 B | 807,788 B |
+
+zod was the largest package in the bundle, ahead of recharts. One line in
+ext-apps 1.7.5 caused it. To list a tool the app registers, when the tool's
+schema cannot convert itself, ext-apps runs `await import("zod/v4")` and calls
+`toJSONSchema`. This app registers no tools, so the line never runs. But a dynamic import needs the whole module namespace,
+and the single-file build inlines it, so nothing in zod could be tree-shaken.
+`extAppsZodShim` in `packages/vite-config/mcp-app.ts` sends that one import to a
+module that exports `toJSONSchema` alone. The rest of zod tree-shakes as usual.
+Its test builds the real ext-apps, checks that the conversion still works, and
+fails when ext-apps stops importing zod dynamically.
+
+Condition 2 below is now mostly true: what is left of zod is what ext-apps and
+the MCP SDK use for their own message schemas. #255 kept recharts on purpose,
+and this change does not re-open the decision. The budget moved down with the
+bundle, to 920,000 / 262,000 B, so condition 1 is still a live tripwire.
+
 ## Decision: keep recharts, hold the budget
 
 **Not worth it now.** The premise behind "evaluate a lighter chart layer" was

@@ -915,7 +915,7 @@ https://modelcontextprotocol.io/docs/extensions/apps
 The `view_shot_graph` tool renders an interactive Recharts chart in MCP-compatible hosts.
 
 - Uses `@modelcontextprotocol/ext-apps` SDK with React hooks (`useApp`, `useHostStyles`)
-- Bundled as single HTML file via `vite-plugin-singlefile` (~1MB)
+- Bundled as single HTML file via `vite-plugin-singlefile` (~840 kB)
 - Served as MCP resource at `ui://shot-graph/app.html`
 - Calls `get_shot_raw_json` (app-only visibility) to fetch data after render
 - The tool's text never claims the chart was rendered. The chart is a `ui://`
@@ -1719,6 +1719,15 @@ summary without a task-name prefix on every line (same reason Biome does). And t
 builds shot-graph explicitly before calling it with `--strict`, because the PR path runs
 `--affected` and would otherwise skip the build — the default is lenient so
 `check:affected` does not fail locally, but a gate that silently no-ops in CI is not a gate.
+
+One trim lives in the build config, not in a dependency choice. ext-apps 1.7.5 converts an
+app tool's schema with a dynamic `import("zod/v4")`. The single-file build inlines dynamic
+imports, so all of zod shipped, every locale included: a quarter of the bundle, for a path
+this app never runs. `extAppsZodShim` in `packages/vite-config/mcp-app.ts` sends that one
+import to `toJSONSchema` alone (#255). `mcp-app.test.ts` builds the real ext-apps. It checks
+that the locales stay out and the conversion still works, and it fails when ext-apps stops
+importing zod dynamically, which is when the shim can go. If the shim stops matching, the
+bundle grows by ~290 kB and the budget fails.
 
 Why recharts is not being replaced, with the measured per-dependency split, is recorded in
 `docs/plans/2026-07-27-shot-graph-bundle-budget.md`.
