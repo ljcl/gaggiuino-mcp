@@ -15,7 +15,14 @@
     "PLAYWRIGHT_BROWSERS_PATH",
     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
   ],
-  "globalDependencies": [".env", ".env.local", ".env.example"],
+  "globalDependencies": [
+    ".env",
+    ".env.local",
+    ".env.example",
+    ".tool-versions",
+    "package.json",
+    "server.json"
+  ],
   "boundaries": {
     "tags": {
       "app": {
@@ -82,6 +89,7 @@
     "//#test:stories": {
       "inputs": [
         "vitest.stories.config.ts",
+        "scripts/playwright-chromium.ts",
         "apps/storybook/.storybook/**",
         "packages/*/src/**",
         "packages/design-system/stories/**",
@@ -93,6 +101,7 @@
     "//#test:stories:coverage": {
       "inputs": [
         "vitest.stories.config.ts",
+        "scripts/playwright-chromium.ts",
         "apps/storybook/.storybook/**",
         "packages/*/src/**",
         "packages/design-system/stories/**",

@@ -24,7 +24,7 @@
     "fake-machine": "bun scripts/fake-machine.ts",
     "boundaries": "turbo boundaries",
     "check": "turbo run lint test typecheck build knip && turbo boundaries && bun run size",
-    "check:affected": "turbo run lint test typecheck build knip --affected && turbo boundaries && bun run size",
+    "check:affected": "turbo run test typecheck build --affected && turbo run lint knip && turbo boundaries && bun run size",
     "knip": "knip",
     "knip:summary": "knip --reporter json --no-exit-code | bun scripts/knip-summary.ts",
     "storybook": "turbo run storybook --filter=@gaggiuino/storybook",

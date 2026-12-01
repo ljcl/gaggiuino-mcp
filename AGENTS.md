@@ -1304,12 +1304,24 @@ Two things about it are deliberate:
   duplication the first rule exists to avoid.
 
 That placement is what makes **`.env.example` in `globalDependencies` load-bearing rather than
-tidiness**. Package task inputs cannot name a root file, so without it a PR touching only
-`.env.example` — precisely the #77 shape — leaves `@gaggiuino/server#test` out of
-`turbo run test --affected` and the gate never runs. Verified by measuring it: with the entry
-removed, an otherwise-clean tree with a dirty `.env.example` reports
+tidiness**. Without it a PR touching only `.env.example` — precisely the #77 shape — leaves
+`@gaggiuino/server#test` out of `turbo run test --affected` and the gate never runs. Verified by
+measuring it: with the entry removed, an otherwise-clean tree with a dirty `.env.example` reports
 `@gaggiuino/server#test affected: false`; with it, `true`. The cost is that every task's cache
 key now moves when `.env.example` does, which is a file that changes about twice a year.
+
+The rule is general, and `rootInputs.test.ts` enforces it. `version.test.ts` reads the root
+`package.json` and `server.json`, so both are global dependencies too (#250). The test scans
+`src/` for relative paths that leave the package, the same way `envExample.test.ts` scans for
+variables, and fails for each one `globalDependencies` does not name. A `$TURBO_ROOT$/...` task
+input is not the fix: it moves the task's hash, but `--affected` ignores it. Measured with turbo
+2.10: a PR that edits only the root `package.json` schedules `server#test` with the global
+dependency and not with the task input. The cost is small. A release already moves `server.json`,
+and a root dependency bump already moves every hash through the lockfile.
+
+`.tool-versions` is a global dependency for a different reason: no test reads it, but it picks
+the Node that runs the packages' vitest suites and every coverage run. Turbo does not hash which
+Node runs a task, so without it a Node upgrade would replay results measured on the old one.
 
 `packages/design-system`'s `tsconfig.json` includes `stories` as well as `src` — the parser in
 `tokens.ts` and the stories that consume it are both type-checked in CI. It also has a
@@ -1328,7 +1340,7 @@ Run this gate before declaring a task complete or opening a PR.
 
 ```bash
 bun run check              # lint + test + typecheck + build + knip + boundaries + size (Turborepo)
-bun run check:affected     # same, scoped to packages affected by the diff
+bun run check:affected     # same, package tasks scoped to the diff; lint and knip whole-repo
 bun run knip               # Dead code / unused export analysis
 bun run test:stories       # Every story renders in headless Chromium (needs Playwright browsers)
 docker compose -f docker-compose.yml -f docker-compose.build.yml build   # Image builds from current sources
@@ -1352,7 +1364,7 @@ bun run lint               # Biome, repo-wide (NOT `turbo run lint` — infinite
 bun run lint:fix           # Biome, applying fixes
 bun run boundaries         # turbo boundaries (tag-based layering check)
 bun run check              # lint + test + typecheck + build + knip + boundaries + size
-bun run check:affected     # same, scoped to packages affected by the diff
+bun run check:affected     # same, package tasks scoped to the diff; lint and knip whole-repo
 bun run dev                # Dev mode (via Turborepo)
 bun run storybook          # Storybook on port 6006 (via Turborepo)
 bun run build-storybook    # Static Storybook build to apps/storybook/storybook-static/
@@ -1406,6 +1418,8 @@ Biome runs as a root task (`//#lint`) — fast enough not to need decomposing.
 Knip runs as a root task (`//#knip`) too: it is a whole-graph dead-code
 analyzer, not something that decomposes per-package. `.github/workflows/ci.yml` runs knip as
 part of the turbo `check` job, plus an informational JSON summary into the job summary.
+`--affected` schedules a root task only when a root file changed, so a diff inside one package
+would skip both. CI's PR path and `check:affected` therefore run them without `--affected`.
 
 The `react`, `test`, and `turborepo` lint domains are active and were verified
 firing (`useJsxKeyInIterable`, `noFocusedTests`, `noUndeclaredEnvVars`).
@@ -1533,8 +1547,9 @@ the built ref, so a backfill of a tag that predates it still runs it.
   Biome as a dedicated step outside turbo
   (`bun run lint --reporter=github`) so its GitHub reporter's `::error`/`::warning` annotations
   land inline on the PR diff — a turbo task-name prefix would stop GitHub parsing them. PRs then
-  run `turbo run test typecheck build knip --affected` plus `turbo boundaries`; pushes to `main`
-  run the same tasks unscoped (full check). Both continue with Playwright Chromium setup,
+  run `turbo run test typecheck build --affected` against the PR's base commit
+  (`TURBO_SCM_BASE`), then knip unscoped, plus `turbo boundaries`; pushes to `main` run the same
+  tasks unscoped (full check). Both continue with Playwright Chromium setup,
   `turbo run test:stories:coverage`, `turbo run test:coverage`, a coverage-baseline restore/publish
   (`coverage:summary` into the job summary, with a delta vs the cached `main` baseline), a baseline
   save on `main` pushes, the bundle size budget, and an informational knip JSON summary into the
@@ -1559,6 +1574,29 @@ the built ref, so a backfill of a tag that predates it still runs it.
   on 10.6.0. Move the rest of such a family to the same version by hand, then run `bun install`.
   A bump that reaches the server's `zod` or MCP SDK can reshape the advertised schemas (#222), so
   regenerate `tool-contract.json` and check that it did not move.
+
+### The turbo cache persists per job
+
+The setup action restores `.turbo/cache` under one key per workflow, job and commit, and the
+cache action saves it again when the job succeeds. Cache entries are immutable. The key used to
+be one per commit for every job, so the first job to finish took it and the others logged
+"Unable to reserve cache". That was `audit`, which runs no turbo task, so `check` never kept a
+cache and every task ran cold (#250). `audit` now passes `turbo-cache: "false"`, and a new job
+gets its own key from `github.job`.
+
+Three rules keep a persisted cache honest:
+
+- **It is bounded by age.** Each save carries every entry it restored, so the cache would grow
+  with every commit. The setup action sets `TURBO_CACHE_MAX_AGE=7d`, and turbo removes older
+  entries at the start of each run. Turbo reads the age from the file's mtime, and the cache's
+  tar keeps mtimes through a save and a restore. An entry still in use is rebuilt once a week.
+- **`--affected` needs an explicit base.** The checkout has no local `main`, only
+  `origin/main`, so turbo could not resolve its default base. It logged "Failed to resolve base
+  ref 'main'" and ran every task. The PR step sets `TURBO_SCM_BASE` to the PR's base commit.
+- **A task is keyed on every file it reads.** Turbo hashes a package task on that package's own
+  files. A root file that a package's tests read must be a global dependency, or a cached pass
+  outlives an edit to it. "`.env.example` is checked against the code that reads it" has the
+  rule and the test that enforces it.
 
 ### A job that holds a write credential runs no dependency code
 
@@ -1632,7 +1670,8 @@ public and Pages builds from Actions, so a red run there is a real regression to
 ### Story smoke tests
 
 Every story also runs as a Vitest browser-mode smoke test: `bun run test:stories` locally, cached
-as the `//#test:stories` turbo root task (inputs: story/package sources and the Storybook config).
+as the `//#test:stories` turbo root task (inputs: story/package sources, the Storybook config, and
+`scripts/playwright-chromium.ts`, which the root config imports).
 `.github/workflows/ci.yml`'s `check` job runs this on every PR and main push. The root
 `vitest.stories.config.ts` (deliberately not `vitest.config.ts` — vitest searches parent
 directories for a config, so a default-named root config would hijack `apps/server`'s bare

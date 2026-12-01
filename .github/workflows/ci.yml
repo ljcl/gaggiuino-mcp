@@ -56,10 +56,20 @@ jobs:
       - name: Lint
         run: bun run lint --reporter=github
 
+      # The checkout has no local `main`, only `origin/main`. Without an
+      # explicit base, turbo cannot resolve its default one, warns, and runs
+      # every task. The PR's base commit is always in the full-depth history.
+      #
+      # Knip runs unscoped. It analyses the whole graph, and `--affected`
+      # schedules a root task only when a root file changed, so a PR that
+      # touched one package would not run it at all.
       - name: Check (PR — affected only)
         if: github.event_name == 'pull_request'
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          bun run turbo run test typecheck build knip --affected
+          bun run turbo run test typecheck build --affected
+          bun run turbo run knip
           bun run turbo boundaries
 
       - name: Check (main — full)
@@ -168,7 +178,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # No turbo task runs here, so there is no cache to restore or save.
       - uses: ./.github/actions/setup
+        with:
+          turbo-cache: "false"
 
       - name: Audit dependencies (high severity and above)
         # Advisory on PRs and main pushes: a new advisory against an unrelated
