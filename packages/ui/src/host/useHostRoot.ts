@@ -63,8 +63,9 @@ export interface UseHostRootOptions<TInput> {
   appInfo: Implementation;
   /**
    * Narrow the host's raw tool arguments into this app's input type. Return
-   * `null` for arguments the app cannot render, which keeps the shell in its
-   * "waiting for input" state instead of mounting with a broken payload.
+   * `null` for arguments the app cannot render. The shell then reports
+   * `toolInputEnd: { kind: "invalid" }` instead of mounting with a broken
+   * payload, or waiting for input that will not come.
    */
   parseToolInput: (args: Record<string, unknown> | undefined) => TInput | null;
   /**
@@ -82,6 +83,19 @@ export interface UseHostRootOptions<TInput> {
   useConnect?: (options: UseAppOptions) => AppState;
 }
 
+/**
+ * Why the tool input will not arrive.
+ *
+ * - `cancelled`: the host cancelled the tool call (`tool-cancelled`), with the
+ *   host's own reason when it gave one.
+ * - `invalid`: the host sent arguments that `parseToolInput` refused.
+ */
+export type ToolInputEnd =
+  | { kind: "cancelled"; reason?: string }
+  | { kind: "invalid" };
+
+type InputState<TInput> = Pick<HostRoot<TInput>, "toolInput" | "toolInputEnd">;
+
 export interface HostRoot<TInput> {
   /** Connected app instance, or `null` while the handshake is in flight. */
   app: App | null;
@@ -89,6 +103,13 @@ export interface HostRoot<TInput> {
   connectError: Error | null;
   /** Tool arguments once the host has sent them, `null` until then. */
   toolInput: TInput | null;
+  /**
+   * Set when `toolInput` is `null` and will stay so, so the app can stop
+   * waiting. Always `null` once `toolInput` is set: input the app can render
+   * wins over a later cancel or a later bad payload. Valid input that arrives
+   * after a cancel or a bad payload is used, and clears this.
+   */
+  toolInputEnd: ToolInputEnd | null;
   /** Host context, seeded at connect and kept current by host notifications. */
   hostContext: ShellHostContext;
   /** Layout to render, derived from every signal the host offers. */
@@ -120,6 +141,11 @@ function useViewportWidth(): number {
  * Handlers are registered in `onAppCreated` — before `connect()` — because the
  * host fires `tool-input` and `host-context-changed` once, immediately after
  * the handshake. Registering later races those notifications away.
+ *
+ * Waiting for the tool input ends one of two ways: the input arrives, or
+ * `toolInputEnd` says why it will not. A host that cancels the call, or sends
+ * arguments the app cannot render, would otherwise leave the app waiting
+ * forever.
  */
 export function useHostRoot<TInput>({
   appInfo,
@@ -127,7 +153,10 @@ export function useHostRoot<TInput>({
   capabilities = {},
   useConnect = useApp,
 }: UseHostRootOptions<TInput>): HostRoot<TInput> {
-  const [toolInput, setToolInput] = useState<TInput | null>(null);
+  const [input, setInput] = useState<InputState<TInput>>({
+    toolInput: null,
+    toolInputEnd: null,
+  });
   const [hostContext, setHostContext] = useState<ShellHostContext>({});
 
   // `useApp` only reads its options once, so the handler it registers must read
@@ -139,9 +168,18 @@ export function useHostRoot<TInput>({
     appInfo,
     capabilities,
     onAppCreated: (created) => {
-      created.addEventListener("toolinput", (input) => {
-        const parsed = parseRef.current(input.arguments);
-        if (parsed !== null) setToolInput(parsed);
+      created.addEventListener("toolinput", ({ arguments: args }) => {
+        const parsed = parseRef.current(args);
+        if (parsed !== null) {
+          setInput({ toolInput: parsed, toolInputEnd: null });
+        } else {
+          setInput((previous) => endWait(previous, { kind: "invalid" }));
+        }
+      });
+      created.addEventListener("toolcancelled", ({ reason }) => {
+        setInput((previous) =>
+          endWait(previous, { kind: "cancelled", reason }),
+        );
       });
       created.addEventListener("hostcontextchanged", (ctx) => {
         setHostContext((prev) => ({ ...prev, ...pickShellContext(ctx) }));
@@ -171,5 +209,22 @@ export function useHostRoot<TInput>({
     ? "mobile"
     : "desktop";
 
-  return { app, connectError, hostContext, mode, toolInput };
+  return {
+    app,
+    connectError,
+    hostContext,
+    mode,
+    toolInput: input.toolInput,
+    toolInputEnd: input.toolInputEnd,
+  };
+}
+
+/** Stop waiting for input, unless input the app can render already arrived. */
+function endWait<TInput>(
+  previous: InputState<TInput>,
+  end: ToolInputEnd,
+): InputState<TInput> {
+  return previous.toolInput === null
+    ? { ...previous, toolInputEnd: end }
+    : previous;
 }

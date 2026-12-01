@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { type Tool } from "@modelcontextprotocol/server";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +10,12 @@ import { PROTOCOL_VERSION } from "./mcpTestClient";
 import { TEST_OAUTH_CONFIG } from "./oauth/__fixtures__";
 import { signToken } from "./oauth/tokens";
 import { advertisedPrompts } from "./prompts";
-import { SERVER_CAPABILITIES, SERVER_INSTRUCTIONS, TOOLS } from "./server";
+import {
+  RETRYABLE_META_KEY,
+  SERVER_CAPABILITIES,
+  SERVER_INSTRUCTIONS,
+  TOOLS,
+} from "./server";
 import { mockServer } from "./test-setup";
 import { TOOLS_BY_NAME } from "./tools";
 import { SERVER_INFO, SERVER_NAME, SERVER_VERSION } from "./version";
@@ -535,6 +541,53 @@ describe("tools/call", () => {
     expect(texts[0]).toBe(texts[1]);
     expect(texts[0]).not.toMatch(/rendered/i);
     expect(texts[0]).toContain("attached for hosts that display MCP Apps");
+  });
+
+  it("marks a final failure in the result's _meta, beside the server info", async () => {
+    // The shot-graph app reads this key to withhold a Retry that cannot work.
+    // `_meta` is a field a transport or an SDK is free to drop, so it is
+    // asserted on the wire, not only on `handleToolCall`'s outcome.
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/shots/:id", () =>
+        HttpResponse.json({ error: "not found" }, { status: 404 }),
+      ),
+    );
+    const result = await readResult(
+      await call(
+        "tools/call",
+        { arguments: { shot_id: "2" }, name: "get_previous_shot_json" },
+        { name: "get_previous_shot_json" },
+      ),
+    );
+    expect(result.isError).toBe(true);
+    const meta = result._meta as Record<string, unknown>;
+    expect(meta[RETRYABLE_META_KEY]).toBe(false);
+    expect(meta[META_SERVER_INFO]).toEqual(SERVER_INFO);
+  });
+
+  it("names the key the shot-graph app reads", () => {
+    // The app cannot import this module, so it declares the key itself. A
+    // rename on one side alone would bring back the Retry that cannot work.
+    const reader = readFileSync(
+      new URL("../../../packages/ui/src/host/toolResult.ts", import.meta.url),
+      "utf-8",
+    );
+    expect(reader).toContain(
+      `export const RETRYABLE_META_KEY = "${RETRYABLE_META_KEY}";`,
+    );
+  });
+
+  it("leaves the retry marker off every other result", async () => {
+    const result = await readResult(
+      await call(
+        "tools/call",
+        { arguments: {}, name: "get_dial_in_guidance" },
+        { name: "get_dial_in_guidance" },
+      ),
+    );
+    expect(result._meta as Record<string, unknown>).not.toHaveProperty(
+      RETRYABLE_META_KEY,
+    );
   });
 
   it("answers an unknown tool with -32602 naming it, not an isError result", async () => {

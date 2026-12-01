@@ -1,4 +1,10 @@
 export { AppShell, type AppShellProps, type SafeAreaInsets } from "./AppShell";
+export {
+  describeRenderError,
+  ErrorBoundary,
+  type ErrorBoundaryProps,
+  type RenderFailure,
+} from "./ErrorBoundary";
 export { ErrorState, type ErrorStateProps } from "./ErrorState";
 export {
   canDownloadFiles,
@@ -24,6 +30,7 @@ export {
 export {
   describeToolError,
   firstTextBlock,
+  isRetryable,
   MalformedToolResultError,
   readToolJson,
   ServerToolError,
@@ -36,6 +43,7 @@ export {
 export {
   type HostRoot,
   type ShellHostContext,
+  type ToolInputEnd,
   type UseHostRootOptions,
   useHostRoot,
 } from "./host/useHostRoot";

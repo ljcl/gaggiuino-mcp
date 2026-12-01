@@ -4,7 +4,9 @@ import { checkNumber, checkObject } from "./shape";
 import {
   describeToolError,
   firstTextBlock,
+  isRetryable,
   MalformedToolResultError,
+  RETRYABLE_META_KEY,
   readToolJson,
   ServerToolError,
 } from "./toolResult";
@@ -85,6 +87,38 @@ describe("readToolJson", () => {
     expect(check).not.toHaveBeenCalled();
   });
 
+  it("keeps a server error open to a retry unless the server says otherwise", () => {
+    expect(serverError(textResult("machine is off", true)).retryable).toBe(
+      true,
+    );
+  });
+
+  it("marks a server error final when the result's _meta says so", () => {
+    const error = serverError({
+      ...textResult(
+        "There is no shot older than #32 left on the machine.",
+        true,
+      ),
+      _meta: { [RETRYABLE_META_KEY]: false },
+    });
+    expect(error.retryable).toBe(false);
+    expect(error.message).toBe(
+      "There is no shot older than #32 left on the machine.",
+    );
+  });
+
+  it("reads only an explicit false as final", () => {
+    // Anything else is not the server saying a retry is futile, so the
+    // user keeps the Retry.
+    for (const value of [true, "false", 0, null]) {
+      const error = serverError({
+        ...textResult("machine is off", true),
+        _meta: { [RETRYABLE_META_KEY]: value },
+      });
+      expect(error.retryable).toBe(true);
+    }
+  });
+
   it("names the tool when the payload is not JSON", () => {
     expect(() =>
       readToolJson(textResult("not json"), "get_shot", anyDocument),
@@ -156,6 +190,36 @@ function readError(result: CallToolResult): MalformedToolResultError {
   }
   throw new Error("readToolJson accepted the document");
 }
+
+/** The error `readToolJson` throws for a result the server flagged. */
+function serverError(result: CallToolResult): ServerToolError {
+  try {
+    readToolJson(result, "get_shot", (value) => value);
+  } catch (error) {
+    if (error instanceof ServerToolError) return error;
+    throw error;
+  }
+  throw new Error("readToolJson accepted the result");
+}
+
+describe("isRetryable", () => {
+  it("is false only for a server error the server marked final", () => {
+    expect(isRetryable(new ServerToolError("no older shot", false))).toBe(
+      false,
+    );
+    expect(isRetryable(new ServerToolError("machine is off"))).toBe(true);
+  });
+
+  it("leaves every failure the server did not judge open to a retry", () => {
+    expect(isRetryable(new MalformedToolResultError("get_shot", "bad"))).toBe(
+      true,
+    );
+    expect(isRetryable(new Error("MCP error -32001: Request timed out"))).toBe(
+      true,
+    );
+    expect(isRetryable("plain string")).toBe(true);
+  });
+});
 
 describe("describeToolError", () => {
   it("passes a server message through unchanged", () => {

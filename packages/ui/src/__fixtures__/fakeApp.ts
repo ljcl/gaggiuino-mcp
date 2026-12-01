@@ -35,6 +35,7 @@ import {
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { useEffect, useState } from "react";
 import { fn, type Mock } from "storybook/test";
+import { RETRYABLE_META_KEY } from "../host/toolResult";
 
 /** The `App` methods that send a request to the host. */
 const HOST_METHODS = [
@@ -141,9 +142,22 @@ export function jsonResult(value: unknown): CallToolResult {
   return { content: [{ text: JSON.stringify(value), type: "text" }] };
 }
 
-/** A tool result the server flagged as an error, with its own wording. */
-export function errorResult(text: string): CallToolResult {
-  return { content: [{ text, type: "text" }], isError: true };
+/**
+ * A tool result the server flagged as an error, with its own wording. Pass
+ * `retryable: false` for a failure the server marks final, as it does for
+ * "there is no shot older than this one".
+ */
+export function errorResult(
+  text: string,
+  options: { retryable?: false } = {},
+): CallToolResult {
+  return {
+    content: [{ text, type: "text" }],
+    isError: true,
+    ...(options.retryable === false
+      ? { _meta: { [RETRYABLE_META_KEY]: false } }
+      : {}),
+  };
 }
 
 /**

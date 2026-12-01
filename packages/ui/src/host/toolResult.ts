@@ -2,6 +2,13 @@ import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ShapeError } from "./shape";
 
 /**
+ * The result `_meta` key a server sets to `false` when a retry cannot change a
+ * failure. It must name the same key as `RETRYABLE_META_KEY` in
+ * `apps/server/src/server.ts`, which writes it.
+ */
+export const RETRYABLE_META_KEY = "gaggiuino/retryable";
+
+/**
  * A tool result the server deliberately flagged with `isError`.
  *
  * The message is the server's own text, which for this server is written to be
@@ -9,7 +16,15 @@ import { ShapeError } from "./shape";
  * whole point of this class — it must never be replaced with a generic string.
  */
 export class ServerToolError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /**
+     * `false` when the server said a retry cannot change the answer, such as
+     * "there is no shot older than #32". True otherwise, because a machine
+     * that was off may be on by the next try.
+     */
+    readonly retryable = true,
+  ) {
     super(message);
     this.name = "ServerToolError";
   }
@@ -56,7 +71,8 @@ export type ToolJsonCheck<T> = (value: unknown) => T;
  * that nothing proved, and a missing field would surface as "NaN" on screen or
  * as an exception inside render.
  *
- * @throws {ServerToolError} when the server flagged the result as an error
+ * @throws {ServerToolError} when the server flagged the result as an error.
+ * Its `retryable` is `false` when the result's `_meta` says so.
  * @throws {MalformedToolResultError} when the payload is missing, is not JSON,
  * or fails `check`
  */
@@ -70,6 +86,7 @@ export function readToolJson<T>(
   if (result.isError) {
     throw new ServerToolError(
       text ?? `${toolName} failed, and the server gave no reason.`,
+      result._meta?.[RETRYABLE_META_KEY] !== false,
     );
   }
 
@@ -94,6 +111,15 @@ export function readToolJson<T>(
     }
     throw error;
   }
+}
+
+/**
+ * Whether a retry could change this failure. Only the server can say that one
+ * cannot, so every other failure is retryable: a transport fault, a host that
+ * timed the call out, or a document the app could not read.
+ */
+export function isRetryable(error: unknown): boolean {
+  return !(error instanceof ServerToolError) || error.retryable;
 }
 
 /**

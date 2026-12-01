@@ -38,6 +38,12 @@ interface ShotHeaderProps {
   primary: ShotMeta;
   comparison?: ShotMeta;
   onRequestCompare?: () => void;
+  /**
+   * The compare button's text. Defaults to "Compare previous". A comparison
+   * the host asked for names its shot instead, because it need not be the
+   * previous one.
+   */
+  compareLabel?: string;
   onDismissCompare?: () => void;
   compareLoading?: boolean;
   mode: "mobile" | "desktop";
@@ -47,6 +53,7 @@ export function ShotHeader({
   primary,
   comparison,
   onRequestCompare,
+  compareLabel = "Compare previous",
   onDismissCompare,
   compareLoading,
   mode,
@@ -63,7 +70,7 @@ export function ShotHeader({
             className={`${styles.button} ${styles.mobileCompareButton}`}
             data-loading={compareLoading || undefined}
           >
-            {compareLoading ? "Loading..." : "Compare previous"}
+            {compareLoading ? "Loading..." : compareLabel}
           </button>
         )}
         {comparison && (
@@ -103,7 +110,7 @@ export function ShotHeader({
             className={`${styles.button} ${styles.desktopCompareButton}`}
             data-loading={compareLoading || undefined}
           >
-            {compareLoading ? "Loading..." : "Compare previous"}
+            {compareLoading ? "Loading..." : compareLabel}
           </button>
         )}
       </div>

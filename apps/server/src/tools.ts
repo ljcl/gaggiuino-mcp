@@ -624,6 +624,12 @@ interface LogExtras {
 
 interface ErrorReply extends LogExtras {
   isError: true;
+  /**
+   * `false` when the failure is the final answer, so a retry cannot change it.
+   * `callTool` marks the result's `_meta` with it, and the shot-graph app then
+   * shows no Retry. Leave it unset for every failure a retry might fix.
+   */
+  retryable?: false;
   text: string;
 }
 
@@ -2102,8 +2108,11 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         signal,
       });
       if (!previous) {
+        // Shot ids only grow, and a deleted shot does not come back, so no
+        // retry can find an older one.
         return {
           isError: true,
+          retryable: false,
           text: `There is no shot older than #${input.shot_id} left on the machine. Gaggiuino keeps a limited history, so the shots before this one may have already been deleted.`,
         };
       }

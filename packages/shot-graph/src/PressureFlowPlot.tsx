@@ -19,6 +19,8 @@ interface PressureFlowPlotProps {
   primaryMeta: ShotMeta;
   comparisonMeta?: ShotMeta;
   onRequestCompare?: () => void;
+  /** The compare button's text. See `ShotHeader`. */
+  compareLabel?: string;
   onDismissCompare?: () => void;
   compareLoading?: boolean;
   mode?: "mobile" | "desktop";
@@ -110,6 +112,7 @@ export function PressureFlowPlot({
   primaryMeta,
   comparisonMeta,
   onRequestCompare,
+  compareLabel,
   onDismissCompare,
   compareLoading,
   mode = "desktop",
@@ -220,6 +223,7 @@ export function PressureFlowPlot({
         primary={primaryMeta}
         comparison={comparisonMeta}
         onRequestCompare={onRequestCompare}
+        compareLabel={compareLabel}
         onDismissCompare={onDismissCompare}
         compareLoading={compareLoading}
         mode={mode}

@@ -14,7 +14,7 @@ Remote MCP server for integrating a Gaggiuino espresso machine with AI tools.
 - `apps/server/` - MCP server (tools, prompts, resources, client)
 - `apps/storybook/` - Standalone Storybook app, serves stories from all packages
 - `packages/shot-graph/` - React + Recharts MCP App for interactive shot graphs
-- `packages/ui/` - Shared MCP app shell: host plumbing (`src/host/`) plus presentational components (AppShell, ErrorState, ToolbarButton, Legend, Skeleton, Tooltip)
+- `packages/ui/` - Shared MCP app shell: host plumbing (`src/host/`) plus presentational components (AppShell, ErrorState, ToolbarButton, Legend, Skeleton, Tooltip) and an `ErrorBoundary`
 - `packages/design-system/` - Shared design tokens, components, and host theme presets
 - `packages/vite-config/` - Shared Vite config helpers for MCP Apps
 - `packages/tsconfig/` - Shared TypeScript configurations
@@ -128,7 +128,13 @@ annotations, and the handler. Nothing about a tool is declared twice.
   (`packages/ui/src/host/toolResult.ts`) and checks the document with
   `checkShotData`, which applies `ShotDataSchema`'s rules. A field that schema
   stops requiring must stop being required in `checkShotData` too, or the
-  chart refuses real shots.
+  chart refuses real shots. An error from either may carry
+  `_meta["gaggiuino/retryable"]: false` (`RETRYABLE_META_KEY` in `server.ts`).
+  A handler sets it with `retryable: false` on its error reply when a retry
+  cannot change the answer, as `get_previous_shot_json` does for "no shot older
+  than #N". The app then shows no Retry. The model does not read `_meta`, and a
+  result is not part of `tools/list`, so the key moves no grant. The app
+  declares the key itself, and `modern.test.ts` holds the two equal.
   `get_machine_settings` is text-only *deliberately*: which knobs a firmware
   build exposes is its own decision, and a schema modelling the known ones would
   drop the field a user asking about a new setting is asking about.
@@ -1181,6 +1187,11 @@ The `view_shot_graph` tool renders an interactive Recharts chart in MCP-compatib
 - Supports shot comparison overlay; "Compare previous" calls
   `get_previous_shot_json`, which resolves the real previous id server-side
   rather than subtracting one from the current one
+- A comparison the host asked for (`compare_shot_id`) shows "Loading..." in the
+  header while it loads, as "Compare previous" does. Dismissing it is not
+  one-way: the header then offers "Compare #N", which shows it again without a
+  fetch. If the user dismisses a comparison of their own while the host is
+  still answering its context update, the app does not ask the model to compare.
 - "Compare previous" then asks the model to compare the two shots, and the
   numbers reach the model only through the model context. A host may hold a
   context update until the next user message, and the compare message is that
@@ -1384,16 +1395,20 @@ cannot render in a story.
 
 | Module | Responsibility |
 | --- | --- |
-| `useHostRoot` | `useApp` + `useHostStyles`, tool-input parsing, host-context tracking, mobile/desktop detection |
-| `useServerToolData` | Fetch/slow/ready/error/retry state machine over `callServerTool` |
+| `useHostRoot` | `useApp` + `useHostStyles`, tool-input parsing, `toolInputEnd` when the input will not come, host-context tracking, mobile/desktop detection |
+| `useServerToolData` | Fetch/slow/ready/error/retry state machine over `callServerTool`, with `retryable` for the error |
 | `useDisplayMode` | `requestDisplayMode`, gated on the host's `availableDisplayModes` |
 | `useModelContextSync` | Debounced, deduplicated `updateModelContext`, plus `flush` to send one now |
-| `toolResult.ts` | `readToolJson` / `describeToolError` — the only place a tool result is read |
+| `toolResult.ts` | `readToolJson` / `describeToolError` / `isRetryable` — the only place a tool result is read |
 | `shape.ts` | `checkObject`, `checkNumber` and the other checks a `readToolJson` caller builds its document check from, and `ShapeError` |
 | `download.ts` | `canDownloadFiles`, `downloadTextFile`, `toCsv` |
 | `layoutMode.ts` | Pure mobile-detection signals, unit-tested |
 
-Three rules the shell exists to enforce:
+`ErrorBoundary` (`packages/ui/src/ErrorBoundary.tsx`) sits beside the
+presentational components. It is the shell's one class component, because React
+has no hook that catches a render error.
+
+Four rules the shell exists to enforce:
 
 - **Never invent an error message.** `readToolJson` throws `ServerToolError`
   carrying the server's own text, and `describeToolError` passes it through
@@ -1421,6 +1436,21 @@ Three rules the shell exists to enforce:
   `Legend` entry are at least 44 px tall. These stories assert the sizes:
   `ToolbarButton`'s `Touch`, `AppShell`'s `MobileWithActions`, `ErrorState`'s
   `MobileBanner` and `Legend`'s `Touch`.
+- **Never leave the card blank or stuck.** Each state ends in something the
+  user can read, and offers Retry only where a retry could change the answer.
+  - `ShotGraphApp` wraps the chart in `ErrorBoundary`. A render error then
+    shows `ErrorState` with the error's own message, not an empty card. Its
+    Retry mounts the chart again, which fetches the shot again.
+  - The wait for tool input ends when the host cancels the call or sends
+    arguments `parseToolInput` refuses (`toolInputEnd`). Both end in a final
+    notice with no Retry: with no shot id there is nothing to fetch. Input the
+    app can render wins over a later cancel or bad payload.
+  - A server call the host never answers ends at the MCP SDK's request timeout
+    (60 s, as `useServerToolData` passes none). It lands in the error state
+    with Retry, like any transport fault.
+  - A failure the server marks final (`retryable: false`, read from the
+    result's `_meta`) shows no Retry. "There is no shot older than #32" also
+    withdraws "Compare previous", which would ask the same question again.
 
 `useHostRoot` seeds host context from `app.getHostContext()` on connect as well
 as from `host-context-changed`. This is load-bearing: hosts send
@@ -1475,7 +1505,8 @@ to be at 0% of functions in story coverage, and the compare-ordering regression
 - **A server tool with no handler stays pending.** `nextToolCall(name)` hands
   the play function the next call to answer with `jsonResult` or `errorResult`.
   That is how a story holds the slow state, or answers a stale call after the
-  current one.
+  current one. `errorResult(text, { retryable: false })` is a failure the
+  server marks final.
 - **It fakes the `App` methods the shell calls, not the protocol.** A check on
   the wire format (`ui/message`, `ui/update-model-context`) still needs a real
   host.
@@ -1670,7 +1701,8 @@ Where an assertion lives depends on what it needs, not on which package it is in
   `ShotGraphApp.stories.tsx`) are `play` functions for exactly this reason.
 - **Pure functions with no DOM** run under a plain `vitest run`. `packages/ui` and
   `packages/shot-graph` each have one, covering `layoutMode`, `toolResult`, `shape`, `download`,
-  `csv`, `shotData`, `contextSummary`, and `a11y` (the generated chart name and description). This is not a second
+  `describeRenderError`, `csv`, `shotData`, `contextSummary`, and `a11y` (the generated chart name
+  and description). This is not a second
   test runner — it is the same vitest the story tests and `apps/server` already use, just without
   a browser it has no reason to boot.
 

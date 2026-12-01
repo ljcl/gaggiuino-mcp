@@ -391,6 +391,9 @@ describe("tool dispatch", () => {
       });
       expect(result.isError).toBe(true);
       expect(result.text).toContain("no shot older than #3");
+      // Shot ids only grow, so the app must not offer a Retry that cannot
+      // find one.
+      expect(result.retryable).toBe(false);
     });
 
     it("has no older shot to offer for the very first one", async () => {
@@ -398,6 +401,22 @@ describe("tool dispatch", () => {
         shot_id: "1",
       });
       expect(result.isError).toBe(true);
+      expect(result.retryable).toBe(false);
+    });
+
+    it("leaves a machine that would not answer open to a retry", async () => {
+      // A machine that is switched off now may be switched on in a minute.
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/shots/:id", () =>
+          HttpResponse.json({ error: "busy" }, { status: 503 }),
+        ),
+      );
+
+      const result = await handleToolCall("get_previous_shot_json", {
+        shot_id: "3",
+      });
+      expect(result.isError).toBe(true);
+      expect(result.retryable).toBeUndefined();
     });
   });
 

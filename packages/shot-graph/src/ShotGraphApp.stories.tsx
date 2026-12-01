@@ -48,6 +48,9 @@ const SHOT_32 = "38.1g in 26.4s";
 const MACHINE_UNREACHABLE =
   "Could not reach the Gaggiuino machine at http://gaggiuino.local. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected.";
 
+/** What the MCP SDK rejects a request with when the host never answers it. */
+const REQUEST_TIMED_OUT = "MCP error -32001: Request timed out";
+
 /** The server's own wording when no shot is older than the one on screen. */
 const NO_OLDER_SHOT =
   "There is no shot older than #32 left on the machine. Gaggiuino keeps a limited history, so the shots before this one may have already been deleted.";
@@ -70,11 +73,14 @@ const rawJson: ToolHandler = ({ shot_id }) => {
     : errorResult(`No shot with id '${String(shot_id)}' exists.`);
 };
 
-/** `get_previous_shot_json`: #32 comes before #33, and nothing before #32. */
+/**
+ * `get_previous_shot_json`: #32 comes before #33, and nothing before #32. The
+ * server marks "no older shot" final, because no retry can find one.
+ */
 const previousJson: ToolHandler = ({ shot_id }) =>
   String(shot_id) === "33"
     ? jsonResult(londiniumShot32)
-    : errorResult(NO_OLDER_SHOT);
+    : errorResult(NO_OLDER_SHOT, { retryable: false });
 
 const SERVER_TOOLS = {
   get_previous_shot_json: previousJson,
@@ -235,6 +241,105 @@ export const ToolInputArrivesLater: Story = {
 };
 
 /**
+ * The host cancelled the tool call before it sent the arguments. The app stops
+ * waiting and says so. It has no shot id, so there is nothing to retry.
+ */
+export const ToolCancelled: Story = {
+  ...hosted({ tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await waitFor(() =>
+      expect(canvas.getByRole("status")).toHaveTextContent(
+        "Waiting for shot data…",
+      ),
+    );
+
+    fake.cancelTool("user action");
+    await waitFor(() =>
+      expect(canvas.getByRole("status")).toHaveTextContent(
+        "The tool call was cancelled, so there is no shot to show. The host gave this reason: user action",
+      ),
+    );
+    await expect(canvas.queryByRole("button")).toBeNull();
+    await expect(fake.spies.callServerTool).not.toHaveBeenCalled();
+  },
+};
+
+/**
+ * A cancel that arrives after the arguments changes nothing. The app already
+ * has the shot id, and it fetches the shot itself.
+ */
+export const CancelledAfterTheArguments: Story = {
+  ...hosted({ toolInput: { shot_id: "33" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+
+    fake.cancelTool();
+    await settle();
+    await expect(canvas.getByText(SHOT_33)).toBeVisible();
+    await expect(canvas.queryByText(/cancelled/)).toBeNull();
+  },
+};
+
+/**
+ * The host sent arguments with no usable `shot_id`. The app does not wait for
+ * better ones. It says what is wrong, with no Retry, because the same
+ * arguments would fail the same way. If the host then sends good arguments,
+ * the app draws them.
+ */
+export const InvalidToolInput: Story = {
+  ...hosted({ toolInput: { shot_id: "" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      "The tool's arguments have no usable shot_id, so there is no shot to show.",
+    );
+    await expect(canvas.getByText("Couldn't show a shot")).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull();
+    await expect(fake.spies.callServerTool).not.toHaveBeenCalled();
+
+    fake.sendToolInput({ shot_id: "33" });
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+  },
+};
+
+/**
+ * Something threw while the chart rendered. Here the host sent a host context
+ * with `availableDisplayModes` as an object, not a list. The card shows what
+ * went wrong and a Retry, not a blank card. Retry mounts the chart again, so
+ * it fetches the shot again and draws it once the context is sound.
+ */
+export const RenderErrorThenRetry: Story = {
+  ...hosted({
+    // Not a list, as the protocol says it must be. `never` gets it past the
+    // type, the way a host's bug would.
+    hostContext: { availableDisplayModes: {} as never },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    const alert = await canvas.findByRole("alert");
+    await expect(alert).toHaveTextContent(
+      "This view stopped with an error while drawing:",
+    );
+    await expect(canvas.getByText("Couldn't draw this shot")).toBeVisible();
+    const callsBeforeRetry = fake.toolCalls.length;
+
+    fake.changeHostContext({ availableDisplayModes: ["inline"] });
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }));
+
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+    await expect(fake.toolCalls.length).toBeGreaterThan(callsBeforeRetry);
+  },
+};
+
+/**
  * The machine is taking a while. After `slowAfterMs` the skeleton says so,
  * and the chart still arrives when the answer does.
  */
@@ -279,6 +384,30 @@ export const ServerErrorThenRetry: Story = {
     retry.resolve(jsonResult(londiniumShot33));
     await expect(await canvas.findByText(SHOT_33)).toBeVisible();
     await expect(canvas.queryByText(MACHINE_UNREACHABLE)).toBeNull();
+  },
+};
+
+/**
+ * The host never answered, and the request timed out, as ext-apps' `App` does
+ * after 60 s by default. The app shows the error it got and a Retry. It does
+ * not stay on "Still waiting on the machine…" for good.
+ */
+export const CallTimesOutThenRetry: Story = {
+  ...hosted({ toolInput: { shot_id: "33" } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    (await fake.nextToolCall("get_shot_raw_json")).reject(
+      new Error(REQUEST_TIMED_OUT),
+    );
+    await expect(await canvas.findByText(REQUEST_TIMED_OUT)).toBeVisible();
+
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }));
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      jsonResult(londiniumShot33),
+    );
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
   },
 };
 
@@ -466,6 +595,40 @@ export const CompareWaitsForContext: Story = {
 };
 
 /**
+ * The user dismissed the comparison while the host was still answering its
+ * context update. There is no comparison left to ask about, so the app does
+ * not ask the model to compare.
+ */
+export const DismissBeforeTheHostAnswers: Story = {
+  args: { contextDebounceMs: UNREACHED_WINDOW_MS },
+  loaders: CompareWaitsForContext.loaders,
+  render: renderHosted,
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+
+    await compareWithPrevious(canvasElement, fake);
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1));
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Dismiss comparison" }),
+    );
+
+    (loaded.release as () => void)();
+    await waitFor(() =>
+      expect(
+        fake.events.some(
+          (event) =>
+            event.method === "updateModelContext" && event.phase === "resolve",
+        ),
+      ).toBe(true),
+    );
+    await settle();
+    await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
+  },
+};
+
+/**
  * The host refused the comparison's context. The context is only an aid, so
  * the app still asks the model to compare.
  */
@@ -530,17 +693,57 @@ export const DismissComparison: Story = {
 
 /**
  * The comparison failed, but the primary shot is still worth reading. The
- * server's text shows in a banner above the chart, not in place of it.
+ * server's text shows in a banner above the chart, not in place of it. The
+ * machine may answer next time, so the banner offers Retry.
  */
-export const ComparisonFails: Story = {
-  ...hosted({ toolInput: { shot_id: "32" }, tools: SERVER_TOOLS }),
-  play: async ({ canvasElement }) => {
+export const ComparisonFailsThenRetry: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
     const canvas = within(canvasElement);
     await userEvent.click(
       await canvas.findByRole("button", { name: "Compare previous" }),
     );
-    await expect(await canvas.findByText(NO_OLDER_SHOT)).toBeVisible();
+    (await fake.nextToolCall("get_previous_shot_json")).resolve(
+      errorResult(MACHINE_UNREACHABLE),
+    );
+    await expect(await canvas.findByText(MACHINE_UNREACHABLE)).toBeVisible();
+    await expect(canvas.getByText(SHOT_33)).toBeVisible();
+
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }));
+    (await fake.nextToolCall("get_previous_shot_json")).resolve(
+      jsonResult(londiniumShot32),
+    );
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await expect(canvas.queryByText(MACHINE_UNREACHABLE)).toBeNull();
+  },
+};
+
+/**
+ * There is no shot older than #32, and the server says that answer is final.
+ * No retry can change it, so the banner offers none, and "Compare previous",
+ * which would ask the same question again, goes too.
+ */
+export const NoOlderShot: Story = {
+  ...hosted({ toolInput: { shot_id: "32" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      NO_OLDER_SHOT,
+    );
     await expect(canvas.getByText(SHOT_32)).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull();
+    await expect(
+      canvas.queryByRole("button", { name: "Compare previous" }),
+    ).toBeNull();
+    await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
   },
 };
 
@@ -596,6 +799,94 @@ export const HostStartedComparison: Story = {
       ["get_shot_raw_json", "33"],
       ["get_shot_raw_json", "32"],
     ]);
+  },
+};
+
+/**
+ * The host started a comparison, and the second shot is slow to come. The
+ * header says the comparison is loading, as it does for "Compare previous".
+ */
+export const HostComparisonLoading: Story = {
+  ...hosted({ toolInput: { compare_shot_id: "32", shot_id: "33" } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    const primary = await fake.nextToolCall("get_shot_raw_json");
+    const comparison = await fake.nextToolCall("get_shot_raw_json");
+    await expect(comparison.arguments).toEqual({ shot_id: "32" });
+
+    primary.resolve(jsonResult(londiniumShot33));
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+    await expect(
+      canvas.getByRole("button", { name: "Loading..." }),
+    ).toBeDisabled();
+
+    comparison.resolve(jsonResult(londiniumShot32));
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Loading..." }),
+    ).toBeNull();
+  },
+};
+
+/**
+ * Dismissing a comparison the host started is not one-way. The header offers
+ * it back by its shot id, and bringing it back fetches nothing: the shot is
+ * already here.
+ */
+export const RestoreHostComparison: Story = {
+  ...hosted({
+    toolInput: { compare_shot_id: "32", shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Dismiss comparison" }),
+    );
+    await expect(canvas.queryByText(SHOT_32)).toBeNull();
+    // The host asked for #32, which need not be the previous shot.
+    await expect(
+      canvas.queryByRole("button", { name: "Compare previous" }),
+    ).toBeNull();
+
+    await userEvent.click(canvas.getByRole("button", { name: "Compare #32" }));
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await expect(fake.toolCalls).toHaveLength(2);
+    await waitFor(() =>
+      expect(contextUpdates(fake).at(-1)).toContain(COMPARISON_CONTEXT),
+    );
+  },
+};
+
+/**
+ * The comparison the host asked for failed. Its banner owns the Retry, so the
+ * header offers no second button that does the same thing.
+ */
+export const HostComparisonFailsThenRetry: Story = {
+  ...hosted({ toolInput: { compare_shot_id: "32", shot_id: "33" } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      jsonResult(londiniumShot33),
+    );
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      errorResult(MACHINE_UNREACHABLE),
+    );
+    await expect(await canvas.findByText(MACHINE_UNREACHABLE)).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Compare #32" }),
+    ).toBeNull();
+
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }));
+    const retry = await fake.nextToolCall("get_shot_raw_json");
+    await expect(retry.arguments).toEqual({ shot_id: "32" });
+    retry.resolve(jsonResult(londiniumShot32));
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
   },
 };
 

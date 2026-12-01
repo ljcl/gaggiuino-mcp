@@ -102,6 +102,8 @@ export interface ToolOutcome {
    * a reply whose handler caught the error itself.
    */
   logFields?: Record<string, unknown>;
+  /** `false` when a retry cannot change this failure. See {@link RETRYABLE_META_KEY}. */
+  retryable?: false;
   structuredContent?: Record<string, unknown>;
   text: string;
   /**
@@ -111,6 +113,17 @@ export interface ToolOutcome {
    */
   unknownTool?: boolean;
 }
+
+/**
+ * The result `_meta` key that marks a failure as final. `callTool` sets it to
+ * `false` when a handler says a retry cannot change the answer, and leaves it
+ * out otherwise. The shot-graph app reads it (`RETRYABLE_META_KEY` in
+ * `packages/ui/src/host/toolResult.ts`, which must name the same key) and
+ * shows no Retry for such a failure. The model does not read `_meta`, so the
+ * key changes nothing it sees, and a result is not part of `tools/list`, so no
+ * grant moves.
+ */
+export const RETRYABLE_META_KEY = "gaggiuino/retryable";
 
 function describeInvalidInput(toolName: string, error: z.ZodError): string {
   return `Invalid arguments for ${toolName}:\n${formatFieldIssues(error)}\nCheck the tool's input schema and call it again with corrected arguments.`;
@@ -179,6 +192,7 @@ export async function handleToolCall(
       isError: true,
       logFields: reply.logFields,
       logOutcome: reply.logOutcome,
+      retryable: reply.retryable,
       text: reply.text,
     };
   }
@@ -231,6 +245,7 @@ export const SERVER_CAPABILITIES = {
  * demands an implicit index signature, which only object type aliases carry.
  */
 export type CallToolResultShape = {
+  _meta?: Record<string, unknown>;
   content: Array<{ text: string; type: "text" }>;
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
@@ -320,6 +335,9 @@ export async function callTool(
       content: [{ text: outcome.text, type: "text" }],
     };
     if (outcome.isError) result.isError = true;
+    if (outcome.retryable === false) {
+      result._meta = { [RETRYABLE_META_KEY]: false };
+    }
     if (outcome.structuredContent) {
       result.structuredContent = outcome.structuredContent;
     }

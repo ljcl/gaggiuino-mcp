@@ -1,7 +1,7 @@
 import { type App } from "@modelcontextprotocol/ext-apps";
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { describeToolError } from "./toolResult";
+import { describeToolError, isRetryable } from "./toolResult";
 
 /**
  * Where a server tool call is up to.
@@ -32,8 +32,20 @@ export interface ServerToolData<T> {
   status: ServerToolStatus;
   /** Text to show the user; the server's own wording when it supplied any. */
   error: string | null;
+  /**
+   * Whether a retry could change the error. `false` only when the server said
+   * the answer is final, so offer `retry` only when this is true.
+   */
+  retryable: boolean;
   /** Re-run the call. Safe to wire straight to a button. */
   retry: () => void;
+}
+
+type CallState<T> = Omit<ServerToolData<T>, "retry">;
+
+/** A call with no answer yet: not started, or in flight. */
+function unanswered<T>(status: "idle" | "loading"): CallState<T> {
+  return { data: null, error: null, retryable: true, status };
 }
 
 /**
@@ -44,6 +56,11 @@ export interface ServerToolData<T> {
  * faults and resolves with `isError` for tool-level faults; both land in
  * `error` as text, with the server's own message preferred over anything this
  * hook could invent.
+ *
+ * A call the host never answers still ends. `app.callServerTool` passes no
+ * timeout, so the MCP SDK's default applies (`DEFAULT_REQUEST_TIMEOUT_MSEC`,
+ * 60 s), and the rejection lands in `error` like any transport fault. The
+ * server's own deadline (20 s) normally answers first.
  */
 export function useServerToolData<T>({
   app,
@@ -52,11 +69,7 @@ export function useServerToolData<T>({
   parse,
   slowAfterMs = DEFAULT_SLOW_AFTER_MS,
 }: UseServerToolDataOptions<T>): ServerToolData<T> {
-  const [state, setState] = useState<{
-    data: T | null;
-    error: string | null;
-    status: ServerToolStatus;
-  }>({ data: null, error: null, status: "idle" });
+  const [state, setState] = useState<CallState<T>>(() => unanswered("idle"));
   const [attempt, setAttempt] = useState(0);
 
   const parseRef = useRef(parse);
@@ -72,12 +85,12 @@ export function useServerToolData<T>({
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run trigger
   useEffect(() => {
     if (!app || argsKey === null) {
-      setState({ data: null, error: null, status: "idle" });
+      setState(unanswered("idle"));
       return;
     }
 
     let cancelled = false;
-    setState({ data: null, error: null, status: "loading" });
+    setState(unanswered("loading"));
 
     const slowTimer = setTimeout(() => {
       if (cancelled) return;
@@ -96,6 +109,7 @@ export function useServerToolData<T>({
         setState({
           data: parseRef.current(result, toolName),
           error: null,
+          retryable: true,
           status: "ready",
         });
       })
@@ -104,6 +118,7 @@ export function useServerToolData<T>({
         setState({
           data: null,
           error: describeToolError(error),
+          retryable: isRetryable(error),
           status: "error",
         });
       })

@@ -50,6 +50,8 @@ interface ShotGraphProps {
   annotations?: Annotation[];
   comparisonAnnotations?: Annotation[];
   onRequestCompare?: () => void;
+  /** The compare button's text. See `ShotHeader`. */
+  compareLabel?: string;
   onDismissCompare?: () => void;
   compareLoading?: boolean;
   mode?: "mobile" | "desktop";
@@ -91,6 +93,7 @@ export function ShotGraph({
   annotations,
   comparisonAnnotations,
   onRequestCompare,
+  compareLabel,
   onDismissCompare,
   compareLoading,
   mode = "desktop",
@@ -215,6 +218,7 @@ export function ShotGraph({
         primary={primaryMeta}
         comparison={comparisonMeta}
         onRequestCompare={onRequestCompare}
+        compareLabel={compareLabel}
         onDismissCompare={onDismissCompare}
         compareLoading={compareLoading}
         mode={mode}

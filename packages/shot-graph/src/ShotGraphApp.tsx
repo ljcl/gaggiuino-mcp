@@ -4,10 +4,13 @@ import {
   callServerToolData,
   canDownloadFiles,
   DownloadIcon,
+  describeRenderError,
   describeToolError,
   downloadTextFile,
+  ErrorBoundary,
   ErrorState,
   ExpandIcon,
+  isRetryable,
   type LayoutMode,
   PressureFlowIcon,
   readToolJson,
@@ -22,7 +25,7 @@ import {
 } from "@gaggiuino/ui";
 import { type App as McpApp } from "@modelcontextprotocol/ext-apps";
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { type PressureCollapse } from "./collapse";
 import { DEFAULT_HIDDEN_SERIES } from "./constants";
 import { buildShotContextSummary } from "./contextSummary";
@@ -126,8 +129,14 @@ function AppContent({
 
   const [userComparison, setUserComparison] = useState<ShotData | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
-  const [compareError, setCompareError] = useState<string | null>(null);
+  const [compareError, setCompareError] = useState<{
+    message: string;
+    retryable: boolean;
+  } | null>(null);
   const [comparisonDismissed, setComparisonDismissed] = useState(false);
+  // Counts "Compare previous" clicks and dismissals. A compare that finds the
+  // count moved on while it waited was overtaken, and asks the model nothing.
+  const compareRequest = useRef(0);
   const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(
     DEFAULT_HIDDEN_SERIES,
   );
@@ -172,6 +181,8 @@ function AppContent({
 
   const handleRequestCompare = useCallback(async () => {
     if (!view) return;
+    compareRequest.current += 1;
+    const request = compareRequest.current;
     setCompareLoading(true);
     setCompareError(null);
     let shot: ShotData;
@@ -183,7 +194,10 @@ function AppContent({
         parseShot,
       );
     } catch (error) {
-      setCompareError(describeToolError(error));
+      setCompareError({
+        message: describeToolError(error),
+        retryable: isRetryable(error),
+      });
       return;
     } finally {
       setCompareLoading(false);
@@ -207,6 +221,9 @@ function AppContent({
         viewMode,
       ),
     );
+    // The user dismissed the comparison while the host answered. There is no
+    // comparison left to ask about.
+    if (request !== compareRequest.current) return;
     app
       .sendMessage({
         content: [
@@ -221,9 +238,16 @@ function AppContent({
   }, [app, view, hiddenSeries, viewMode, flushContext]);
 
   const handleDismissCompare = useCallback(() => {
+    compareRequest.current += 1;
     setComparisonDismissed(true);
     setUserComparison(null);
     setCompareError(null);
+  }, []);
+
+  // A comparison the host asked for is not fetched again: its data is still
+  // here, so showing it again only undoes the dismissal.
+  const handleRestoreComparison = useCallback(() => {
+    setComparisonDismissed(false);
   }, []);
 
   const handleExport = useCallback(() => {
@@ -309,7 +333,7 @@ function AppContent({
             primary.error ?? "The machine returned no data for this shot."
           }
           mode={mode}
-          onRetry={primary.retry}
+          onRetry={primary.retryable ? primary.retry : undefined}
           title="Couldn't load this shot"
         />
       </AppShell>
@@ -317,16 +341,46 @@ function AppContent({
   }
 
   // A failed comparison leaves the primary chart perfectly readable, so it is
-  // reported in a banner rather than replacing the view.
+  // reported in a banner rather than replacing the view. Retry shows only when
+  // a retry could change the answer: "there is no shot older than #32" is
+  // final.
   const comparisonFailure = compareError
-    ? { message: compareError, onRetry: handleRequestCompare }
+    ? {
+        message: compareError.message,
+        onRetry: compareError.retryable ? handleRequestCompare : undefined,
+      }
     : hostComparison.status === "error" && hostComparison.error
-      ? { message: hostComparison.error, onRetry: hostComparison.retry }
+      ? {
+          message: hostComparison.error,
+          onRetry: hostComparison.retryable ? hostComparison.retry : undefined,
+        }
       : null;
 
-  // Host-initiated comparison: the user can dismiss it, but "compare previous"
-  // would fight the argument the tool was called with.
+  // Host-initiated comparison: the user can dismiss it and bring it back, but
+  // "compare previous" would fight the argument the tool was called with.
   const hostInitiatedCompare = toolArgs.compare_shot_id !== undefined;
+  const hostComparisonPending =
+    hostComparison.status === "loading" || hostComparison.status === "slow";
+  const compare = hostInitiatedCompare
+    ? {
+        label: `Compare #${toolArgs.compare_shot_id}`,
+        loading: hostComparisonPending,
+        // While it loads, the button shows that it is loading. Once it is
+        // dismissed, the button brings it back. A failure is the banner's.
+        onRequest:
+          hostComparisonPending ||
+          (comparisonDismissed && hostComparison.data !== null)
+            ? handleRestoreComparison
+            : undefined,
+      }
+    : {
+        label: undefined,
+        loading: compareLoading,
+        // A final failure means there is no previous shot to fetch, so the
+        // button that fetches it goes too.
+        onRequest:
+          compareError?.retryable === false ? undefined : handleRequestCompare,
+      };
 
   return (
     <AppShell {...shell}>
@@ -341,14 +395,13 @@ function AppContent({
       )}
       {showPressureFlow ? (
         <PressureFlowPlot
+          compareLabel={compare.label}
+          compareLoading={compare.loading}
           comparisonMeta={view.comparisonMeta}
-          compareLoading={compareLoading}
           data={view.chartData}
           mode={mode}
           onDismissCompare={comparisonShot ? handleDismissCompare : undefined}
-          onRequestCompare={
-            hostInitiatedCompare ? undefined : handleRequestCompare
-          }
+          onRequestCompare={compare.onRequest}
           primaryMeta={view.primaryMeta}
         />
       ) : (
@@ -356,15 +409,14 @@ function AppContent({
           annotations={view.annotations}
           collapses={view.collapses}
           comparisonAnnotations={view.comparisonAnnotations}
+          compareLabel={compare.label}
+          compareLoading={compare.loading}
           comparisonMeta={view.comparisonMeta}
-          compareLoading={compareLoading}
           data={view.chartData}
           hidden={hiddenSeries}
           mode={mode}
           onDismissCompare={comparisonShot ? handleDismissCompare : undefined}
-          onRequestCompare={
-            hostInitiatedCompare ? undefined : handleRequestCompare
-          }
+          onRequestCompare={compare.onRequest}
           onVisibilityChange={setHiddenSeries}
           phases={view.phases}
           primaryMeta={view.primaryMeta}
@@ -374,10 +426,16 @@ function AppContent({
   );
 }
 
-/** Full-bleed message for the states before the chart can exist at all. */
-function Notice({ children }: { children: React.ReactNode }) {
+/**
+ * Full-bleed message for the states before the chart can exist at all. It is
+ * one live region, so a screen reader hears the wait end.
+ */
+function Notice({ children }: { children: ReactNode }) {
   return (
-    <div style={{ color: "var(--color-text-secondary)", padding: "24px" }}>
+    <div
+      role="status"
+      style={{ color: "var(--color-text-secondary)", padding: "24px" }}
+    >
       {children}
     </div>
   );
@@ -413,26 +471,68 @@ export function ShotGraphApp({
   slowAfterMs,
   contextDebounceMs,
 }: ShotGraphAppProps) {
-  const { app, connectError, hostContext, mode, toolInput } =
+  const { app, connectError, hostContext, mode, toolInput, toolInputEnd } =
     useHostRoot<ToolArgs>({
       ...HANDSHAKE,
       parseToolInput: parseToolArgs,
       useConnect,
     });
 
+  // The card chrome for the states that have no toolbar.
+  const shell = {
+    displayMode: hostContext.displayMode,
+    mode,
+    safeAreaInsets: hostContext.safeAreaInsets,
+  };
+
   if (connectError)
     return <Notice>Connection error: {connectError.message}</Notice>;
   if (!app) return <Notice>Connecting…</Notice>;
-  if (!toolInput) return <Notice>Waiting for shot data…</Notice>;
+  if (!toolInput) {
+    // Nothing can be retried here: with no shot id there is nothing to fetch.
+    if (toolInputEnd?.kind === "cancelled") {
+      return (
+        <Notice>
+          The tool call was cancelled, so there is no shot to show.
+          {toolInputEnd.reason && (
+            <> The host gave this reason: {toolInputEnd.reason}</>
+          )}
+        </Notice>
+      );
+    }
+    if (toolInputEnd?.kind === "invalid") {
+      return (
+        <AppShell {...shell}>
+          <ErrorState
+            message="The tool's arguments have no usable shot_id, so there is no shot to show."
+            title="Couldn't show a shot"
+          />
+        </AppShell>
+      );
+    }
+    return <Notice>Waiting for shot data…</Notice>;
+  }
 
   return (
-    <AppContent
-      app={app}
-      contextDebounceMs={contextDebounceMs}
-      hostContext={hostContext}
-      mode={mode}
-      slowAfterMs={slowAfterMs}
-      toolArgs={toolInput}
-    />
+    <ErrorBoundary
+      fallback={({ error, retry }) => (
+        <AppShell {...shell}>
+          <ErrorState
+            message={describeRenderError(error)}
+            onRetry={retry}
+            title="Couldn't draw this shot"
+          />
+        </AppShell>
+      )}
+    >
+      <AppContent
+        app={app}
+        contextDebounceMs={contextDebounceMs}
+        hostContext={hostContext}
+        mode={mode}
+        slowAfterMs={slowAfterMs}
+        toolArgs={toolInput}
+      />
+    </ErrorBoundary>
   );
 }
