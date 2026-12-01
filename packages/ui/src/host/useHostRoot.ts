@@ -3,7 +3,12 @@ import {
   type McpUiAppCapabilities,
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps";
-import { useApp, useHostStyles } from "@modelcontextprotocol/ext-apps/react";
+import {
+  type AppState,
+  type UseAppOptions,
+  useApp,
+  useHostStyles,
+} from "@modelcontextprotocol/ext-apps/react";
 import { type Implementation } from "@modelcontextprotocol/sdk/types.js";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -64,6 +69,14 @@ export interface UseHostRootOptions<TInput> {
   parseToolInput: (args: Record<string, unknown> | undefined) => TInput | null;
   /** Features this app provides to the host. Defaults to none. */
   capabilities?: McpUiAppCapabilities;
+  /**
+   * Test seam. The hook that creates the `App` and connects it to the host.
+   * Production leaves it unset and gets ext-apps' `useApp`, which talks to the
+   * host frame through `window.parent`. Stories pass a fake host's hook so the
+   * whole shell runs with no host at all (see `@gaggiuino/ui/fake-app`). It
+   * is called as a hook, so it must not change for the life of the component.
+   */
+  useConnect?: (options: UseAppOptions) => AppState;
 }
 
 export interface HostRoot<TInput> {
@@ -109,6 +122,7 @@ export function useHostRoot<TInput>({
   appInfo,
   parseToolInput,
   capabilities = {},
+  useConnect = useApp,
 }: UseHostRootOptions<TInput>): HostRoot<TInput> {
   const [toolInput, setToolInput] = useState<TInput | null>(null);
   const [hostContext, setHostContext] = useState<ShellHostContext>({});
@@ -118,7 +132,7 @@ export function useHostRoot<TInput>({
   const parseRef = useRef(parseToolInput);
   parseRef.current = parseToolInput;
 
-  const { app, error: connectError } = useApp({
+  const { app, error: connectError } = useConnect({
     appInfo,
     capabilities,
     onAppCreated: (created) => {

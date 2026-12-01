@@ -1,0 +1,663 @@
+import {
+  createFakeApp,
+  errorResult,
+  type FakeApp,
+  type FakeAppOptions,
+  jsonResult,
+  type ToolHandler,
+  textOf,
+} from "@gaggiuino/ui/fake-app";
+import { type Meta, type StoryObj } from "@storybook/react";
+import { expect, userEvent, waitFor, within } from "storybook/test";
+import { londiniumShot32, londiniumShot33 } from "./__fixtures__/chart-data";
+import { requireSeries } from "./constants";
+import { ShotGraphApp } from "./ShotGraphApp";
+import { type ShotData } from "./types";
+
+/**
+ * The whole app, as `main.tsx` mounts it, against a fake host.
+ *
+ * Every other shot-graph story renders a component with props. These render
+ * `ShotGraphApp`, so the host hooks in `@gaggiuino/ui` run for real: the
+ * handshake, the tool input, the server tool calls, the model context and the
+ * display mode. The fake records each request the app sends, in order, and the
+ * play function answers the server tool calls itself.
+ */
+const meta: Meta<typeof ShotGraphApp> = {
+  component: ShotGraphApp,
+  parameters: { layout: "fullscreen" },
+};
+
+export default meta;
+type Story = StoryObj<typeof ShotGraphApp>;
+
+const SHOTS: Record<string, ShotData> = {
+  "32": londiniumShot32,
+  "33": londiniumShot33,
+};
+
+/** The header line for each fixture shot. It tells the two shots apart. */
+const SHOT_33 = "37.6g in 29.2s";
+const SHOT_32 = "38.1g in 26.4s";
+
+/** The server's own wording when the machine cannot be reached. */
+const MACHINE_UNREACHABLE =
+  "Could not reach the Gaggiuino machine at http://gaggiuino.local. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected.";
+
+/** The server's own wording when no shot is older than the one on screen. */
+const NO_OLDER_SHOT =
+  "There is no shot older than #32 left on the machine. Gaggiuino keeps a limited history, so the shots before this one may have already been deleted.";
+
+/** `get_shot_raw_json`, answered from the two fixture shots. */
+const rawJson: ToolHandler = ({ shot_id }) => {
+  const shot = SHOTS[String(shot_id)];
+  return shot
+    ? jsonResult(shot)
+    : errorResult(`No shot with id '${String(shot_id)}' exists.`);
+};
+
+/** `get_previous_shot_json`: #32 comes before #33, and nothing before #32. */
+const previousJson: ToolHandler = ({ shot_id }) =>
+  String(shot_id) === "33"
+    ? jsonResult(londiniumShot32)
+    : errorResult(NO_OLDER_SHOT);
+
+const SERVER_TOOLS = {
+  get_previous_shot_json: previousJson,
+  get_shot_raw_json: rawJson,
+};
+
+/**
+ * Render the app against a new fake host. A loader makes the fake, so each
+ * render gets its own and the play function reads it from `loaded`. Pass a
+ * function when the options hold state, such as a responder that counts.
+ */
+function hosted(
+  options: FakeAppOptions | (() => FakeAppOptions) = {},
+): Pick<Story, "loaders" | "render"> {
+  return {
+    loaders: [
+      () => ({
+        fake: createFakeApp(
+          typeof options === "function" ? options() : options,
+        ),
+      }),
+    ],
+    render: (args, { loaded }) => (
+      <ShotGraphApp {...args} useConnect={fakeOf(loaded).useConnect} />
+    ),
+  };
+}
+
+function fakeOf(loaded: Record<string, unknown>): FakeApp {
+  return loaded.fake as FakeApp;
+}
+
+/** The text of every model context update the app sent, oldest first. */
+function contextUpdates(fake: FakeApp): string[] {
+  return fake.spies.updateModelContext.mock.calls.map(([params]) =>
+    textOf(params),
+  );
+}
+
+/** Pause long enough for a late answer to reach the screen, if it would. */
+function settle(ms = 100): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Whether recharts drew the series with this key. A series is matched on its
+ * colour and its dash together, because a goal line shares its metric's
+ * colour and two comparison strokes share a dash.
+ */
+function isDrawn(canvasElement: HTMLElement, key: string): boolean {
+  const { color, dash } = requireSeries(key);
+  return Array.from(
+    canvasElement.querySelectorAll(".recharts-line-curve"),
+  ).some(
+    (curve) =>
+      curve.getAttribute("stroke") === color &&
+      (curve.getAttribute("stroke-dasharray") ?? undefined) === dash,
+  );
+}
+
+/**
+ * The normal path: connect, receive the tool input, fetch the shot, draw it,
+ * and tell the model what is on screen.
+ */
+export const Ready: Story = {
+  ...hosted({ toolInput: { shot_id: 33 }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+
+    // The host relays the model's arguments as it got them. A numeric id is
+    // fetched as the string id the server's schema produces.
+    await expect(fake.spies.callServerTool).toHaveBeenCalledOnce();
+    await expect(fake.spies.callServerTool).toHaveBeenCalledWith({
+      arguments: { shot_id: "33" },
+      name: "get_shot_raw_json",
+    });
+
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1));
+    await expect(contextUpdates(fake)[0]).toContain("Shot #33 (Londinium)");
+  },
+};
+
+/** The handshake has not finished. Nothing is fetched yet. */
+export const Connecting: Story = {
+  ...hosted({ connection: "hang", tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText("Connecting…")).toBeVisible();
+    await expect(fakeOf(loaded).spies.callServerTool).not.toHaveBeenCalled();
+  },
+};
+
+/** The handshake failed. The app says why, in the error's own words. */
+export const ConnectionFailed: Story = {
+  ...hosted({ connection: new Error("Host did not answer ui/initialize") }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(
+      await canvas.findByText(
+        "Connection error: Host did not answer ui/initialize",
+      ),
+    ).toBeVisible();
+  },
+};
+
+/**
+ * Connected, but the host has not sent the tool's arguments yet. The app waits
+ * and fetches nothing. When they arrive, it loads the shot they name.
+ */
+export const ToolInputArrivesLater: Story = {
+  ...hosted({ tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    await expect(
+      await canvas.findByText("Waiting for shot data…"),
+    ).toBeVisible();
+    await expect(fake.spies.callServerTool).not.toHaveBeenCalled();
+
+    fake.sendToolInput({ shot_id: "33" });
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+  },
+};
+
+/**
+ * The machine is taking a while. After `slowAfterMs` the skeleton says so,
+ * and the chart still arrives when the answer does.
+ */
+export const Slow: Story = {
+  ...hosted({ toolInput: { shot_id: "33" } }),
+  args: { slowAfterMs: 50 },
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    const call = await fake.nextToolCall("get_shot_raw_json");
+
+    await expect(await canvas.findByRole("status")).toHaveTextContent(
+      "Still waiting on the machine…",
+    );
+
+    call.resolve(jsonResult(londiniumShot33));
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+    await expect(canvas.queryByRole("status")).toBeNull();
+  },
+};
+
+/**
+ * The server answered with an error. The app shows the server's text word for
+ * word, never a generic message, and Retry fetches the same shot again.
+ */
+export const ServerErrorThenRetry: Story = {
+  ...hosted({ toolInput: { shot_id: "33" } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      errorResult(MACHINE_UNREACHABLE),
+    );
+    await expect(await canvas.findByText(MACHINE_UNREACHABLE)).toBeVisible();
+    await expect(canvas.getByText("Couldn't load this shot")).toBeVisible();
+
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }));
+    const retry = await fake.nextToolCall("get_shot_raw_json");
+    await expect(retry.arguments).toEqual({ shot_id: "33" });
+
+    retry.resolve(jsonResult(londiniumShot33));
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+    await expect(canvas.queryByText(MACHINE_UNREACHABLE)).toBeNull();
+  },
+};
+
+/**
+ * The host sends new arguments while the first fetch is still out. The first
+ * answer arrives last, and the app must drop it: drawing it would show a shot
+ * the host no longer asked for.
+ */
+export const DropsAStaleAnswer: Story = {
+  ...hosted({ toolInput: { shot_id: "32" } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    const stale = await fake.nextToolCall("get_shot_raw_json");
+    await expect(stale.arguments).toEqual({ shot_id: "32" });
+
+    fake.sendToolInput({ shot_id: "33" });
+    const current = await fake.nextToolCall("get_shot_raw_json");
+    await expect(current.arguments).toEqual({ shot_id: "33" });
+
+    current.resolve(jsonResult(londiniumShot33));
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+
+    stale.resolve(jsonResult(londiniumShot32));
+    await settle();
+    await expect(canvas.queryByText(SHOT_32)).toBeNull();
+    await expect(canvas.getByText(SHOT_33)).toBeVisible();
+  },
+};
+
+/** Click "Compare previous" and answer the lookup with shot #32. */
+async function compareWithPrevious(
+  canvasElement: HTMLElement,
+  fake: FakeApp,
+): Promise<void> {
+  const canvas = within(canvasElement);
+  await userEvent.click(
+    await canvas.findByRole("button", { name: "Compare previous" }),
+  );
+  await expect(
+    canvas.getByRole("button", { name: "Loading..." }),
+  ).toBeDisabled();
+
+  const previous = await fake.nextToolCall("get_previous_shot_json");
+  // The server resolves "the shot before this one". Shot ids have gaps, so
+  // the app must not ask for `id - 1` itself.
+  await expect(previous.arguments).toEqual({ shot_id: "33" });
+  previous.resolve(jsonResult(londiniumShot32));
+
+  await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+}
+
+/**
+ * "Compare previous" fetches the previous shot, overlays it, asks the model to
+ * compare, and puts both shots in the model's context.
+ *
+ * This story does not assert which of the last two reaches the host first.
+ * That order is #258's question, and `fake.events` holds the timeline to
+ * answer it.
+ */
+export const CompareWithPrevious: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+
+    await compareWithPrevious(canvasElement, fake);
+
+    await waitFor(() => expect(fake.spies.sendMessage).toHaveBeenCalledOnce());
+    const message = textOf(fake.spies.sendMessage.mock.calls[0]?.[0]);
+    await expect(message).toContain("shot #33");
+    await expect(message).toContain("previous shot #32");
+
+    await waitFor(() =>
+      expect(contextUpdates(fake).at(-1)).toContain(
+        "Overlaid for comparison — Shot #32",
+      ),
+    );
+  },
+};
+
+/**
+ * Dismissing the comparison removes the overlay, brings back "Compare
+ * previous", and tells the model the overlay is gone.
+ */
+export const DismissComparison: Story = {
+  ...hosted({ toolInput: { shot_id: "33" }, tools: { ...SERVER_TOOLS } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await waitFor(() =>
+      expect(contextUpdates(fake).at(-1)).toContain("Overlaid for comparison"),
+    );
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Dismiss comparison" }),
+    );
+    await expect(canvas.queryByText(SHOT_32)).toBeNull();
+    await expect(
+      canvas.getByRole("button", { name: "Compare previous" }),
+    ).toBeEnabled();
+    await waitFor(() =>
+      expect(contextUpdates(fake).at(-1)).not.toContain(
+        "Overlaid for comparison",
+      ),
+    );
+  },
+};
+
+/**
+ * The comparison failed, but the primary shot is still worth reading. The
+ * server's text shows in a banner above the chart, not in place of it.
+ */
+export const ComparisonFails: Story = {
+  ...hosted({ toolInput: { shot_id: "32" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    await expect(await canvas.findByText(NO_OLDER_SHOT)).toBeVisible();
+    await expect(canvas.getByText(SHOT_32)).toBeVisible();
+  },
+};
+
+/**
+ * The model asked for a comparison in the tool call itself. The app fetches
+ * both shots by id and overlays them with no click from the user.
+ */
+export const HostStartedComparison: Story = {
+  ...hosted({
+    toolInput: { compare_shot_id: "32", shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await expect(
+      fake.toolCalls.map((call) => [call.name, call.arguments.shot_id]),
+    ).toEqual([
+      ["get_shot_raw_json", "33"],
+      ["get_shot_raw_json", "32"],
+    ]);
+  },
+};
+
+/**
+ * Switching to the pressure-against-flow view tells the model so. The shot
+ * and the hidden series do not change, so only the view can move the summary.
+ */
+export const SwitchView: Story = {
+  ...hosted({ toolInput: { shot_id: "33" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1));
+
+    const toggle = canvas.getByRole("button", {
+      name: "Show pressure against flow",
+    });
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await userEvent.click(toggle);
+
+    await expect(
+      await canvas.findByRole("button", {
+        name: "Show pressure and flow over time",
+      }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await waitFor(() =>
+      expect(contextUpdates(fake).at(-1)).toContain(
+        "switched to its pressure-against-flow view",
+      ),
+    );
+  },
+};
+
+/** A host that does not declare `downloadFile` gets no export button. */
+export const NoExportWithoutHostSupport: Story = {
+  ...hosted({ toolInput: { shot_id: "33" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+    // The toolbar is there, so the missing button is the gate and not an
+    // empty toolbar.
+    await expect(
+      canvas.getByRole("button", { name: "Show pressure against flow" }),
+    ).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Export CSV" }),
+    ).toBeNull();
+  },
+};
+
+/** A host that declares `downloadFile` gets the export, as one CSV file. */
+export const ExportCsv: Story = {
+  ...hosted({
+    hostCapabilities: { downloadFile: {} },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+
+    await userEvent.click(canvas.getByRole("button", { name: "Export CSV" }));
+    await expect(fake.spies.downloadFile).toHaveBeenCalledOnce();
+
+    const [block] = fake.spies.downloadFile.mock.calls[0]?.[0].contents ?? [];
+    const resource = block?.type === "resource" ? block.resource : undefined;
+    await expect(resource).toMatchObject({
+      mimeType: "text/csv",
+      uri: "file:///shot-33.csv",
+    });
+    // A header row plus one row per sample.
+    const text = resource && "text" in resource ? resource.text : "";
+    await expect(text.split("\n").length).toBeGreaterThan(100);
+  },
+};
+
+/**
+ * Fullscreen is offered only once the host lists it. This host does not at
+ * first, then says it does through `host-context-changed`.
+ */
+export const FullscreenNeedsHostSupport: Story = {
+  ...hosted({
+    hostContext: { availableDisplayModes: ["inline"], displayMode: "inline" },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+    await expect(
+      canvas.queryByRole("button", { name: "Enter fullscreen" }),
+    ).toBeNull();
+
+    fake.changeHostContext({ availableDisplayModes: ["inline", "fullscreen"] });
+    await expect(
+      await canvas.findByRole("button", { name: "Enter fullscreen" }),
+    ).toBeVisible();
+  },
+};
+
+/** The host grants fullscreen, and the button turns into its way back. */
+export const EnterAndLeaveFullscreen: Story = {
+  ...hosted({
+    hostContext: {
+      availableDisplayModes: ["inline", "fullscreen"],
+      displayMode: "inline",
+    },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Enter fullscreen" }),
+    );
+    await expect(fake.spies.requestDisplayMode).toHaveBeenLastCalledWith({
+      mode: "fullscreen",
+    });
+    const exit = await canvas.findByRole("button", { name: "Exit fullscreen" });
+    await expect(exit).toHaveAttribute("aria-pressed", "true");
+
+    await userEvent.click(exit);
+    await expect(fake.spies.requestDisplayMode).toHaveBeenLastCalledWith({
+      mode: "inline",
+    });
+    await expect(
+      await canvas.findByRole("button", { name: "Enter fullscreen" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  },
+};
+
+/**
+ * The host answers a display-mode request with the mode it actually applied.
+ * This one keeps the card inline, so the button must not claim fullscreen.
+ */
+export const FullscreenRefused: Story = {
+  ...hosted({
+    hostContext: {
+      availableDisplayModes: ["inline", "fullscreen"],
+      displayMode: "inline",
+    },
+    respond: { requestDisplayMode: () => ({ mode: "inline" }) },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Enter fullscreen" }),
+    );
+    await waitFor(() =>
+      expect(
+        fake.events.filter(
+          (event) =>
+            event.method === "requestDisplayMode" && event.phase === "resolve",
+        ),
+      ).toHaveLength(1),
+    );
+    await settle();
+    await expect(
+      canvas.getByRole("button", { name: "Enter fullscreen" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  },
+};
+
+/**
+ * A long window, so two clicks always land inside one on a slow machine. The
+ * stories that use it wait for the window to close, so keep it short enough.
+ */
+const CONTEXT_WINDOW_MS = 1000;
+
+/** Toggle a legend entry off and on again, inside one context window. */
+async function toggleTwice(canvasElement: HTMLElement): Promise<void> {
+  const pressure = within(canvasElement).getByRole("button", {
+    name: "Pressure",
+  });
+  await userEvent.click(pressure);
+  await userEvent.click(pressure);
+}
+
+/**
+ * Hiding a series and showing it again inside one window ends where it began.
+ * The host already has that summary, so the app sends nothing.
+ */
+export const ContextIsNotResent: Story = {
+  ...hosted({ toolInput: { shot_id: "33" }, tools: SERVER_TOOLS }),
+  args: { contextDebounceMs: CONTEXT_WINDOW_MS },
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    await within(canvasElement).findByText(SHOT_33);
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1), {
+      timeout: CONTEXT_WINDOW_MS * 2,
+    });
+
+    await toggleTwice(canvasElement);
+    await settle(CONTEXT_WINDOW_MS + 300);
+    await expect(contextUpdates(fake)).toHaveLength(1);
+  },
+};
+
+/**
+ * The host rejected the first update, so it may not have that summary. The
+ * same round trip as above must send it again.
+ */
+export const ContextResentAfterRejection: Story = {
+  ...hosted(() => {
+    let rejected = false;
+    return {
+      respond: {
+        updateModelContext: () => {
+          if (rejected) return {};
+          rejected = true;
+          throw new Error("Host is busy");
+        },
+      },
+      toolInput: { shot_id: "33" },
+      tools: SERVER_TOOLS,
+    };
+  }),
+  args: { contextDebounceMs: CONTEXT_WINDOW_MS },
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    await within(canvasElement).findByText(SHOT_33);
+    await waitFor(
+      () => expect(fake.events.map((event) => event.phase)).toContain("reject"),
+      { timeout: CONTEXT_WINDOW_MS * 2 },
+    );
+
+    await toggleTwice(canvasElement);
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(2), {
+      timeout: CONTEXT_WINDOW_MS * 2,
+    });
+    const [first, second] = contextUpdates(fake);
+    await expect(second).toBe(first);
+  },
+};
+
+/**
+ * On a phone, one legend tap hides a metric in both shots, the primary and
+ * the comparison together.
+ */
+export const MobileLegendHidesBothShots: Story = {
+  ...hosted({
+    hostContext: { platform: "mobile" },
+    toolInput: { compare_shot_id: "32", shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  globals: { viewport: { value: "claudeIosCard" } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_32);
+    await expect(isDrawn(canvasElement, "pressure")).toBe(true);
+    await expect(isDrawn(canvasElement, "pressureCmp")).toBe(true);
+
+    await userEvent.click(canvas.getByRole("button", { name: "Pressure" }));
+    await waitFor(() =>
+      expect(isDrawn(canvasElement, "pressureCmp")).toBe(false),
+    );
+    await expect(isDrawn(canvasElement, "pressure")).toBe(false);
+    await expect(isDrawn(canvasElement, "pumpFlow")).toBe(true);
+  },
+};

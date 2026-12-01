@@ -983,7 +983,7 @@ of the SVG and get clipped, leaving an axis that reserves width and shows nothin
 ### The second view: pressure against flow
 
 `PressureFlowPlot.tsx` plots the shot as a parametric loop — pressure on y, flow on
-x, traced in time order — and `main.tsx`'s `viewMode` toolbar button switches between
+x, traced in time order — and `ShotGraphApp.tsx`'s `viewMode` toolbar button switches between
 it and the time chart. The time chart shares one x axis across every series, which is
 right and cannot show the relationship these two metrics have with *each other*.
 
@@ -1067,7 +1067,7 @@ one, so a switch that did not change the string would be silently suppressed.
 
 `ShotGraph`'s `hidden` prop is optional and controlled-when-passed. A view switch
 unmounts `ShotGraph`; with the set living only inside the component, that unmount
-resets it to the default while `main.tsx`'s mirror — the copy
+resets it to the default while `ShotGraphApp.tsx`'s mirror — the copy
 `updateModelContext` reports — keeps the user's choices. The legend and the
 chart always agree with each other, since both
 read the same value; what diverges is **the model's picture of the screen**, with
@@ -1078,8 +1078,10 @@ directly are unaffected.
 ### The app shell (`packages/ui`)
 
 Host plumbing lives in `packages/ui/src/host/` so a second espresso view (steam
-dashboard, shot trends) starts from the shell rather than a copy of `main.tsx`.
-`main.tsx` is composition: parse tool input, fetch, render.
+dashboard, shot trends) starts from the shell rather than a copy of the shot
+graph. `ShotGraphApp.tsx` is composition: parse tool input, fetch, render.
+`main.tsx` only mounts it, because a module that calls `createRoot` when it loads
+cannot render in a story.
 
 | Module | Responsibility |
 | --- | --- |
@@ -1110,6 +1112,35 @@ Three rules the shell exists to enforce:
 as from `host-context-changed`. This is load-bearing: hosts send
 `availableDisplayModes` in the initialize result and may never send it again,
 so an app that only listens for the notification never offers fullscreen.
+
+### Stories run the whole app against a fake host
+
+`ShotGraphApp.stories.tsx` renders `ShotGraphApp` with `createFakeApp` from
+`@gaggiuino/ui/fake-app` (`packages/ui/src/__fixtures__/fakeApp.ts`). So the
+four host hooks and the app's composition run in story play functions. They used
+to be at 0% of functions in story coverage, and the compare-ordering regression
+(#258) shipped through that gap. Four things are load-bearing:
+
+- **The seam is `useHostRoot`'s `useConnect` option.** It defaults to ext-apps'
+  `useApp`, so production calls the same hook as before. There is no other way
+  in: `useApp` always connects through `window.parent`.
+- **The fake keeps a timeline, not only a call list.** `events` holds each
+  request the app sent (`phase: "call"`) and each answer the host gave
+  (`"resolve"` or `"reject"`), in order. "Was the context update answered before
+  the message went out?" is then two indexes into one list. Each request method
+  also has an `fn()` spy under `spies`.
+- **A server tool with no handler stays pending.** `nextToolCall(name)` hands
+  the play function the next call to answer with `jsonResult` or `errorResult`.
+  That is how a story holds the slow state, or answers a stale call after the
+  current one.
+- **It fakes the `App` methods the shell calls, not the protocol.** A check on
+  the wire format (`ui/message`, `ui/update-model-context`) still needs a real
+  host.
+
+`ShotGraphApp`'s `slowAfterMs` and `contextDebounceMs` props exist for these
+stories. The slow story shortens the first so it does not wait four seconds.
+The context stories lengthen the second so that two clicks always land inside
+one window, even on a loaded CI runner.
 
 ## Design tokens and theming
 
@@ -1276,8 +1307,9 @@ Where an assertion lives depends on what it needs, not on which package it is in
 - **Anything a browser has to resolve** goes in a story `play` function so it runs under
   `test:stories`. The token invariants in `packages/design-system` are the case that defines
   the rule — they assert what the *browser* computes for a token, which no headless runner can
-  answer. The same goes for component behaviour: the retry loop in `ErrorState` and the
-  visibility callback in `ShotGraph` are `play` functions for exactly this reason.
+  answer. The same goes for component behaviour: the retry loop in `ErrorState`, the
+  visibility callback in `ShotGraph`, and the host hooks (through the fake host in
+  `ShotGraphApp.stories.tsx`) are `play` functions for exactly this reason.
 - **Pure functions with no DOM** run under a plain `vitest run`. `packages/ui` and
   `packages/shot-graph` each have one, covering `layoutMode`, `toolResult`, `download`, `csv`,
   `contextSummary`, and `a11y` (the generated chart name and description). This is not a second

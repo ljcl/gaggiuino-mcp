@@ -466,7 +466,7 @@ export const ReportsVisibilityChanges: Story = {
  * The `hidden` prop, controlled by a parent across an unmount.
  *
  * Switching views unmounts this chart; uncontrolled, the hidden set resets to
- * the default while `main.tsx`'s copy — the one `updateModelContext` reports —
+ * the default while `ShotGraphApp`'s copy — the one `updateModelContext` reports —
  * keeps the user's choices, and the model's picture of the screen silently
  * diverges. The remount below is what a view switch does.
  */
