@@ -1008,6 +1008,16 @@ The `view_shot_graph` tool renders an interactive Recharts chart in MCP-compatib
 - Supports shot comparison overlay; "Compare previous" calls
   `get_previous_shot_json`, which resolves the real previous id server-side
   rather than subtracting one from the current one
+- "Compare previous" then asks the model to compare the two shots, and the
+  numbers reach the model only through the model context. A host may hold a
+  context update until the next user message, and the compare message is that
+  message. So the app sends the comparison's context with
+  `useModelContextSync`'s `flush`, waits for the host to answer, and only then
+  sends the message. The debounced sync cannot do this: its timer fires after
+  the message has gone.
+  `flush` records what it sent, so the sync does not send it again, and it
+  never rejects, so a refused update does not stop the message.
+  `CompareWaitsForContext` holds the host's answer and pins the order.
 
 ### The series registry
 
@@ -1167,7 +1177,7 @@ cannot render in a story.
 | `useHostRoot` | `useApp` + `useHostStyles`, tool-input parsing, host-context tracking, mobile/desktop detection |
 | `useServerToolData` | Fetch/slow/ready/error/retry state machine over `callServerTool` |
 | `useDisplayMode` | `requestDisplayMode`, gated on the host's `availableDisplayModes` |
-| `useModelContextSync` | Debounced, deduplicated `updateModelContext` |
+| `useModelContextSync` | Debounced, deduplicated `updateModelContext`, plus `flush` to send one now |
 | `toolResult.ts` | `readToolJson` / `describeToolError` — the only place a tool result is read |
 | `download.ts` | `canDownloadFiles`, `downloadTextFile`, `toCsv` |
 | `layoutMode.ts` | Pure mobile-detection signals, unit-tested |

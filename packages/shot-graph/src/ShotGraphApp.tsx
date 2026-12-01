@@ -31,7 +31,7 @@ import { PressureFlowPlot } from "./PressureFlowPlot";
 import { derivePhaseRegions } from "./phases";
 import { ShotGraph } from "./ShotGraph";
 import { parseToolArgs, type ToolArgs } from "./toolArgs";
-import { type ShotData } from "./types";
+import { type Annotation, type ShotData, type ShotMeta } from "./types";
 
 /** App-visibility tool that serves the raw shot JSON this chart plots. */
 const RAW_JSON_TOOL = "get_shot_raw_json";
@@ -44,6 +44,36 @@ const PREVIOUS_JSON_TOOL = "get_previous_shot_json";
 
 function parseShot(result: CallToolResult, toolName: string): ShotData {
   return readToolJson<ShotData>(result, toolName);
+}
+
+type ViewMode = "timeline" | "pressureFlow";
+
+/** The parts of the view that the model is told about. */
+interface SummarizedView {
+  annotations: readonly Annotation[];
+  comparisonAnnotations?: readonly Annotation[];
+  comparisonMeta?: ShotMeta;
+  primaryMeta: ShotMeta;
+}
+
+/**
+ * The model context for a view. The render path and "Compare previous" both
+ * use it. A comparison then gives the same string on both paths, so the
+ * debounced sync skips the summary that the comparison already sent.
+ */
+function summarizeView(
+  view: SummarizedView,
+  hidden: ReadonlySet<string>,
+  viewMode: ViewMode,
+): string {
+  return buildShotContextSummary({
+    annotations: view.annotations,
+    comparison: view.comparisonMeta,
+    comparisonAnnotations: view.comparisonAnnotations,
+    hidden,
+    primary: view.primaryMeta,
+    view: viewMode,
+  });
 }
 
 interface AppContentProps {
@@ -91,9 +121,7 @@ function AppContent({
   const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(
     DEFAULT_HIDDEN_SERIES,
   );
-  const [viewMode, setViewMode] = useState<"timeline" | "pressureFlow">(
-    "timeline",
-  );
+  const [viewMode, setViewMode] = useState<ViewMode>("timeline");
 
   const { canFullscreen, displayMode, isFullscreen, toggleFullscreen } =
     useDisplayMode(app, hostContext);
@@ -118,58 +146,68 @@ function AppContent({
   }, [primaryShot, comparisonShot]);
 
   const contextSummary = useMemo(
-    () =>
-      view
-        ? buildShotContextSummary({
-            annotations: view.annotations,
-            comparison: view.comparisonMeta,
-            comparisonAnnotations: view.comparisonAnnotations,
-            hidden: hiddenSeries,
-            primary: view.primaryMeta,
-            view: viewMode,
-          })
-        : null,
+    () => (view ? summarizeView(view, hiddenSeries, viewMode) : null),
     // `viewMode` is load-bearing in this list. `useModelContextSync` drops a
     // summary identical to the last one it sent, so a view switch that did not
     // change the string would be silently suppressed and the model would keep
     // describing the chart the user just navigated away from.
     [view, hiddenSeries, viewMode],
   );
-  useModelContextSync(app, contextSummary, contextDebounceMs);
+  const { flush: flushContext } = useModelContextSync(
+    app,
+    contextSummary,
+    contextDebounceMs,
+  );
 
   const handleRequestCompare = useCallback(async () => {
     if (!view) return;
     setCompareLoading(true);
     setCompareError(null);
+    let shot: ShotData;
     try {
-      const shot = await callServerToolData(
+      shot = await callServerToolData(
         app,
         PREVIOUS_JSON_TOOL,
         { shot_id: view.primaryMeta.id },
         parseShot,
       );
-      setComparisonDismissed(false);
-      setUserComparison(shot);
-
-      // The model gets the numbers from useModelContextSync; this only asks it
-      // to say something about them.
-      app
-        .sendMessage({
-          content: [
-            {
-              text: `I'm now comparing shot #${view.primaryMeta.id} with the previous shot #${shot.id}. Can you briefly analyze the differences between these two shots?`,
-              type: "text",
-            },
-          ],
-          role: "user",
-        })
-        .catch(() => {});
     } catch (error) {
       setCompareError(describeToolError(error));
+      return;
     } finally {
       setCompareLoading(false);
     }
-  }, [app, view]);
+    setComparisonDismissed(false);
+    setUserComparison(shot);
+
+    // The message asks the model about numbers that only the context carries.
+    // A host may hold a context update until the next user message, and this
+    // message is that message. So send the comparison first, without the
+    // debounce, and wait for the host to answer. `flush` never rejects, so a
+    // refused update does not stop the message.
+    await flushContext(
+      summarizeView(
+        {
+          ...view,
+          comparisonAnnotations: extractAnnotations(shot),
+          comparisonMeta: extractMeta(shot),
+        },
+        hiddenSeries,
+        viewMode,
+      ),
+    );
+    app
+      .sendMessage({
+        content: [
+          {
+            text: `I'm now comparing shot #${view.primaryMeta.id} with the previous shot #${shot.id}. Can you briefly analyze the differences between these two shots?`,
+            type: "text",
+          },
+        ],
+        role: "user",
+      })
+      .catch(() => {});
+  }, [app, view, hiddenSeries, viewMode, flushContext]);
 
   const handleDismissCompare = useCallback(() => {
     setComparisonDismissed(true);

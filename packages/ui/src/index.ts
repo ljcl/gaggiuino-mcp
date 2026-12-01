@@ -32,6 +32,7 @@ export {
 } from "./host/useHostRoot";
 export {
   DEFAULT_CONTEXT_DEBOUNCE_MS,
+  type ModelContextSync,
   useModelContextSync,
 } from "./host/useModelContextSync";
 export {

@@ -67,6 +67,11 @@ const SERVER_TOOLS = {
   get_shot_raw_json: rawJson,
 };
 
+/** Render the app against the fake host that a loader put in `loaded.fake`. */
+const renderHosted: Story["render"] = (args, { loaded }) => (
+  <ShotGraphApp {...args} useConnect={fakeOf(loaded).useConnect} />
+);
+
 /**
  * Render the app against a new fake host. A loader makes the fake, so each
  * render gets its own and the play function reads it from `loaded`. Pass a
@@ -83,9 +88,7 @@ function hosted(
         ),
       }),
     ],
-    render: (args, { loaded }) => (
-      <ShotGraphApp {...args} useConnect={fakeOf(loaded).useConnect} />
-    ),
+    render: renderHosted,
   };
 }
 
@@ -99,6 +102,34 @@ function contextUpdates(fake: FakeApp): string[] {
     textOf(params),
   );
 }
+
+/** The line that tells the model shot #32 is overlaid. */
+const COMPARISON_CONTEXT = "Overlaid for comparison — Shot #32";
+
+/**
+ * Where the host answered the comparison's context update, and where the app
+ * asked the model to compare. Each is an index into `fake.events`, or -1.
+ */
+function compareOrder(fake: FakeApp): { answered: number; asked: number } {
+  return {
+    answered: fake.events.findIndex(
+      (event) =>
+        event.method === "updateModelContext" &&
+        event.phase !== "call" &&
+        textOf(event.params).includes(COMPARISON_CONTEXT),
+    ),
+    asked: fake.events.findIndex(
+      (event) => event.method === "sendMessage" && event.phase === "call",
+    ),
+  };
+}
+
+/**
+ * A long debounce window, so two clicks always land inside one on a slow
+ * machine. The stories that use it wait for the window to close, so keep it
+ * short enough.
+ */
+const CONTEXT_WINDOW_MS = 1000;
 
 /** Pause long enough for a late answer to reach the screen, if it would. */
 function settle(ms = 100): Promise<void> {
@@ -288,22 +319,26 @@ async function compareWithPrevious(
 }
 
 /**
- * "Compare previous" fetches the previous shot, overlays it, asks the model to
- * compare, and puts both shots in the model's context.
+ * "Compare previous" fetches the previous shot, overlays it, puts both shots
+ * in the model's context, and then asks the model to compare.
  *
- * This story does not assert which of the last two reaches the host first.
- * That order is #258's question, and `fake.events` holds the timeline to
- * answer it.
+ * The comparison's context goes out once. The app sends it at once for the
+ * message, so the debounced sync has nothing left to send when the window
+ * closes.
  */
 export const CompareWithPrevious: Story = {
   ...hosted({
     toolInput: { shot_id: "33" },
     tools: { get_shot_raw_json: rawJson },
   }),
+  args: { contextDebounceMs: CONTEXT_WINDOW_MS },
   play: async ({ canvasElement, loaded }) => {
     const fake = fakeOf(loaded);
     const canvas = within(canvasElement);
     await canvas.findByText(SHOT_33);
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1), {
+      timeout: CONTEXT_WINDOW_MS * 2,
+    });
 
     await compareWithPrevious(canvasElement, fake);
 
@@ -312,11 +347,107 @@ export const CompareWithPrevious: Story = {
     await expect(message).toContain("shot #33");
     await expect(message).toContain("previous shot #32");
 
+    const { answered, asked } = compareOrder(fake);
+    await expect(answered).toBeGreaterThan(-1);
+    await expect(answered).toBeLessThan(asked);
+
+    await settle(CONTEXT_WINDOW_MS + 300);
+    const updates = contextUpdates(fake);
+    await expect(updates).toHaveLength(2);
+    await expect(updates[1]).toContain(COMPARISON_CONTEXT);
+  },
+};
+
+/**
+ * A debounce window that no story waits out. Inside it, only the app's
+ * immediate send can deliver the comparison's context.
+ */
+const UNREACHED_WINDOW_MS = 60_000;
+
+/**
+ * The compare message asks about numbers that only the context carries. A
+ * host may hold a context update until the next user message, and this
+ * message is that message. So the app must send the comparison's context
+ * first, and send the message only after the host has answered it.
+ *
+ * The host here holds that answer until the play function releases it. The
+ * debounce window never closes, so a timer cannot put the update first.
+ */
+export const CompareWaitsForContext: Story = {
+  args: { contextDebounceMs: UNREACHED_WINDOW_MS },
+  loaders: [
+    () => {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return {
+        fake: createFakeApp({
+          respond: {
+            updateModelContext: async (params) => {
+              if (textOf(params).includes(COMPARISON_CONTEXT)) await held;
+              return {};
+            },
+          },
+          toolInput: { shot_id: "33" },
+          tools: { get_shot_raw_json: rawJson },
+        }),
+        release,
+      };
+    },
+  ],
+  render: renderHosted,
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    await within(canvasElement).findByText(SHOT_33);
+
+    await compareWithPrevious(canvasElement, fake);
+
+    // The window never closed, so the first summary was never sent. The
+    // comparison's summary replaces it, and it went out at once.
     await waitFor(() =>
-      expect(contextUpdates(fake).at(-1)).toContain(
-        "Overlaid for comparison — Shot #32",
-      ),
+      expect(contextUpdates(fake)).toEqual([
+        expect.stringContaining(COMPARISON_CONTEXT),
+      ]),
     );
+    await settle();
+    await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
+
+    (loaded.release as () => void)();
+    await waitFor(() => expect(fake.spies.sendMessage).toHaveBeenCalledOnce());
+    const { answered, asked } = compareOrder(fake);
+    await expect(fake.events[answered]?.phase).toBe("resolve");
+    await expect(answered).toBeLessThan(asked);
+  },
+};
+
+/**
+ * The host refused the comparison's context. The context is only an aid, so
+ * the app still asks the model to compare.
+ */
+export const CompareAfterContextRefused: Story = {
+  ...hosted({
+    respond: {
+      updateModelContext: (params) => {
+        if (textOf(params).includes(COMPARISON_CONTEXT)) {
+          throw new Error("Host is busy");
+        }
+        return {};
+      },
+    },
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    await within(canvasElement).findByText(SHOT_33);
+
+    await compareWithPrevious(canvasElement, fake);
+
+    await waitFor(() => expect(fake.spies.sendMessage).toHaveBeenCalledOnce());
+    const { answered, asked } = compareOrder(fake);
+    await expect(fake.events[answered]?.phase).toBe("reject");
+    await expect(answered).toBeLessThan(asked);
   },
 };
 
@@ -563,12 +694,6 @@ export const FullscreenRefused: Story = {
     ).toHaveAttribute("aria-pressed", "false");
   },
 };
-
-/**
- * A long window, so two clicks always land inside one on a slow machine. The
- * stories that use it wait for the window to close, so keep it short enough.
- */
-const CONTEXT_WINDOW_MS = 1000;
 
 /** Toggle a legend entry off and on again, inside one context window. */
 async function toggleTwice(canvasElement: HTMLElement): Promise<void> {
