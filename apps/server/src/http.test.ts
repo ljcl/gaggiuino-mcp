@@ -457,6 +457,64 @@ describe("browser origins", () => {
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe(null);
   });
 
+  it("lets an allowed origin read the 401 challenge", async () => {
+    // The challenge is how a client learns where to authenticate. A browser
+    // discards a response with no `Access-Control-Allow-Origin`, so a bare 401
+    // left a browser client on an allowed origin with nothing to act on.
+    const cases: Array<[label: string, headers: Record<string, string>]> = [
+      ["no token", { origin: "https://claude.ai" }],
+      [
+        "bad token",
+        { authorization: "Bearer nonsense", origin: "https://claude.ai" },
+      ],
+    ];
+    for (const [label, headers] of cases) {
+      const response = await handler.fetch(rpc("tools/list", {}, headers));
+      expect(response.status, label).toBe(401);
+      expect(response.headers.get("Access-Control-Allow-Origin"), label).toBe(
+        "https://claude.ai",
+      );
+      expect(response.headers.get("Vary"), label).toBe("Origin");
+      expect(response.headers.get("WWW-Authenticate"), label).toContain(
+        "resource_metadata=",
+      );
+    }
+  });
+
+  it("lets an allowed origin read a Host refusal", async () => {
+    // Every refusal past the preflight is wrapped, not only the 401. The
+    // origin passed the allowlist, so its page may read why it was refused.
+    handler = createFetchHandler({
+      security: { ...BROWSER, allowedHosts: ["localhost:8000"] },
+    });
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        authorized({ host: "evil.test", origin: "https://claude.ai" }),
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe(
+      "https://claude.ai",
+    );
+  });
+
+  it("gives a disallowed origin neither CORS headers nor a challenge", async () => {
+    // The Origin check runs before the token, so no challenge is built, and
+    // `corsHeaders` is empty for this origin, so the browser blocks the 403.
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        { authorization: "Bearer nonsense", origin: "https://evil.test" },
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe(null);
+    expect(response.headers.get("WWW-Authenticate")).toBe(null);
+  });
+
   it("still refuses a preflight from an origin outside the allowlist", async () => {
     const response = await handler.fetch(
       new Request("http://localhost:8000/mcp", {

@@ -212,6 +212,13 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
         const preflight = handlePreflight(req, options.security);
         if (preflight) return preflight;
 
+        // Every answer below carries these, refusals included. A browser
+        // discards a response that has no `Access-Control-Allow-Origin`, and a
+        // 401 the client cannot read is a challenge it cannot answer. They are
+        // empty for an origin off the allowlist, so an Origin refusal stays
+        // unreadable to the page that sent it.
+        const cors = corsHeaders(req, options.security);
+
         // One call runs the whole gate in order: Origin, Host, then the token.
         // A request refused on Origin or Host is therefore never verified, so
         // a cross-origin probe cannot make this server call its IdP. The gate
@@ -241,13 +248,10 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
             reason: gate.reason,
             status: gate.refusal.status,
           });
-          return gate.refusal;
+          return withCors(gate.refusal, cors);
         }
 
-        return withCors(
-          await handleMcp(req, gate.grant),
-          corsHeaders(req, options.security),
-        );
+        return withCors(await handleMcp(req, gate.grant), cors);
       }
 
       return new Response("Not found", { status: 404 });

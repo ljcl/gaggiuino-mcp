@@ -1914,7 +1914,10 @@ Five things about the gate are load-bearing:
   `checkOrigin` is half a cross-origin request; without
   `Access-Control-Allow-Origin` on the way back the browser discards a response
   the server was happy to send, so `MCP_ALLOWED_ORIGINS` allowed an origin that
-  still could not talk to the server. `handlePreflight` answers `OPTIONS` — an
+  still could not talk to the server. `http.ts` wraps every answer past the
+  preflight, the gate's own 401 and 403 included: a 401 the page cannot read is
+  a challenge it cannot answer. An origin off the allowlist still gets no
+  headers, so its 403 stays unreadable. `handlePreflight` answers `OPTIONS` — an
   unanswered preflight is a 405 and a dead browser client — and
   `Access-Control-Expose-Headers: mcp-session-id` is
   mandatory — it is not CORS-safelisted, and a Streamable HTTP client that
