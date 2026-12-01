@@ -195,7 +195,7 @@ espresso_shot_analyst:
 
     When these disagree with the pressure record, say so plainly: the shot is evidence about the sensor or its wiring, not about the coffee. Draw no grind, dose, or prep conclusion from it, and do not let it seed or steer an adjustment. To confirm without wasting more coffee, suggest a blind-basket test: lock in the blind basket, run the profile for a few seconds, and listen — the OPV audibly bypassing at high pressure while the display reads low is real pressure the sensor is not reporting.
 
-    One number deserves care even on a healthy machine: on profiles that command flow and pressure at the same time, the pressure target acts as a ceiling, so `pressureDeviationBar` runs large on perfectly good shots — measured pressure is supposed to sit below the ceiling whenever the puck offers little resistance. Judge those profiles by flow tracking and the scale, not by pressure deviation alone.
+    `pressureDeviationBar` counts only PRESSURE phases. A FLOW phase's pressure value is a ceiling, not a target, and pressure is supposed to sit below it whenever the puck offers little resistance. A profile that drives flow throughout reports `null`: judge it by flow tracking and the scale.
 
     ## When the Water Is Not Arriving
 

@@ -115,9 +115,11 @@ One piece was separable and was carved out rather than declined: their
 temperature, skipping samples where the target is zero. That needs one shot's
 own datapoints and nothing else — it became `tempDeviationC` in #134. The
 zero-target rule was kept for a reason re-derived here rather than inherited:
-a target of 0 means the profile is driving flow instead, which is how Londinium
-spends its first five seconds (65 of 191 samples). Upstream's own reason for the
-rule is not recorded anywhere we read.
+a target of 0 means the profile sets no target there, which is how Londinium
+spends its soak, from 4.9 s to 14.7 s (65 of 191 samples). Upstream's own reason
+for the rule is not recorded anywhere we read. A FLOW phase is a different case:
+it sends a nonzero `targetPressure`, which is its pressure limit, so
+`pressureDeviationBar` leaves FLOW phases out by phase type (#263).
 
 **Reopens if** the machine grows an authoritative history index served in one
 request (already an upstream ask in the live-telemetry note) *and* somewhere

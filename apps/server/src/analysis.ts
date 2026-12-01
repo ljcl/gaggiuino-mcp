@@ -113,21 +113,28 @@ export type ShotSummary = z.output<typeof ShotSummarySchema>;
 /**
  * How far a measured series ran from the target the profile commanded for it.
  *
- * Mean absolute deviation over the samples where a target was **commanded** —
- * a target of `0` means the profile is not driving that quantity here, not that
- * it asked for zero, and some profiles spend their opening seconds exactly
- * there while filling. Averaging those samples in reports a shot as several bar
- * off target for doing what it was told. `pairedSamples` makes that call, and
- * decides which instants are samples at all.
+ * Mean absolute deviation over the samples whose target is not `null`.
+ * `pairedSamples` decides which instants are samples, and turns a target of
+ * `0` into `null`. The record carries `0` where the profile sets no target at
+ * all, such as Londinium's soak after the fill. That is not a request for zero,
+ * and averaging those samples in reports a shot as off target for doing what
+ * it was told.
+ *
+ * The caller decides which samples to pass. For temperature that is every
+ * sample. For pressure it is only the samples in a PRESSURE phase, because a
+ * FLOW phase's pressure value is a limit and not a target: see
+ * `pressureDrivenSamples`.
  *
  * This is the question `tempStability` cannot answer. A spread says whether the
  * boiler wobbled; it says nothing about whether it wobbled around the right
  * number, so a shot held rock-steady three degrees cold reads as "stable".
  *
  * Deliberately a plain mean over every commanded sample, including the moments
- * just after the target steps, when the measured value is still catching up.
- * Excluding a window either side of each target step was considered and
- * rejected: it moves the answer too little to justify the extra rule.
+ * just after the target steps, when the measured value is still catching up. A
+ * ramp is part of what the profile asks for, and a reading that lags it did not
+ * hit the target. On the captured Londinium shots that lag, on the ramp up out
+ * of the soak, is most of the pressure number. AGENTS.md ("A spread is not an
+ * accuracy") records the measurement.
  */
 function meanDeviationFromTarget(samples: PairedSample[]): number | null {
   let total = 0;
@@ -140,6 +147,37 @@ function meanDeviationFromTarget(samples: PairedSample[]): number | null {
   }
 
   return counted === 0 ? null : total / counted;
+}
+
+/**
+ * The pressure samples taken while the profile was driving pressure.
+ *
+ * A phase drives one quantity and limits the other. A FLOW phase still sends a
+ * `targetPressure`, but that value is the phase's pressure limit. Pressure is
+ * meant to stay at or under it, and it sits well under it whenever the puck
+ * offers little resistance. Falling short of a limit is not a missed target.
+ * Londinium's fill shows it: a 4 bar limit, and pressure that climbs from 0.3
+ * to 3.8 bar under it. So a sample counts only when the phase that holds it is
+ * a PRESSURE phase.
+ *
+ * The phase comes from `phaseStartIndexes`, the same segmentation the phase
+ * breakdown and the chart use, so this metric and the breakdown agree on which
+ * phase each sample is in. Each sample's wire `index` finds its phase.
+ *
+ * A profile that names no phases gives no type to read. None of its samples
+ * count, so the metric is `null`, and the phase breakdown says the phases are
+ * not available. A number that might include a fill's pressure limit would be
+ * repeated as fact, and that is worse than no number.
+ */
+function pressureDrivenSamples(shotData: ShotData): PairedSample[] {
+  const { datapoints, profile } = shotData;
+  const profilePhases = profile.phases ?? [];
+  const startIndexes = phaseStartIndexes(datapoints, profilePhases.length);
+
+  return pairedSamples(datapoints, "pressure").filter((sample) => {
+    const phase = startIndexes.findLastIndex((start) => start <= sample.index);
+    return profilePhases[phase]?.type === "PRESSURE";
+  });
 }
 
 export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
@@ -197,7 +235,7 @@ export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
       pairedSamples(datapoints, "temperature"),
     ),
     pressureDeviationBar: meanDeviationFromTarget(
-      pairedSamples(datapoints, "pressure"),
+      pressureDrivenSamples(shotData),
     ),
     targetWeightG: targetWeight,
   };
@@ -273,6 +311,32 @@ function findPhaseCandidates(
   return candidates;
 }
 
+/**
+ * The wire index where each profile phase begins, in shot order. The first
+ * phase begins at `0`, and position `i` holds the start of `phases[i]`. This is
+ * the selection half of the rule `findPhaseCandidates` describes.
+ *
+ * The phase breakdown and `pressureDeviationBar` both read phases from here,
+ * so they cannot place a sample in two different phases. Empty when the profile
+ * names no phases: then there is nothing to bound the count, or to name.
+ */
+function phaseStartIndexes(
+  datapoints: ShotData["datapoints"],
+  phaseCount: number,
+): number[] {
+  if (phaseCount === 0) return [];
+
+  const boundaries = findPhaseCandidates(datapoints)
+    // Rank by strength, keep what the profile has room for, then put the
+    // survivors back in time order.
+    .sort((a, b) => b.strength - a.strength)
+    .slice(0, phaseCount - 1)
+    .map((candidate) => candidate.index)
+    .sort((a, b) => a - b);
+
+  return [0, ...boundaries];
+}
+
 function extractPhaseSummary(shotData: ShotData): PhaseSummary[] {
   const { datapoints, profile } = shotData;
   const times = datapoints.timeInShot ?? [];
@@ -284,15 +348,7 @@ function extractPhaseSummary(shotData: ShotData): PhaseSummary[] {
     return [];
   }
 
-  const boundaries = findPhaseCandidates(datapoints)
-    // Rank by strength, keep what the profile has room for, then put the
-    // survivors back in time order.
-    .sort((a, b) => b.strength - a.strength)
-    .slice(0, profilePhases.length - 1)
-    .map((candidate) => candidate.index)
-    .sort((a, b) => a - b);
-
-  const startIndexes = [0, ...boundaries];
+  const startIndexes = phaseStartIndexes(datapoints, profilePhases.length);
   const lastIndex = times.length - 1;
   const collapses = detectPressureCollapses(datapoints);
 
@@ -403,8 +459,8 @@ export function formatOutcomeMetrics(metrics: OutcomeMetrics): string {
     `  Temperature: ${metrics.tempStability}${formatDeviation(metrics.tempDeviationC, "C")}`,
     `  Pressure vs target: ${
       metrics.pressureDeviationBar === null
-        ? "no pressure target commanded"
-        : `${metrics.pressureDeviationBar.toFixed(1)} bar average deviation`
+        ? "not measured, no PRESSURE phase set a target"
+        : `${metrics.pressureDeviationBar.toFixed(1)} bar average deviation in PRESSURE phases`
     }`,
   ].join("\n");
 }

@@ -136,10 +136,11 @@ describe("detectPressureCollapses", () => {
     expect(detectPressureCollapses(series(pressure, target))).toEqual([]);
   });
 
-  it("ignores a fall while the profile is driving flow, not pressure", () => {
-    // targetPressure is 0 during a flow phase — "not commanding pressure",
-    // not "a steady target of zero". A real fill-to-extraction handover falls
-    // faster than the threshold.
+  it("ignores a fall while the profile sets no pressure target", () => {
+    // targetPressure is 0 where the profile sets no pressure at all, such as a
+    // soak after the fill. That means "not commanding pressure", not "a steady
+    // target of zero". The real release at the start of a soak falls faster
+    // than the threshold.
     const pressure = [...flat(4, 6), 3.2, 2.4, 1.6, 1, 0.6, ...flat(0.5, 8)];
 
     expect(

@@ -95,9 +95,9 @@ function windowEnd(
  * capture fails without them:
  *
  * - **The target must be commanded at both ends.** `targetPressure` is `0`
- *   while a profile drives flow — typically through a multi-second fill — and
- *   treating `0` as "a steady target of zero" turns the fill-to-extraction
- *   handover, where pressure genuinely drops fast, into a collapse on every
+ *   where the profile sets no pressure at all, such as a soak after the fill.
+ *   Treating `0` as "a steady target of zero" turns the release at the start
+ *   of the soak, where pressure genuinely drops fast, into a collapse on every
  *   such shot.
  * - **The target must not have moved.** When a profile commands a large
  *   mid-shot step, pressure follows it down fast; the machine did what it was

@@ -16,7 +16,7 @@ import {
   formatShotSummary,
   generateShotSummary,
 } from "./analysis";
-import { ShotDataSchema } from "./client";
+import { type ShotData, ShotDataSchema } from "./client";
 import { normalizeValue } from "./normalize";
 
 describe("normalizeValue", () => {
@@ -199,29 +199,119 @@ describe("extractOutcomeMetrics edge cases", () => {
 });
 
 describe("deviation from the profile's own targets", () => {
-  it("measures pressure against the target on a real tapering shot", () => {
-    // Londinium lowers its target 8.8 bar -> 6.3 across the shot, so a fixed
-    // band would call this shot wrong for tracking it correctly. Measured
-    // against its own target it runs ~1 bar under, consistently.
+  /** A captured shot with its profile's phases relabelled. */
+  function withPhaseTypes(
+    shot: typeof londiniumShot33,
+    types: string[],
+  ): ShotData {
+    return ShotDataSchema.parse({
+      ...shot,
+      profile: { ...shot.profile, phases: types.map((type) => ({ type })) },
+    });
+  }
+
+  it("measures pressure only in the phases that drive it, on real shots", () => {
+    // Londinium lowers its target 8.8 bar -> 6.3 across the PRESSURE phase, so
+    // a fixed band would call this shot wrong for tracking it correctly.
+    // Measured against its own target it runs about 0.3-0.5 bar off.
     const m33 = extractOutcomeMetrics(ShotDataSchema.parse(londiniumShot33));
     const m32 = extractOutcomeMetrics(ShotDataSchema.parse(londiniumShot32));
 
-    expect(m33.pressureDeviationBar).toBeCloseTo(0.99, 1);
-    expect(m32.pressureDeviationBar).toBeCloseTo(1.12, 1);
+    expect(m33.pressureDeviationBar).toBeCloseTo(0.34, 2);
+    expect(m32.pressureDeviationBar).toBeCloseTo(0.46, 2);
+    expect(formatOutcomeMetrics(m33)).toContain(
+      "Pressure vs target: 0.3 bar average deviation in PRESSURE phases",
+    );
   });
 
-  it("ignores the samples where the profile commanded no pressure target", () => {
-    // Londinium drives flow for its first five seconds with targetPressure 0.
-    // Counting those as "asked for 0 bar, got 4" would swamp the answer.
+  it("leaves out a FLOW phase, whose pressure value is a limit", () => {
+    // The fill is a FLOW phase at 9 ml/s. It still sends targetPressure: a
+    // 4 bar limit, and pressure climbs under it from 0.3 to 3.8 bar. That is
+    // the limit working, not a target missed. The same samples, labelled as a
+    // PRESSURE phase, count, and the fill becomes most of the answer.
     const shot = ShotDataSchema.parse(londiniumShot33);
-    const uncommanded = (shot.datapoints.targetPressure ?? []).filter(
-      (v) => v <= 0,
-    ).length;
+    const [fill] = generateShotSummary(shot).phases;
+    // The fill is the first 31 samples, 0.2s to 4.7s.
+    const fillLimit = (shot.datapoints.targetPressure ?? []).slice(0, 31);
 
-    expect(uncommanded).toBeGreaterThan(0);
-    // 65 of 191 samples are uncommanded; including them would push the mean
-    // well past 1 bar rather than leaving it just under.
-    expect(extractOutcomeMetrics(shot).pressureDeviationBar).toBeLessThan(1.5);
+    expect(fill?.type).toBe("FLOW");
+    expect(new Set(fillLimit)).toEqual(new Set([40]));
+    expect(
+      extractOutcomeMetrics(withPhaseTypes(londiniumShot33, ["FLOW", "FLOW"]))
+        .pressureDeviationBar,
+    ).toBeNull();
+    expect(
+      extractOutcomeMetrics(
+        withPhaseTypes(londiniumShot33, ["PRESSURE", "PRESSURE"]),
+      ).pressureDeviationBar,
+    ).toBeCloseTo(0.99, 2);
+  });
+
+  it("reports null for a profile that drives flow throughout", () => {
+    const metrics = extractOutcomeMetrics(
+      withPhaseTypes(londiniumShot32, ["FLOW", "FLOW"]),
+    );
+
+    expect(metrics.pressureDeviationBar).toBeNull();
+    expect(formatOutcomeMetrics(metrics)).toContain(
+      "Pressure vs target: not measured, no PRESSURE phase set a target",
+    );
+  });
+
+  it("counts only a PRESSURE phase, not any phase that is not FLOW", () => {
+    // A MANUAL phase is not the profile driving pressure either.
+    const metrics = extractOutcomeMetrics(
+      withPhaseTypes(londiniumShot33, ["FLOW", "MANUAL"]),
+    );
+
+    expect(metrics.pressureDeviationBar).toBeNull();
+  });
+
+  it("puts the sample at a phase boundary in the phase that starts there", () => {
+    // mockShotData's PRESSURE phase starts at its third sample, where the
+    // target steps 5 -> 9 bar. That sample is 0.1 bar off. The phase breakdown
+    // starts the phase there too, so the two agree on which samples are in it.
+    const summary = generateShotSummary(mockShotData);
+
+    expect(summary.phases.map((phase) => phase.samples.entry.pressure)).toEqual(
+      [2, 9.1],
+    );
+    // |9.1-9.0| + |8.5-8.5| + |6.2-8.0|, over three samples.
+    expect(summary.outcomeMetrics.pressureDeviationBar).toBeCloseTo(1.9 / 3, 5);
+  });
+
+  it("reports null for pressure when the profile names no phases", () => {
+    // With no phase list there is no type to read, so no sample can be shown
+    // to be pressure-driven. The breakdown says its phases are not available
+    // either.
+    const shot = withPhaseTypes(londiniumShot33, []);
+
+    expect(extractOutcomeMetrics(shot).pressureDeviationBar).toBeNull();
+    expect(generateShotSummary(shot).phases).toEqual([]);
+  });
+
+  it("ignores the soak, where the profile sets no pressure at all", () => {
+    // Londinium soaks from 4.9s to 14.7s with targetPressure 0: 65 of its 191
+    // samples, all after the fill. The soak lies inside the PRESSURE phase, so
+    // the phase type does not leave it out; the `> 0` rule does. Counted as
+    // "asked for 0 bar", the soak would more than double the answer.
+    const shot = ShotDataSchema.parse(londiniumShot33);
+    const times = shot.datapoints.timeInShot ?? [];
+    const soakTimes = (shot.datapoints.targetPressure ?? []).flatMap(
+      (target, i) =>
+        target <= 0 ? [normalizeValue(times[i] ?? 0, "timeInShot")] : [],
+    );
+    const [, extraction] = derivePhaseRegions(londiniumShot33);
+
+    expect(soakTimes).toHaveLength(65);
+    expect(Math.min(...soakTimes)).toBe(4.9);
+    expect(Math.max(...soakTimes)).toBe(14.7);
+    expect(extraction?.label).toBe("Pressure");
+    expect(extraction?.start).toBe(4.9);
+    expect(extractOutcomeMetrics(shot).pressureDeviationBar).toBeCloseTo(
+      0.34,
+      2,
+    );
   });
 
   it("reports null when the shot record carries no target for the metric", () => {

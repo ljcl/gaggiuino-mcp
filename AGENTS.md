@@ -285,10 +285,10 @@ own, and half a second is at least three samples at this cadence.
 Four gates decide whether a window counts, and **each is kept because a real
 capture fails without it**:
 
-- `targetPressure` must be **commanded** at both ends. It is `0` while a profile
-  drives flow instead, which is how Londinium spends its first five seconds —
-  and reading `0` as "a steady target of zero" turns the fill-to-extraction
-  handover into a 4.0 bar/s collapse on every shot.
+- `targetPressure` must be **commanded** at both ends. It is `0` where the
+  profile sets no pressure at all, which is how Londinium spends its soak, from
+  4.9 s to 14.7 s — and reading `0` as "a steady target of zero" turns the
+  release at the start of the soak into a 4.0 bar/s collapse on every shot.
 - The target must not have **moved**. Zer0 steps its target 6 bar → 2.5 mid-shot
   and the pressure obediently follows.
 - The fall must **begin** from a pressure that was tracking its target, which is
@@ -345,20 +345,46 @@ answers.
 
 Two rules carried over from `events.ts`, for the same reasons:
 
-- **A target of `0` means the profile is not driving that quantity**, not that
-  it asked for zero. Londinium spends its first five seconds there — 65 of its
-  191 samples — and averaging them in reports a shot as several bar off target
-  for doing exactly what it was told.
+- **A target of `0` means the profile sets no target there**, not that it
+  asked for zero. Londinium's soak is there — 4.9 s to 14.7 s, 65 of its 191
+  samples — and averaging them in reports a shot as off target for doing
+  exactly what it was told.
 - **The bands are the machine's, not a person's.** Upstream's equivalent falls
   back to a generic 90–96 °C window when a shot has no target. That fallback is
   deliberately *not* carried over: it encodes one person's taste as a machine
   reading, and this server reports measurements and lets
   `get_dial_in_guidance` supply the opinion.
 
-Deliberately a plain mean over every commanded sample, transitions included.
-Excluding half a second either side of each target change was measured against
-both captured shots and moved the answer from 0.99 to 0.88 bar and from 1.12 to
-0.98 — not enough to justify the extra rule.
+**`pressureDeviationBar` counts only PRESSURE phases.** A phase drives one
+quantity and limits the other. A FLOW phase still sends a `targetPressure`, and
+that value is its pressure limit. Londinium's fill has a 4 bar limit, and
+pressure climbs under it from 0.3 to 3.8 bar. Counted as a target, the fill was
+70–74% of the old answer: 0.99 and 1.12 bar on the two captures, for a machine
+that held its PRESSURE phase to 0.34 and 0.46. `pressureDrivenSamples` finds
+each sample's phase from `phaseStartIndexes`, the same segmentation the phase
+breakdown and the chart use, and keeps the sample only in a `PRESSURE` phase.
+The `> 0` rule still applies, because the segmentation puts the soak inside the
+PRESSURE phase.
+
+- **A profile that names no phases gets `null`.** There is no type to read, so
+  no sample can be shown to be pressure-driven. A number that might include a
+  fill's limit would be repeated as fact. The phase breakdown already reports
+  "not available" for such a shot.
+- **The description did not change, and it still holds.** A limit is not a
+  commanded target, and an all-FLOW profile reports `null`, as the description
+  says. The schema and `tool-contract.json` did not move, so no grant was lost.
+- **A `flowDeviationMlS` over FLOW phases is a separate decision.** It is the
+  obvious pair, and a new field re-keys three grants.
+
+Deliberately a plain mean over every commanded sample, transitions included. A
+ramp is part of what the profile asks for, and a reading that lags it did not
+hit the target. Excluding half a second either side of each target step was
+measured on both captures. Over every commanded sample, it moved the answer from
+0.99 to 0.88 bar and from 1.12 to 0.98, which was too little to justify the
+extra rule. Over the PRESSURE-phase samples alone, with a step taken as more
+than 1 bar, it moves 0.34 to 0.11 and 0.46 to 0.18. Most of the number is now
+the lag on the ramp up out of the soak. The rule was rejected on the first
+measurement, and the second has not been used to reopen it.
 
 **`OutcomeMetricsSchema` is a permission-grant surface.** It is the advertised
 output of three tools — `get_shot_data`, `get_latest_shot_id` and

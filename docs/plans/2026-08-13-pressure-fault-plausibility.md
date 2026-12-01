@@ -49,6 +49,12 @@ Zer0 commands **both** targets at once: `targetPumpFlow` drives the shot while
 | `peakPressureBar` | 7.0 | 2.5 |
 | `pressureDeviationBar` | **4.0** | 5.2 |
 
+These deviations were measured under the rule before #263, which counted a
+FLOW phase's pressure limit as a target. The metric now counts only PRESSURE
+phases, so a Zer0 shot reports a different number, or `null` if no phase of
+the profile is a PRESSURE phase. The shortfall-from-ceiling argument below does not
+depend on the metric.
+
 A good shot deviating 4 bar from its own commanded series is the end of any
 detector built on shortfall-from-target: a threshold that catches #362 catches
 #359's 9-bar phase too, where pressure spends its first half more than 4 bar
