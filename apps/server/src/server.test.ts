@@ -287,6 +287,28 @@ describe("tool call logging", () => {
     ).toMatchObject({ outcome: "error", tool: "get_shot_data" });
   });
 
+  it("logs an unknown tool at warn, as one tool.call record and no tool.error", async () => {
+    // A caller's mistake is not this server's bug, so it must not reach the
+    // error level an operator alerts on. It is still one record, so "every
+    // call is one record" holds for a refused call too.
+    const { records, restore } = captureLogs();
+    try {
+      await client.send("tools/call", { arguments: {}, name: "no_such_tool" });
+    } finally {
+      restore();
+    }
+    expect(records.filter((record) => record.event === "tool.call")).toEqual([
+      expect.objectContaining({
+        client: "test-client",
+        level: "warn",
+        outcome: "unknown_tool",
+        reason: expect.stringContaining("Unknown tool: no_such_tool"),
+        tool: "no_such_tool",
+      }),
+    ]);
+    expect(records.some((record) => record.level === "error")).toBe(false);
+  });
+
   it("logs a genuine bug at error level with the stack, and still answers", async () => {
     // Expected failures are results; anything else is a bug, and the model
     // result cannot carry a stack — the log is the only place it survives.
@@ -666,10 +688,16 @@ describe("CallTool", () => {
     expect(textOf(result)).toContain("could not understand");
   });
 
-  it("returns an isError result for an unknown tool", async () => {
-    const result = await call("no_such_tool");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("Unknown tool: no_such_tool");
+  it("answers an unknown tool with -32602 naming it, not an isError result", async () => {
+    // The caller's mistake, not a tool that ran and failed. The spec answers
+    // it with Invalid Params, and that is what lets a host tell the two apart.
+    const response = await client.send("tools/call", {
+      arguments: {},
+      name: "no_such_tool",
+    });
+    expect(response.result).toBeUndefined();
+    expect(response.error?.code).toBe(-32602);
+    expect(response.error?.message).toContain("Unknown tool: no_such_tool");
   });
 });
 

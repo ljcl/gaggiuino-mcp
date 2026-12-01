@@ -101,6 +101,12 @@ export interface ToolOutcome {
   logFields?: Record<string, unknown>;
   structuredContent?: Record<string, unknown>;
   text: string;
+  /**
+   * The call named no tool this server has. That is the caller's mistake, not
+   * a tool failure, so `callTool` answers it as Invalid Params with `text` as
+   * the message, and never as an `isError` result.
+   */
+  unknownTool?: boolean;
 }
 
 function describeInvalidInput(toolName: string, error: z.ZodError): string {
@@ -113,8 +119,9 @@ function describeInvalidInput(toolName: string, error: z.ZodError): string {
  * Input is parsed against the tool's zod schema before the handler sees it, so
  * no handler casts or guesses. Expected failures — bad arguments, a shot that
  * does not exist, a machine that will not answer — come back as `isError`
- * outcomes the model can act on. Anything else is a bug and is allowed to
- * throw.
+ * outcomes the model can act on. A name that matches no tool comes back as an
+ * `unknownTool` outcome, a value like the others. Anything else is a bug and
+ * is allowed to throw.
  */
 export async function handleToolCall(
   name: string,
@@ -123,7 +130,10 @@ export async function handleToolCall(
 ): Promise<ToolOutcome> {
   const tool = TOOLS_BY_NAME.get(name);
   if (!tool) {
-    throw new Error(`Unknown tool: ${name}`);
+    return {
+      text: `Unknown tool: ${name}. tools/list names the tools this server serves.`,
+      unknownTool: true,
+    };
   }
 
   const parsed = tool.inputSchema.safeParse(args);
@@ -235,6 +245,15 @@ export function callingClient(envelope: unknown): CallingClient {
 }
 
 /**
+ * A `tools/call` that named no tool. The `tools/call` handler turns it into
+ * the SDK's typed Invalid Params error, the way `prompts/get` treats
+ * `{ invalid }` and `resources/read` treats `{ missing }`.
+ */
+interface UnknownToolCall {
+  unknownTool: string;
+}
+
+/**
  * Run one tool call and log it, whatever the outcome.
  *
  * The one dispatch layer, so the logging contract ("every call is one
@@ -248,10 +267,14 @@ export async function callTool(
   args: Record<string, unknown>,
   client: CallingClient = {},
   interaction: ToolInteraction = NO_INTERACTION,
-): Promise<CallToolResultShape | InputRequiredResult> {
+): Promise<CallToolResultShape | InputRequiredResult | UnknownToolCall> {
   const startedAt = performance.now();
-  const finish = (outcome: string, fields?: Record<string, unknown>) => {
-    logger.info("tool.call", {
+  const finish = (
+    outcome: string,
+    fields?: Record<string, unknown>,
+    level: "info" | "warn" = "info",
+  ) => {
+    logger[level]("tool.call", {
       client: client.name,
       clientVersion: client.version,
       durationMs: Math.round(performance.now() - startedAt),
@@ -263,6 +286,14 @@ export async function callTool(
 
   try {
     const outcome = await handleToolCall(name, args, interaction);
+    if (outcome.unknownTool) {
+      // No tool ran, so this is not a tool failure, and it is not our bug.
+      // It is a refused request, so it logs at warn, like `mcp.error` and
+      // `security.rejected`. A likely cause is a host that calls from a
+      // stale tool list.
+      finish("unknown_tool", { reason: outcome.text }, "warn");
+      return { unknownTool: outcome.text };
+    }
     if (outcome.inputRequired) {
       // Not a result yet: the client asks the user and calls again. Logged
       // with what it is waiting for, so a form nobody answered is visible.
@@ -487,6 +518,14 @@ export function createServer(): Server {
       callingClient(ctx.mcpReq.envelope),
       interactionFor(ctx),
     );
+    if ("unknownTool" in result) {
+      // The spec answers an unknown tool name with Invalid Params, not a
+      // result: a host must be able to tell a mistyped name from a tool that
+      // ran and failed. The text arrives as a value, never off a caught
+      // exception. `String` is for the compiler: `InputRequiredResult` is a
+      // loose object, so `in` cannot rule it out here.
+      throw new ProtocolError(INVALID_PARAMS, String(result.unknownTool));
+    }
     if (!("content" in result)) return result;
     // The result projection lives in the SDK codec; low-level tools/call
     // handlers route through it themselves. Identity for this server's

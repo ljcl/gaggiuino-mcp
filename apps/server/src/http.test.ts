@@ -1004,6 +1004,21 @@ describe("OAuth", () => {
       expect(response.status).toBe(200);
     });
 
+    it("answers an unknown tool with -32602 past the gate, not a 403", async () => {
+      // The scope gate names write tools, and an unknown name is not one. So
+      // the call reaches dispatch, and the answer is the JSON-RPC error that
+      // names the tool, over a 200. A step-up would not fix a mistyped name.
+      const response = await callTool("no_such_tool", "espresso:read");
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        error?: { code: number; message: string };
+        result?: unknown;
+      };
+      expect(body.result).toBeUndefined();
+      expect(body.error?.code).toBe(-32602);
+      expect(body.error?.message).toContain("Unknown tool: no_such_tool");
+    });
+
     it("refuses before the machine is contacted", async () => {
       // The ESP32 constraint, asserted rather than assumed: a refused call must
       // cost the machine nothing. msw's `onUnhandledRequest: "error"` would

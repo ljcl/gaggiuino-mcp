@@ -537,16 +537,23 @@ describe("tools/call", () => {
     expect(texts[0]).toContain("attached for hosts that display MCP Apps");
   });
 
-  it("returns an unknown tool as an isError result, not a JSON-RPC error", async () => {
-    // Expected failures are results the model can read, through the one
-    // `callTool` dispatch layer.
+  it("answers an unknown tool with -32602 naming it, not an isError result", async () => {
+    // An unknown name is the caller's mistake, not a tool that ran and
+    // failed, so it is a JSON-RPC error on the wire, as the spec directs.
+    // Tool failures stay isError results.
     const response = await call(
       "tools/call",
       { arguments: {}, name: "no_such_tool" },
       { name: "no_such_tool" },
     );
-    const result = await readResult(response);
-    expect(result.isError).toBe(true);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      error?: RpcError;
+      result?: unknown;
+    };
+    expect(body.result).toBeUndefined();
+    expect(body.error?.code).toBe(-32602);
+    expect(body.error?.message).toContain("Unknown tool: no_such_tool");
   });
 });
 

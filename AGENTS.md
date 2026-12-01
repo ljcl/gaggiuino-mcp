@@ -104,6 +104,17 @@ annotations, and the handler. Nothing about a tool is declared twice.
 - **`handleToolCall` is the only dispatch point.** It `safeParse`s the input
   before the handler runs, so handlers receive typed arguments and there are no
   `as string` casts. Invalid input returns an `isError` result naming the field.
+
+  **An unknown tool name is not a result.** No tool ran, so it is the caller's
+  mistake and not a tool failure, and the spec answers it with Invalid Params.
+  `handleToolCall` returns it as a value (`unknownTool`), and the `tools/call`
+  handler throws the SDK's typed `-32602` from it, naming the tool. A host can
+  then tell a mistyped name from a tool that ran and failed.
+
+  **An output schema violation stays a bug.** It is this server's mistake, not
+  the caller's, so `-32602` would blame the wrong side. It logs `tool.error`
+  with the stack and answers an `isError` result, as SDK 2.4's own `McpServer`
+  does.
 - **Output schemas are enforced on the way out.** When a tool declares one, the
   handler's `structured` payload is `.parse()`d before it becomes
   `structuredContent`, so a handler that drifts from its schema fails loudly
@@ -2238,12 +2249,12 @@ Things worth not re-breaking:
   client tells this `-32602` from ordinary invalid params.
 - **No handler reads text off a caught exception into a response, on
   purpose.** Expected failures arrive as values (`tryRenderPrompt`'s
-  `{ invalid }` becomes a typed Invalid Params throw, `readResource`'s
-  `{ missing }`, `callTool`'s `isError` results), so a genuine bug propagates
-  to the SDK's error shaping instead of being dressed up as a caller
-  mistake. CodeQL's stack-trace-exposure rule treats every catch parameter
-  as a tainted source flowing to HTTP responses, and on this point it is
-  right; the fix was this shape, not a suppression.
+  `{ invalid }` and `callTool`'s `{ unknownTool }` become typed Invalid Params
+  throws, `readResource`'s `{ missing }`, `callTool`'s `isError` results), so
+  a genuine bug propagates to the SDK's error shaping instead of being
+  dressed up as a caller mistake. CodeQL's stack-trace-exposure rule treats
+  every catch parameter as a tainted source flowing to HTTP responses, and on
+  this point it is right; the fix was this shape, not a suppression.
 - **Cacheable results claim `ttlMs: 3600000` and the SDK's `private` scope.**
   An hour, because everything under them is a module-level constant that
   changes only on redeploy — the same fact behind the missing `listChanged`
@@ -2261,7 +2272,8 @@ Things worth not re-breaking:
   `onerror` (`mcp.error`), for the same reason the gate logs
   `security.rejected`: a silent 4xx leaves a half-migrated or 2025-era client
   indistinguishable from an unreachable server. Tool failures stay `isError`
-  *results* at 200.
+  *results* at 200. An unknown tool name is a `-32602` at 200, and no SDK
+  `onerror` sees a handler's throw, so `callTool` logs that refusal itself.
 
 ### OAuth, and why an auth refusal is not a tool result
 
@@ -2594,7 +2606,10 @@ Every tool call is one record with `tool`, `durationMs`, `outcome`, and the
 calling host as `client` / `clientVersion`. On an expected failure it also
 carries `reason` — the same actionable text the model got, because a bare
 `"error"` throws away the only useful part. A genuine bug logs `tool.error` at
-error level with the stack.
+error level with the stack. A call that names no tool is one record too, at
+warn, with `outcome: "unknown_tool"`. It is a refused request and the caller's
+mistake, so it must not reach the error level an operator alerts on. A likely
+cause is a host that calls from a stale tool list.
 
 When the machine could not be reached, the record also carries `attempts` and
 `upstreamReason`: the network error itself, through `ToolOutcome.logFields`,

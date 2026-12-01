@@ -2560,10 +2560,13 @@ describe("tool dispatch", () => {
   });
 
   describe("unknown tool", () => {
-    it("throws error for unknown tool", async () => {
-      await expect(handleToolCall("unknown_tool", {})).rejects.toThrow(
-        "Unknown tool: unknown_tool",
-      );
+    it("answers an unknown tool with a value, not a throw", async () => {
+      // An expected failure, so a value like the others. `callTool` turns it
+      // into Invalid Params; nothing reads it off a caught exception.
+      await expect(handleToolCall("unknown_tool", {})).resolves.toEqual({
+        text: "Unknown tool: unknown_tool. tools/list names the tools this server serves.",
+        unknownTool: true,
+      });
     });
   });
 });
