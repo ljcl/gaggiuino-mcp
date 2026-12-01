@@ -1,5 +1,7 @@
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setLogLevel } from "../logging";
 import { mockServer } from "../test-setup";
 import {
   type ClientMetadata,
@@ -225,6 +227,103 @@ describe("resolveClient", () => {
       }),
     );
     expect(await resolveClient(id)).toBeUndefined();
+  });
+
+  it("asks for an uncompressed document, and turns off decompression", async () => {
+    // Bun's fetch inflates a compressed body by itself, ahead of the reader.
+    // An 841-byte brotli body then cost about 500 MiB before the cap ran
+    // (#251).
+    const id = "https://example.com/identity";
+    mockServer.use(
+      http.get(id, () =>
+        HttpResponse.json({
+          client_id: id,
+          redirect_uris: ["https://example.com/cb"],
+        }),
+      ),
+    );
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    expect(await resolveClient(id)).toBeDefined();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      id,
+      expect.objectContaining({
+        decompress: false,
+        headers: expect.objectContaining({ "accept-encoding": "identity" }),
+      }),
+    );
+  });
+
+  it.each([
+    ["gzip", gzipSync],
+    ["br", brotliCompressSync],
+  ] as const)(
+    "refuses a %s document that inflates past the cap",
+    async (encoding, compress) => {
+      // A valid client document padded to 1 MiB, a few KB on the wire. It is
+      // refused on its `content-encoding` header, before a byte is read.
+      // What the runtime's own fetch does with each coding is in
+      // boundedFetch.test.ts, against a real server.
+      const id = `https://example.com/${encoding}-bomb`;
+      const inflated = JSON.stringify({
+        client_id: id,
+        padding: " ".repeat(1024 * 1024),
+        redirect_uris: ["https://example.com/cb"],
+      });
+      mockServer.use(
+        http.get(
+          id,
+          () =>
+            new HttpResponse(compress(Buffer.from(inflated)), {
+              headers: {
+                "content-encoding": encoding,
+                "content-type": "application/json",
+              },
+            }),
+        ),
+      );
+      expect(await resolveClient(id)).toBeUndefined();
+    },
+  );
+
+  it("refuses a valid document that arrives compressed, and logs why", async () => {
+    // Small and valid once inflated, so only the coding refuses it. The log
+    // names the coding as the reason, because an operator cannot tell this
+    // from a broken document otherwise.
+    const id = "https://example.com/compressed";
+    mockServer.use(
+      http.get(
+        id,
+        () =>
+          new HttpResponse(
+            gzipSync(
+              JSON.stringify({
+                client_id: id,
+                redirect_uris: ["https://example.com/cb"],
+              }),
+            ),
+            {
+              headers: {
+                "content-encoding": "gzip",
+                "content-type": "application/json",
+              },
+            },
+          ),
+      ),
+    );
+    const records: Array<Record<string, unknown>> = [];
+    vi.spyOn(console, "error").mockImplementation((line) => {
+      records.push(JSON.parse(String(line)));
+    });
+    setLogLevel("warn");
+    try {
+      expect(await resolveClient(id)).toBeUndefined();
+    } finally {
+      setLogLevel("silent");
+    }
+    expect(
+      records.find((entry) => entry.event === "oauth.client_fetch_rejected"),
+    ).toMatchObject({ clientId: id, reason: "compressed" });
   });
 
   it("refuses a document that is not JSON", async () => {

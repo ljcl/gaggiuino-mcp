@@ -2304,6 +2304,22 @@ Things worth not re-breaking:
   Closing it needs a custom undici dispatcher pinning the connection to the
   resolved address — **explicitly out of scope**, and recorded so a future reader
   treats it as a decision rather than an open action.
+- **A fetched document is capped on the bytes that arrive, and nothing inflates
+  them.** `boundedFetch.ts` makes this fetch and the external issuer's discovery
+  and JWKS fetches. Bun's `fetch` inflates a compressed body by itself and ahead
+  of the reader, so an 841-byte brotli body cost about 500 MiB before the old
+  cap ran (#251). Three rules replace that cap. The request sends
+  `accept-encoding: identity` and `decompress: false`. A response with any
+  content coding but `identity` is refused before its body is read. The reader
+  counts bytes as they arrive and aborts the fetch once they pass the cap. So a
+  client document that a host serves only compressed is refused, and the
+  pinned documents cover Claude's. The refusal is a header check, so it holds
+  on Node too, where `decompress` does nothing. `boundedFetch.test.ts` uses a
+  real HTTP server and the runtime's own `fetch`, captured before msw patches
+  it, because a hand-built `Response` is never inflated. Its one test that
+  states `decompress: false` directly runs on Bun only. Bun closes an unread
+  connection by itself after about a second, so the tests that serve an
+  endless body also check that the refusal aborted the request's signal.
 - **Loopback redirect URIs ignore the port, everything else is exact.** RFC 8252
   §7.3 requires it for the IP literal, and Anthropic's guidance extends it to
   `localhost`, because Claude Code declares `http://localhost/callback` and then

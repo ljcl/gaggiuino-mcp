@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { createCache } from "../cache";
 import { logger } from "../logging";
+import { fetchBoundedJson } from "./boundedFetch";
 
 /**
  * Client Identifier Metadata Documents (CIMD), which is why this server needs
@@ -57,7 +58,14 @@ const PINNED: Record<string, ClientMetadata> = {
 /** Claude allows ten seconds for the whole authorize step; this is its share. */
 const FETCH_TIMEOUT_MS = 3_000;
 
-/** A client metadata document is a few hundred bytes. */
+/**
+ * A client metadata document is a few hundred bytes.
+ *
+ * `boundedFetch.ts` holds this against the bytes that arrive, and it refuses
+ * a compressed body rather than inflate it. So a document that a host serves
+ * only compressed is refused. The pinned Claude documents cover that case for
+ * Claude.
+ */
 const MAX_DOCUMENT_BYTES = 64 * 1024;
 
 const DOCUMENT_TTL_MS = 60 * 60 * 1000;
@@ -156,10 +164,8 @@ async function resolvesPublicly(hostname: string): Promise<boolean> {
 
 function parseDocument(
   clientId: string,
-  body: unknown,
+  doc: Record<string, unknown>,
 ): ClientMetadata | undefined {
-  if (typeof body !== "object" || body === null) return undefined;
-  const doc = body as Record<string, unknown>;
   // Self-reference is the whole security property of CIMD: the document has to
   // claim the URL it was served from, or anyone who can host JSON anywhere can
   // assert any client identity.
@@ -177,28 +183,18 @@ function parseDocument(
   };
 }
 
+/** The client, or why the document was refused, for the log. */
 async function fetchDocument(
   clientId: string,
-): Promise<ClientMetadata | undefined> {
-  const response = await fetch(clientId, {
-    headers: { accept: "application/json" },
+): Promise<{ client: ClientMetadata } | { reason: string }> {
+  const result = await fetchBoundedJson(clientId, {
+    maxBytes: MAX_DOCUMENT_BYTES,
     redirect: "error",
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    timeoutMs: FETCH_TIMEOUT_MS,
   });
-  if (!response.ok) return undefined;
-
-  const declared = Number(response.headers.get("content-length") ?? "0");
-  if (declared > MAX_DOCUMENT_BYTES) return undefined;
-  const text = await response.text();
-  // Checked again after reading: `content-length` is a claim, not a promise,
-  // and a chunked response does not carry one at all.
-  if (text.length > MAX_DOCUMENT_BYTES) return undefined;
-
-  try {
-    return parseDocument(clientId, JSON.parse(text));
-  } catch {
-    return undefined;
-  }
+  if (!result.ok) return { reason: result.reason };
+  const client = parseDocument(clientId, result.body);
+  return client ? { client } : { reason: "invalid-document" };
 }
 
 /**
@@ -225,12 +221,15 @@ export async function resolveClient(
   if (await resolvesPublicly(url.hostname)) {
     try {
       const fetched = await fetchDocument(clientId);
-      if (fetched) {
-        documents.set(clientId, fetched, DOCUMENT_TTL_MS);
+      if ("client" in fetched) {
+        documents.set(clientId, fetched.client, DOCUMENT_TTL_MS);
         logger.debug("oauth.client_resolved", { clientId, via: "fetch" });
-        return fetched;
+        return fetched.client;
       }
-      logger.warn("oauth.client_fetch_rejected", { clientId });
+      logger.warn("oauth.client_fetch_rejected", {
+        clientId,
+        reason: fetched.reason,
+      });
     } catch (error) {
       logger.warn("oauth.client_fetch_failed", {
         clientId,
