@@ -12,10 +12,21 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
  */
 const loadPrompts = vi.hoisted(() => vi.fn());
 
-vi.mock("./loader", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./loader")>()),
-  loadPrompts,
+/**
+ * `loadProfiles` serves the real bundled profiles unless a test says
+ * otherwise, so the profile list is real everywhere but the one test that
+ * needs an override in it.
+ */
+const profiles = vi.hoisted(() => ({
+  actual: undefined as (() => Record<string, unknown>) | undefined,
+  loadProfiles: vi.fn(),
 }));
+
+vi.mock("./loader", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./loader")>();
+  profiles.actual = actual.loadProfiles;
+  return { ...actual, loadProfiles: profiles.loadProfiles, loadPrompts };
+});
 
 const { MISSING_GUIDANCE_TEXT, renderDialInGuidance } = await import(
   "./guidance"
@@ -24,9 +35,12 @@ const { advertisedPrompts, tryRenderPrompt } = await import("./prompts");
 const { TOOLS_BY_NAME } = await import("./tools");
 const { connectTestClient } = await import("./mcpTestClient");
 const { DIAL_IN_SKILL_URI } = await import("./skills");
+const { getAllProfilesText } = await import("./profiles");
 
 beforeEach(() => {
   loadPrompts.mockReset();
+  profiles.loadProfiles.mockReset();
+  profiles.loadProfiles.mockImplementation(() => profiles.actual?.());
 });
 
 describe("with the dial-in prompt missing from prompts.yaml", () => {
@@ -112,6 +126,57 @@ describe("with a user's equipment context configured", () => {
     // The profile list is reference material and moves out.
     expect(read.contents[0]?.text).toContain(
       "references/available-profiles.md",
+    );
+  });
+});
+
+describe("with user text that looks like replacement syntax", () => {
+  /**
+   * `String.replace` with a replacement *string* expands `$&` (the match),
+   * `` $` `` (the text before it), `$'` (the text after it) and `$$` (one `$`).
+   * A user's equipment notes and a profile override are free text, so any of
+   * them can arrive here.
+   */
+  const userContext = "- Burrs: $& SSP, $` cost, $' left, $$ two, $1 group";
+
+  it("puts user_context and the profile list in verbatim", () => {
+    loadPrompts.mockReturnValue({
+      espresso_shot_analyst: {
+        description: "…",
+        template: "Equipment:\n{user_context}\n\n{profiles_text}",
+        userContext,
+      },
+    });
+    profiles.loadProfiles.mockReturnValue({
+      dollar: {
+        description: "…",
+        name: "Ratio $& and $$",
+        roastLevel: ["light"],
+        targetRatio: "1:2 $'",
+        targetTime: "30s $`",
+        type: "PRESSURE",
+      },
+    });
+    const profilesText = getAllProfilesText();
+    expect(profilesText).toContain("### Ratio $& and $$ (`dollar`)");
+    expect(renderDialInGuidance()).toBe(
+      `Equipment:\n${userContext}\n\n${profilesText}`,
+    );
+  });
+
+  it("leaves a placeholder inside user_context as text", () => {
+    // One pass over the template: text a placeholder put in is not scanned
+    // again, so quoting a placeholder in the notes does not move the profile
+    // list into them.
+    loadPrompts.mockReturnValue({
+      espresso_shot_analyst: {
+        description: "…",
+        template: "{user_context}\n---\n{profiles_text}",
+        userContext: "Notes mention {profiles_text} and {user_context}.",
+      },
+    });
+    expect(renderDialInGuidance()).toBe(
+      `Notes mention {profiles_text} and {user_context}.\n---\n${getAllProfilesText()}`,
     );
   });
 });

@@ -827,6 +827,14 @@ substituted on one surface and left raw on the other. `server.test.ts` asserts
 the tool and the prompt are byte-identical, and `skills.test.ts` asserts every
 section of the rendering lands in exactly one skill file.
 
+**The values go in verbatim.** `user_context` and the profile list are user
+text, and a replacement *string* expands `$&`, `` $` ``, `$'` and `$$`. So the
+renderer uses a replacer function, in one pass over the template: a second
+pass would scan the text the first one put in, and a `user_context` that
+quotes `{profiles_text}` would receive the profile list. `guidance.test.ts`
+pins both. Text without those sequences renders as it always did, so the fix
+moved no skill digest.
+
 The tool and the prompt exist on purpose and neither is redundant: a **prompt**
 is user-invoked, so a model that decides mid-conversation it needs the guidance
 cannot reach one — that is what the tool is for. The tool therefore keeps
