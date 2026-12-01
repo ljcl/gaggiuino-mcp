@@ -1,4 +1,9 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { HASH_PASSPHRASE_IMAGE_COMMAND } from "../mcpAuth";
 import { TEST_PASSPHRASE, TEST_PASSPHRASE_HASH } from "./__fixtures__";
 import {
   hashPassphrase,
@@ -177,5 +182,101 @@ describe("isWellFormedHash", () => {
     // Under sixteen bytes is not a scrypt key at any parameters — the shape a
     // hash arrives in when a line-wrapped `.env` value was pasted in half.
     expect(isWellFormedHash(`scrypt$16384$8$1$${SALT}$c2hvcnQ`)).toBe(false);
+  });
+});
+
+const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
+describe("scripts/hash-passphrase.ts", () => {
+  it("prints the hash line alone on stdout, and the hash verifies", () => {
+    // The script enters through passphrase.ts, so it loads the modules in a
+    // different order from the server. A module-level read across the
+    // passphrase.ts/mcpAuth.ts import cycle passes every other test here and
+    // kills the script before it prompts.
+    const passphrase = "kitchen passphrase";
+    const run = spawnSync("bun", ["run", "scripts/hash-passphrase.ts"], {
+      cwd: PACKAGE_ROOT,
+      encoding: "utf-8",
+      input: `${passphrase}\n`,
+    });
+    expect(run.status, run.stderr).toBe(0);
+    // Users append stdout to .env: the prompt belongs on stderr, and the
+    // passphrase must not appear at all.
+    expect(run.stderr).toContain("Owner passphrase:");
+    const lines = run.stdout.split("\n").filter((line) => line !== "");
+    expect(lines).toHaveLength(1);
+    const match = /^MCP_OAUTH_PASSPHRASE_HASH='([^']+)'$/.exec(lines[0] ?? "");
+    expect(match?.[1]).toBeDefined();
+    expect(verifyPassphrase(passphrase, match?.[1] ?? "")).toBe(true);
+  }, 30_000);
+});
+
+describe("HASH_PASSPHRASE_IMAGE_COMMAND", () => {
+  // `docker run <flags> <image> run <script>`: the image's entry point is
+  // `bun`, so the words after the image are bun's arguments.
+  const words = HASH_PASSPHRASE_IMAGE_COMMAND.split(" ");
+  const imageAt = words.findIndex((word, i) => i > 1 && !word.startsWith("-"));
+  const flags = words.slice(2, imageAt);
+  const image = words[imageAt];
+  const script = words.at(-1) ?? "";
+
+  const IN_IMAGE = "apps/server/"; // WORKDIR /app, then the package's path
+
+  it("is docker run, then bun run on a script", () => {
+    expect(words.slice(0, 2)).toEqual(["docker", "run"]);
+    expect(words.slice(imageAt + 1)).toEqual(["run", script]);
+  });
+
+  it("passes stdin and never asks for a TTY", () => {
+    // A TTY merges the prompt and the echoed passphrase into stdout, so the
+    // passphrase itself would land in .env. `-it` is the habit to catch.
+    expect(flags).toContain("-i");
+    for (const flag of flags) {
+      expect(flag, flag).not.toMatch(/^-[a-z]*t|^--tty/);
+    }
+  });
+
+  it("runs a script this package ships, the same one the checkout route runs", () => {
+    expect(script.startsWith(IN_IMAGE)).toBe(true);
+    const fromPackage = script.slice(IN_IMAGE.length);
+    expect(existsSync(join(PACKAGE_ROOT, fromPackage))).toBe(true);
+    const manifest = JSON.parse(
+      readFileSync(join(PACKAGE_ROOT, "package.json"), "utf-8"),
+    ) as { scripts: Record<string, string> };
+    expect(manifest.scripts["hash-passphrase"]).toBe(`bun run ${fromPackage}`);
+  });
+
+  const serverJson = JSON.parse(
+    readFileSync(
+      fileURLToPath(new URL("../../../../server.json", import.meta.url)),
+      "utf-8",
+    ),
+  ) as {
+    packages: {
+      environmentVariables: { description: string; name: string }[];
+      identifier: string;
+      registryType: string;
+    }[];
+  };
+  const oci = serverJson.packages.find((pkg) => pkg.registryType === "oci");
+
+  it("runs the image the MCP registry lists", () => {
+    // The identifier carries a release tag that publish-mcp.yml stamps; the
+    // command leaves the tag off so it follows `latest`.
+    expect(oci?.identifier.replace(/:[^/:]+$/, "")).toBe(image);
+  });
+
+  it("is the command .env.example and server.json give", () => {
+    // The two files an operator with no checkout reads. A renamed image or a
+    // moved script must fail here, not in somebody's first OAuth setup.
+    const template = readFileSync(
+      fileURLToPath(new URL("../../../../.env.example", import.meta.url)),
+      "utf-8",
+    );
+    expect(template).toContain(`${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env`);
+    const variable = oci?.environmentVariables.find(
+      ({ name }) => name === "MCP_OAUTH_PASSPHRASE_HASH",
+    );
+    expect(variable?.description).toContain(HASH_PASSPHRASE_IMAGE_COMMAND);
   });
 });

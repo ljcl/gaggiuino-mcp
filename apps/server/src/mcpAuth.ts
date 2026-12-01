@@ -84,6 +84,37 @@ const MCP_PATH = "/mcp";
  */
 const MIN_SECRET_LENGTH = 32;
 
+/**
+ * How an operator with only Docker makes `MCP_OAUTH_PASSPHRASE_HASH`.
+ *
+ * The Quick Start installs from the published image with no checkout, and the
+ * built-in authorization server refuses to start without this hash. So the
+ * image ships `scripts/hash-passphrase.ts`, and this command runs it there. The
+ * image's entry point is `bun` and its working directory is `/app`, so no shell
+ * is needed.
+ *
+ * `-i` passes stdin through. **Never `-t`.** A TTY merges the prompt and the
+ * echoed passphrase into stdout, so `>> .env` would store the passphrase
+ * itself, which is what the script exists to prevent.
+ *
+ * The refusals below, `.env.example` and `server.json` all quote this string,
+ * and `oauth/passphrase.test.ts` holds them to it.
+ *
+ * It lives here, not in `oauth/passphrase.ts`, on purpose. The script enters
+ * through `passphrase.ts`, which imports this module, so this module runs
+ * first. A module-level read of a `passphrase.ts` binding here throws before
+ * that binding exists, and the script dies before it prompts.
+ */
+export const HASH_PASSPHRASE_IMAGE_COMMAND =
+  "docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts";
+
+/**
+ * How to make the passphrase hash, as both refusals below say it. The image
+ * route comes first, because most operators who read these errors installed
+ * from the published image and have no checkout.
+ */
+const HOW_TO_HASH = `\`${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env\` (\`-i\`, never \`-it\`, or the passphrase itself lands in .env), or from a checkout with \`bun run hash-passphrase\` in apps/server`;
+
 function loadOAuthConfig(
   env: Record<string, string | undefined>,
   externalOptions?: ExternalIssuerOptions,
@@ -158,7 +189,7 @@ function loadOAuthConfig(
   const passphraseHash = env.MCP_OAUTH_PASSPHRASE_HASH?.trim();
   if (!passphraseHash) {
     throw new ConfigError(
-      "MCP_OAUTH_PASSPHRASE_HASH is required when OAuth is enabled — without it the consent page would grant a token to anyone who reaches it. Generate one with `bun run hash-passphrase` in apps/server.",
+      `MCP_OAUTH_PASSPHRASE_HASH is required when OAuth is enabled — without it the consent page would grant a token to anyone who reaches it. Generate one with ${HOW_TO_HASH}.`,
     );
   }
   if (!isWellFormedHash(passphraseHash)) {
@@ -169,7 +200,7 @@ function loadOAuthConfig(
     // literal to its dotenv parser. What arrives here is truncated to
     // `scrypt$16384$8$1`, which looks nothing like what the operator typed.
     throw new ConfigError(
-      'MCP_OAUTH_PASSPHRASE_HASH is not a scrypt hash in the expected `scrypt$N$r$p$salt$hash` form. If it looks right in your .env, check the quoting: the value contains `$` and must be SINGLE-quoted, or docker compose substitutes part of it away (it warns `The "..." variable is not set`). Double quotes do not help. Otherwise generate a fresh one with `bun run hash-passphrase` in apps/server, and paste the whole line — not the passphrase itself.',
+      `MCP_OAUTH_PASSPHRASE_HASH is not a scrypt hash in the expected \`scrypt$N$r$p$salt$hash\` form. If it looks right in your .env, check the quoting: the value contains \`$\` and must be SINGLE-quoted, or docker compose substitutes part of it away (it warns \`The "..." variable is not set\`). Double quotes do not help. Otherwise delete that line and generate a fresh one with ${HOW_TO_HASH}. The variable holds the hash, never the passphrase itself.`,
     );
   }
 

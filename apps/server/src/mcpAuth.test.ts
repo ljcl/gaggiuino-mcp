@@ -5,6 +5,7 @@ import {
   checkRequest,
   corsHeaders,
   describeSecurity,
+  HASH_PASSPHRASE_IMAGE_COMMAND,
   handlePreflight,
   loadSecurityConfig,
   type SecurityConfig,
@@ -442,6 +443,19 @@ describe("loadSecurityConfig — OAuth", () => {
         MCP_OAUTH_PASSPHRASE_HASH: "hunter2",
       }),
     ).toThrow(ConfigError);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["malformed", "hunter2"],
+  ])("names the image command when the hash is %s", (_case, hash) => {
+    // Most operators who read this error installed from the published image
+    // and have no checkout, so a checkout-only command leaves them stuck.
+    const env = { ...COMPLETE, MCP_OAUTH_PASSPHRASE_HASH: hash };
+    expect(() => loadSecurityConfig(env)).toThrow(
+      `${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env`,
+    );
+    expect(() => loadSecurityConfig(env)).toThrow("bun run hash-passphrase");
   });
 
   it("fails startup when only half of it is configured", async () => {

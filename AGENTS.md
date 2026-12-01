@@ -1751,10 +1751,30 @@ contract generator that imports them.
 The runner has no shell, so `docker exec ... /bin/sh` fails by design; exec the
 bun binary directly (it is the image's ENTRYPOINT) as above.
 
+The same entry point is how an operator with no checkout makes
+`MCP_OAUTH_PASSPHRASE_HASH`, which the built-in authorization server refuses to
+start without. The Quick Start promises nothing to clone, so the image ships
+`apps/server/scripts/hash-passphrase.ts` and the README runs it there:
+`docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts >> .env`.
+Two things about it are load-bearing:
+
+- **`-i`, never `-t`.** A TTY merges the prompt and the echoed passphrase into
+  stdout, so `>> .env` stores the passphrase itself.
+  `HASH_PASSPHRASE_IMAGE_COMMAND` in `mcpAuth.ts` is the one copy of the
+  command. Both startup refusals quote it, and `oauth/passphrase.test.ts` holds
+  `.env.example` and `server.json` to it and checks its image against
+  `server.json`'s OCI identifier.
+- **The script loads the modules in a different order from the server.** It
+  enters through `oauth/passphrase.ts`, which imports `mcpAuth.ts`, so
+  `mcpAuth.ts` runs first. A module-level read of a `passphrase.ts` `const`
+  there throws before the binding exists, and only the script dies.
+  `oauth/passphrase.test.ts` runs the script for that reason.
+
 `scripts/image-smoke.sh IMAGE` is the same check CI runs on every image build, and
 it works on a Mac because it publishes the port instead of using host networking:
 healthy, `/health`, `server/discover`, a `tools/list` equal to
-`tool-contract.json`, and a non-empty `resources/read ui://shot-graph/app.html`.
+`tool-contract.json`, a non-empty `resources/read ui://shot-graph/app.html`, and
+the passphrase hasher printing one hash line, and nothing else, on stdout.
 `docker.yml` runs it on each build leg **before** the push build, so a runtime-only
 break (a missing `COPY`, a `.dockerignore` rule that reaches something the server
 imports) fails the leg and the merge job tags nothing. It needs only docker, curl
@@ -2149,7 +2169,7 @@ curl -X POST http://localhost:8000/mcp \
 | `HOST`                | `0.0.0.0`                | Bind address                                      |
 | `MCP_PUBLIC_URL`      | _(unset)_                | Public https origin, no path. With `MCP_OAUTH_SECRET`, enables OAuth and is advertised as the `resource` |
 | `MCP_OAUTH_SECRET`    | _(unset)_                | ≥32-char signing key for self-issued tokens; keep it stable across restarts |
-| `MCP_OAUTH_PASSPHRASE_HASH` | _(unset)_          | scrypt hash for the consent page. Required when the built-in AS runs; `cd apps/server && bun run hash-passphrase` |
+| `MCP_OAUTH_PASSPHRASE_HASH` | _(unset)_          | scrypt hash for the consent page. Required when the built-in AS runs; `docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts`, or `bun run hash-passphrase` in a checkout (see Docker) |
 | `MCP_OAUTH_ISSUER`    | _(unset)_                | External issuer to delegate to. Resource-server-only mode; refuses the two above |
 | `MCP_ALLOWED_ORIGINS` | _(empty)_                | Browser origins allowed on `/mcp`; `*` allows any |
 | `MCP_ALLOWED_HOSTS`   | _(empty)_                | `Host` values to accept; empty disables the check |
