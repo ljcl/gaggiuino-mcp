@@ -9,7 +9,7 @@ import {
   YAxis,
 } from "recharts";
 import { describePressureFlowPlot } from "./a11y";
-import { FURNITURE_DASH, requireSeries } from "./constants";
+import { FURNITURE_DASH, PRESSURE_DOMAIN, requireSeries } from "./constants";
 import styles from "./ShotGraph.module.css";
 import { ShotHeader } from "./ShotHeader";
 import { type ChartDataPoint, type ShotMeta } from "./types";
@@ -266,13 +266,13 @@ export function PressureFlowPlot({
             other metric is an axis. Drop either label and nothing on screen
             says which quantity the numbers are.
 
-            The pressure domain is pinned to `ShotGraph`'s own [0, 12] rather
-            than left to auto. Two views of one shot that rescale as you toggle
-            between them are hard to read against each other, and so are two
-            phase plots of different shots.
+            The pressure domain is `PRESSURE_DOMAIN`, the constant `ShotGraph`'s
+            left axis uses too, rather than auto. Two views of one shot that
+            rescale as you toggle between them are hard to read against each
+            other, and so are two phase plots of different shots.
           */}
           <YAxis
-            domain={[0, 12]}
+            domain={PRESSURE_DOMAIN}
             label={{
               angle: -90,
               fill: "var(--color-text-secondary)",

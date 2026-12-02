@@ -1254,8 +1254,9 @@ build at all.
 - **Both axes are labelled, at every breakpoint.** `ShotGraph` labels none of its
   four — it does not need to, because its legend names every series. This view has no
   legend at all, so an unlabelled scale would leave nothing on screen saying the
-  numbers are pressure. The pressure domain is pinned to `ShotGraph`'s own `[0, 12]`
-  rather than left to auto, so toggling views does not rescale the same shot.
+  numbers are pressure. Both views take the pressure range from one constant,
+  `PRESSURE_DOMAIN` (`[0, 12]`) in `constants.ts`, rather than auto, so toggling
+  views does not rescale the same shot.
 - **`accessibilityLayer` is switched off explicitly, and omitting it would not do
   it** — recharts 3 defaults the layer *on*, which is also why `ShotGraph`'s explicit
   flag has never changed anything. The layer's only behaviour is moving a `Tooltip`,

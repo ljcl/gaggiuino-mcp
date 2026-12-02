@@ -23,6 +23,7 @@ import {
   FURNITURE_DASH,
   formatTime,
   PHASE_LABEL_CLASS,
+  PRESSURE_DOMAIN,
   PRIMARY_SERIES,
   type SeriesConfig,
   TARGET_DASH,
@@ -297,7 +298,7 @@ export function ShotGraph({
           />
           <YAxis
             yAxisId="left"
-            domain={[0, 12]}
+            domain={PRESSURE_DOMAIN}
             stroke="var(--color-text-tertiary)"
             fontSize={tokens.axisFont}
             tickCount={5}
