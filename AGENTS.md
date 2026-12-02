@@ -1062,6 +1062,11 @@ Three details are load-bearing:
   resolution are equipment-specific, which is what `user_context` already exists
   to override.
 
+In `diagnose_last_shot` the policy sits above the closing ask, so the ask is the
+last thing the model reads. The ask says to name a hold or stop rule that fired
+instead of a change, so coming last does not let it overrule them.
+`prompts.test.ts` pins both.
+
 ### Which field to move, and the two levers that do nothing
 
 `get_profile_info` reads a profile and `upload_profile` writes one; the middle —

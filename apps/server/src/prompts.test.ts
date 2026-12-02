@@ -119,6 +119,20 @@ describe("renderPrompt", () => {
     expect(text).toMatch(/6\. Ask me before calling `select_profile`/);
   });
 
+  it("closes diagnose_last_shot on the ask, below the dial-in policy", () => {
+    // The ask is what the model acts on, so it comes last. It must still
+    // leave room for the policy's hold and stop rules above it.
+    const lines = renderPrompt("diagnose_last_shot", { taste: "sour" }).split(
+      "\n",
+    );
+    const policy = lines.indexOf("## How far to move it, and when to stop");
+    const ask = lines.findIndex((line) => line.startsWith("Then tell me:"));
+
+    expect(policy).toBeGreaterThan(-1);
+    expect(ask).toBe(lines.length - 1);
+    expect(lines[ask]).toContain("if a rule above says to hold or stop");
+  });
+
   it("writes the dose unit once, whether or not the user typed it", () => {
     const dose = (dose_g: string) =>
       renderPrompt("dial_in_new_bag", { bean: "x", dose_g })
