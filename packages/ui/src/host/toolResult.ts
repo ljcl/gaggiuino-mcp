@@ -4,7 +4,8 @@ import { ShapeError } from "./shape";
 /**
  * The result `_meta` key a server sets to `false` when a retry cannot change a
  * failure. It must name the same key as `RETRYABLE_META_KEY` in
- * `apps/server/src/server.ts`, which writes it.
+ * `apps/server/src/server.ts`, which writes it. `toolResult.test.ts` and the
+ * server's `modern.test.ts` each pin the same literal.
  */
 export const RETRYABLE_META_KEY = "gaggiuino/retryable";
 

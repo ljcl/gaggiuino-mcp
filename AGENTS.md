@@ -134,7 +134,9 @@ annotations, and the handler. Nothing about a tool is declared twice.
   cannot change the answer, as `get_previous_shot_json` does for "no shot older
   than #N". The app then shows no Retry. The model does not read `_meta`, and a
   result is not part of `tools/list`, so the key moves no grant. The app
-  declares the key itself, and `modern.test.ts` holds the two equal.
+  declares the key itself. `modern.test.ts` and `toolResult.test.ts` each pin
+  it to the same literal, so a rename on one side fails that side's test.
+  Neither test reads the other package's source.
   `get_machine_settings` is text-only *deliberately*: which knobs a firmware
   build exposes is its own decision, and a schema modelling the known ones would
   drop the field a user asking about a new setting is asking about.
@@ -1440,7 +1442,14 @@ Four rules the shell exists to enforce:
   user can read, and offers Retry only where a retry could change the answer.
   - `ShotGraphApp` wraps the chart in `ErrorBoundary`. A render error then
     shows `ErrorState` with the error's own message, not an empty card. Its
-    Retry mounts the chart again, which fetches the shot again.
+    Retry mounts the chart again, which fetches the shot again. The error view
+    also tells the model that no chart is on screen. The chart's own sync sends
+    nothing when it unmounts, so the model would keep describing a chart the
+    user cannot see.
+  - The boundary is keyed on the tool input. New arguments from the host mount
+    the chart from the start, as a new tool call would. A caught render error,
+    a final compare failure and a dismissed comparison belong to the old shot,
+    and none of them outlives it.
   - The wait for tool input ends when the host cancels the call or sends
     arguments `parseToolInput` refuses (`toolInputEnd`). Both end in a final
     notice with no Retry: with no shot id there is nothing to fetch. Input the
@@ -1451,6 +1460,10 @@ Four rules the shell exists to enforce:
   - A failure the server marks final (`retryable: false`, read from the
     result's `_meta`) shows no Retry. "There is no shot older than #32" also
     withdraws "Compare previous", which would ask the same question again.
+  - While a comparison's failure shows, the header offers no compare button.
+    The banner owns the Retry, so there is never a second button that does
+    the same thing. This holds for "Compare previous" and for a comparison the
+    host asked for.
 
 `useHostRoot` seeds host context from `app.getHostContext()` on connect as well
 as from `host-context-changed`. This is load-bearing: hosts send

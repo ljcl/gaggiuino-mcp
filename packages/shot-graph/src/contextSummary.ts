@@ -113,3 +113,23 @@ export function buildShotContextSummary({
 
   return lines.join("\n");
 }
+
+/**
+ * Describe the card after the chart failed to draw.
+ *
+ * The model's last summary said a chart and its series were on screen. Kept,
+ * it would have the model answer questions about a chart the user cannot see.
+ * This summary says no chart is on screen, and gives the error the card shows.
+ *
+ * @param reason - The text the card shows for the error, word for word.
+ */
+export function buildRenderFailureSummary(
+  shotId: string,
+  reason: string,
+): string {
+  return [
+    "The user is looking at an interactive espresso shot graph in this conversation, but it failed to draw.",
+    "",
+    `No chart for shot #${shotId} is on screen. The card shows an error and a Retry button instead. The error reads: ${reason}`,
+  ].join("\n");
+}

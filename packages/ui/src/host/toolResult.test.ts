@@ -202,6 +202,16 @@ function serverError(result: CallToolResult): ServerToolError {
   throw new Error("readToolJson accepted the result");
 }
 
+describe("RETRYABLE_META_KEY", () => {
+  it("names the key the server writes", () => {
+    // `apps/server/src/server.ts` writes this key, and this package cannot
+    // import it. Each side pins the same literal in its own package's test
+    // (`modern.test.ts` is the other), so a rename on one side alone fails
+    // here or there and does not quietly bring back a Retry that cannot work.
+    expect(RETRYABLE_META_KEY).toBe("gaggiuino/retryable");
+  });
+});
+
 describe("isRetryable", () => {
   it("is false only for a server error the server marked final", () => {
     expect(isRetryable(new ServerToolError("no older shot", false))).toBe(

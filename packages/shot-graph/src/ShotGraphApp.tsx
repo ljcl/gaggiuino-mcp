@@ -1,5 +1,6 @@
 import {
   AppShell,
+  type AppShellProps,
   CollapseIcon,
   callServerToolData,
   canDownloadFiles,
@@ -28,7 +29,10 @@ import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { type PressureCollapse } from "./collapse";
 import { DEFAULT_HIDDEN_SERIES } from "./constants";
-import { buildShotContextSummary } from "./contextSummary";
+import {
+  buildRenderFailureSummary,
+  buildShotContextSummary,
+} from "./contextSummary";
 import { shotCsv, shotCsvFilename } from "./csv";
 import { HANDSHAKE } from "./handshake";
 import {
@@ -376,10 +380,11 @@ function AppContent({
     : {
         label: undefined,
         loading: compareLoading,
-        // A final failure means there is no previous shot to fetch, so the
-        // button that fetches it goes too.
-        onRequest:
-          compareError?.retryable === false ? undefined : handleRequestCompare,
+        // While a failure shows, the button goes. A retryable failure's banner
+        // owns the Retry, as on the host path, so there is no second button
+        // that does the same thing. A final failure means there is no
+        // previous shot to fetch, so neither is offered.
+        onRequest: compareError ? undefined : handleRequestCompare,
       };
 
   return (
@@ -422,6 +427,46 @@ function AppContent({
           primaryMeta={view.primaryMeta}
         />
       )}
+    </AppShell>
+  );
+}
+
+interface RenderFailureProps {
+  app: McpApp;
+  contextDebounceMs?: number;
+  error: Error;
+  retry: () => void;
+  shell: Omit<AppShellProps, "children">;
+  shotId: string;
+}
+
+/**
+ * What the card shows after the chart threw while it rendered: the error and
+ * a Retry. It also tells the model that no chart is on screen. The chart's
+ * own sync sends nothing when it unmounts, so without this the model keeps a
+ * summary of a chart the user cannot see.
+ */
+function RenderFailure({
+  app,
+  contextDebounceMs,
+  error,
+  retry,
+  shell,
+  shotId,
+}: RenderFailureProps) {
+  const message = describeRenderError(error);
+  useModelContextSync(
+    app,
+    buildRenderFailureSummary(shotId, message),
+    contextDebounceMs,
+  );
+  return (
+    <AppShell {...shell}>
+      <ErrorState
+        message={message}
+        onRetry={retry}
+        title="Couldn't draw this shot"
+      />
     </AppShell>
   );
 }
@@ -513,17 +558,23 @@ export function ShotGraphApp({
     return <Notice>Waiting for shot data…</Notice>;
   }
 
+  // The key is the input. New arguments from the host mount the chart from
+  // the start, as a new tool call would: a caught render error, a final
+  // compare failure and a dismissed comparison all belonged to the old shot.
+  // The same arguments sent again keep the key, so nothing starts over.
   return (
     <ErrorBoundary
       fallback={({ error, retry }) => (
-        <AppShell {...shell}>
-          <ErrorState
-            message={describeRenderError(error)}
-            onRetry={retry}
-            title="Couldn't draw this shot"
-          />
-        </AppShell>
+        <RenderFailure
+          app={app}
+          contextDebounceMs={contextDebounceMs}
+          error={error}
+          retry={retry}
+          shell={shell}
+          shotId={toolInput.shot_id}
+        />
       )}
+      key={`${toolInput.shot_id}:${toolInput.compare_shot_id ?? ""}`}
     >
       <AppContent
         app={app}

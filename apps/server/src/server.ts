@@ -119,7 +119,8 @@ export interface ToolOutcome {
  * `false` when a handler says a retry cannot change the answer, and leaves it
  * out otherwise. The shot-graph app reads it (`RETRYABLE_META_KEY` in
  * `packages/ui/src/host/toolResult.ts`, which must name the same key) and
- * shows no Retry for such a failure. The model does not read `_meta`, so the
+ * shows no Retry for such a failure. `modern.test.ts` and `toolResult.test.ts`
+ * each pin the same literal, so a rename on one side fails a test. The model does not read `_meta`, so the
  * key changes nothing it sees, and a result is not part of `tools/list`, so no
  * grant moves.
  */

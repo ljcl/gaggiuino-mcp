@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { collapseShot, londiniumShot33 } from "./__fixtures__/chart-data";
-import { buildShotContextSummary } from "./contextSummary";
+import {
+  buildRenderFailureSummary,
+  buildShotContextSummary,
+} from "./contextSummary";
 import { extractAnnotations, extractCollapses, extractMeta } from "./normalize";
 import { type Annotation, type ShotMeta } from "./types";
 
@@ -220,5 +223,29 @@ describe("buildShotContextSummary on the pressure-against-flow plot", () => {
     });
     expect(summary).toContain("Series currently plotted");
     expect(summary).not.toContain("pressure-against-flow");
+  });
+});
+
+describe("buildRenderFailureSummary", () => {
+  const summary = buildRenderFailureSummary(
+    "33",
+    "This view stopped with an error while drawing: x is not a function",
+  );
+
+  it("says no chart is on screen, for the shot the card was drawing", () => {
+    expect(summary).toContain("it failed to draw");
+    expect(summary).toContain("No chart for shot #33 is on screen.");
+  });
+
+  it("gives the error the card shows, word for word", () => {
+    expect(summary).toContain(
+      "The error reads: This view stopped with an error while drawing: x is not a function",
+    );
+  });
+
+  // The chart's own summary lists what is plotted. None of it is true now.
+  it("names no series and no shot figures", () => {
+    expect(summary).not.toContain("Series currently plotted");
+    expect(summary).not.toContain("Shot #33 (");
   });
 });

@@ -33,6 +33,10 @@ interface ErrorBoundaryState {
  * methods and effects. It does not catch errors in event handlers or promises.
  * Those must still land in state, as `useServerToolData` does. React has no
  * hook for this, so it is a class.
+ *
+ * A caught error stays until Retry. Give the boundary a `key` made from the
+ * input it draws, so new input starts it over. Otherwise the error for the
+ * old input hides the new one.
  */
 export class ErrorBoundary extends Component<
   ErrorBoundaryProps,

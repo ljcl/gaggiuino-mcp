@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { type Tool } from "@modelcontextprotocol/server";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -568,13 +567,10 @@ describe("tools/call", () => {
   it("names the key the shot-graph app reads", () => {
     // The app cannot import this module, so it declares the key itself. A
     // rename on one side alone would bring back the Retry that cannot work.
-    const reader = readFileSync(
-      new URL("../../../packages/ui/src/host/toolResult.ts", import.meta.url),
-      "utf-8",
-    );
-    expect(reader).toContain(
-      `export const RETRYABLE_META_KEY = "${RETRYABLE_META_KEY}";`,
-    );
+    // Each side pins the same literal in its own package's test
+    // (`toolResult.test.ts` is the other), so neither reads the other's
+    // source.
+    expect(RETRYABLE_META_KEY).toBe("gaggiuino/retryable");
   });
 
   it("leaves the retry marker off every other result", async () => {
