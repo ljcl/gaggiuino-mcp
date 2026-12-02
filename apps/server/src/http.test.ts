@@ -736,13 +736,13 @@ describe("browser origins", () => {
 
 describe("tools/list over the real transport", () => {
   /**
-   * The in-memory tests in `server.test.ts` assert what the handlers return.
-   * This asserts what actually crosses the wire, because the parts a host keys
-   * a permission grant to — `annotations` and `_meta` — are exactly the parts a
-   * transport or SDK version is free to drop on the way out. A tool that
-   * arrives without `readOnlyHint` is read as write/destructive and prompts on
-   * every call however the connector is configured, and nothing upstream of
-   * here would have told us.
+   * `server.test.ts` reads this list through `mcpTestClient.ts` on an open
+   * `/mcp`. This reads the raw response again on a gated `/mcp`, with a bearer
+   * token, because the parts a host keys a permission grant to — `annotations`
+   * and `_meta` — are exactly the parts a transport or SDK version is free to
+   * drop on the way out. A tool that arrives without `readOnlyHint` is read as
+   * write/destructive and prompts on every call however the connector is
+   * configured, and nothing upstream of here would have told us.
    */
   async function listTools(): Promise<Tool[]> {
     const response = await handler.fetch(rpc("tools/list", {}, authorized()));

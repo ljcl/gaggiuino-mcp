@@ -6,8 +6,9 @@
 #   scripts/image-smoke.sh ghcr.io/ljcl/gaggiuino-mcp:dev
 #
 # The port is published rather than relying on the image's host networking, so
-# this works on a Mac (where network_mode: host does not reach the host) as well
-# as on a runner. Needs docker, curl and jq; runs no project code.
+# this works on a Mac (where network_mode: host reaches the Mac only when Docker
+# Desktop's host networking setting is enabled) as well as on a runner. Needs
+# docker, curl and jq; runs no project code.
 #
 # What each check stands for, since every one of them has been verified only by
 # hand before:

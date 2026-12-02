@@ -168,10 +168,9 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
   /**
    * Refuse a write the caller's token is not scoped for, as an HTTP status.
    *
-   * Returns `undefined` when there is nothing to refuse, which covers the two
-   * modes that hold every scope: an unauthenticated LAN server (where
-   * `writeToolDisabled` gives the honest tool-level explanation instead) and the
-   * legacy shared secret.
+   * Returns `undefined` when there is nothing to refuse. That covers the one
+   * mode that holds every scope: an unauthenticated LAN server, where
+   * `writeToolDisabled` gives the honest tool-level explanation instead.
    */
   function checkScopes(body: unknown, grant: AuthGrant): Response | undefined {
     if (grant.scopes.includes(SCOPE_WRITE)) return undefined;

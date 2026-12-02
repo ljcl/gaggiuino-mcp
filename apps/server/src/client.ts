@@ -11,8 +11,8 @@
  * **The reference settles existence questions, not shape questions.** It is
  * hand-written and disagrees with itself about types — `lcdDarkMode` is the
  * string `"false"` at L283 and the boolean `false` at L118; `forcePredictive`
- * and `hwScalesEnabled` are strings at L330-331 and booleans at L117 — and four
- * of the nine endpoints this client calls have no response example at all. So
+ * and `hwScalesEnabled` are strings at L330-331 and booleans at L117 — and six
+ * of the ten endpoints this client calls have no response example at all. So
  * the loose schemas below are **policy, not drift**, and nothing in the
  * reference is evidence for narrowing one.
  *
@@ -100,9 +100,11 @@
  *   `Access-Control-Allow-Origin`, contradicting Notes item 1 at L532 —
  *   irrelevant server-side, but it means the shot-graph app could never call it
  *   from the browser.)
- * - `GET /api/settings/versions` (L427-444) — its three fields are already
- *   inside the `/api/settings` aggregate this client fetches, so calling it
- *   would be a second round trip for data already in hand.
+ * - Every per-category `GET /api/settings/*` (boiler L125, system L172, theme
+ *   L239, display L274, scales L322, led L370) and `GET /api/settings/versions`
+ *   (L427-444) — each one's fields are already inside the `/api/settings`
+ *   aggregate this client fetches, so calling it would be a second round trip
+ *   for data already in hand.
  *
  * ### The machine this client deliberately does not reach
  *

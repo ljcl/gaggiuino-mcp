@@ -24,8 +24,8 @@ same field is a JSON string in one section and a boolean in another
 (`lcdDarkMode` at rest-api.md L283 vs L118; `forcePredictive` and
 `hwScalesEnabled` at L330-331 vs L117), and the CORS note at L532 ("All
 endpoints include `Access-Control-Allow-Origin`") is contradicted twenty
-lines earlier at L528. Four of the endpoints this server calls have no response
-example at all.
+lines earlier at L528. Six of the ten endpoints this server calls have no
+response example at all.
 
 So the loose zod schemas at `client.ts`'s upstream boundary are **policy, not
 drift**, and this reference is not evidence for narrowing one. What it is good

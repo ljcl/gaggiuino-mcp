@@ -12,7 +12,8 @@ import {
 
 /**
  * Local throwing wrapper: production consumes `tryRenderPrompt`'s outcome value
- * directly in the dual-era handler; these tests read better against a throw.
+ * directly in the `prompts/get` handler; these tests read better against a
+ * throw.
  */
 function renderPrompt(name: string, args?: Record<string, string>): string {
   const outcome = tryRenderPrompt(name, args);

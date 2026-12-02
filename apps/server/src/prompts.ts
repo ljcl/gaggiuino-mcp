@@ -132,10 +132,10 @@ const SKILL_ALTERNATIVE =
  * **The round history is the conversation, so this is text rather than state.**
  * The obvious implementation of a convergence loop is a session object holding
  * the rounds, and there is nowhere here to put one — no database, no persisted
- * user state, and the session TTL evicts anything in memory. None of that is
- * needed: the model already has every shot in context. What was missing is the
- * policy for reading them, which costs one shared constant and re-keys no
- * permission grant.
+ * user state, and no protocol session to tell one conversation's calls from
+ * another's. None of that is needed: the model already has every shot in
+ * context. What was missing is the policy for reading them, which costs one
+ * shared constant and re-keys no permission grant.
  *
  * Shared rather than written into each plan twice, because two copies of a
  * numeric rule drift. A `const` rather than a builder function because there is
@@ -366,7 +366,8 @@ export function advertisedPrompts(): Prompt[] {
 
 /**
  * A rendered prompt, or the refusal text a bad request earns. `invalid` is
- * written for the caller — it is what both eras put in the JSON-RPC error.
+ * written for the caller — it is the message of the JSON-RPC error that the
+ * `prompts/get` handler sends.
  */
 export type PromptRenderOutcome = { text: string } | { invalid: string };
 

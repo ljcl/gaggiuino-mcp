@@ -157,8 +157,9 @@ describe("era detection", () => {
 
   it("ignores a stale Mcp-Session-Id on a modern request", async () => {
     // The transport says to ignore session headers, not to 404 on them. A
-    // client that stored a session id from a pre-3.x deployment must not be
-    // told "session not found" and sent to re-handshake — a loop with no exit.
+    // client that stored a session id from a 3.x-or-earlier deployment must not
+    // be told "session not found" and sent to re-handshake — a loop with no
+    // exit.
     const response = await post(modernBody("tools/list"), {
       ...modernHeaders("tools/list"),
       "mcp-session-id": "left-over-from-the-session-era",

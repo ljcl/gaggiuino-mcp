@@ -108,11 +108,13 @@ describe(".env.example", () => {
   });
 
   it("ships a template that serves /mcp open with empty allowlists", () => {
-    expect(loadSecurityConfig(activeSettings())).toEqual({
+    // Strict, so a key the config no longer has fails here. `toEqual` skips
+    // keys whose value is `undefined`, which let a `token: undefined` line for
+    // a field removed in 2.0.0 sit here checking nothing.
+    expect(loadSecurityConfig(activeSettings())).toStrictEqual({
       allowedHosts: [],
       allowedOrigins: [],
       oauth: undefined,
-      token: undefined,
     });
   });
 

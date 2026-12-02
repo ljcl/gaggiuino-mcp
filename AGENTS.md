@@ -60,7 +60,9 @@ via symlinks in `.claude/skills/`. Externally-sourced skills are tracked in `ski
 
 - `mcp-authoring` — locally-authored, framework-neutral guidance for building and reviewing MCP
   servers and apps (primitives, tool schema design, MCP App UI, testing). Use it when changing
-  server tools, resources, or the shot-graph MCP App.
+  server tools, resources, or the shot-graph MCP App. To exercise this server, use
+  `apps/server/src/mcpTestClient.ts` in a test or the curl recipe in "Testing the MCP
+  endpoint" below: a v1 SDK client speaks only 2025 revisions and gets `-32022`.
 - `backlog-sweep` — locally-authored procedure for re-verifying open GitHub issues against the
   current code and fixing drift. Run it after an epic, breaking change, or wide refactor merges.
 - `bun` — Bun runtime, package manager, test runner, and bundler usage (well-known source).
@@ -922,12 +924,13 @@ would otherwise absorb them silently:
   this server serves is a module-level constant. `listChanged` is a promise to
   tell the host to re-fetch, and a re-fetch is what re-keys the cached tools a
   grant is stored against.
-- **Annotations survive the real transport.** `server.test.ts` asserts them over
-  an in-memory pair; `http.test.ts` asserts them again on a `tools/list` that
-  crosses `WebStandardStreamableHTTPServerTransport`, because `annotations` and
-  `_meta` are exactly the fields a transport or SDK version is free to drop, and
-  a tool arriving without `readOnlyHint` is read as write/destructive and prompts
-  on every call.
+- **Annotations survive the real transport.** `server.test.ts` reads them
+  through `mcpTestClient.ts`, which posts real requests to `createFetchHandler`
+  on an open `/mcp`. `http.test.ts` reads them again from a raw `tools/list` on
+  a gated `/mcp`, with a bearer token. Both cross the SDK's `createMcpHandler`,
+  because `annotations` and `_meta` are exactly the fields a transport or SDK
+  version is free to drop, and a tool arriving without `readOnlyHint` is read as
+  write/destructive and prompts on every call.
 
 Everything else behind that symptom lives on the host: per-tool (not just
 per-connector) approval settings, in-chat connector toggling, and an open
@@ -1088,10 +1091,10 @@ in".
 `dial_in_new_bag` and `diagnose_last_shot`. **It is text, not state, and that is
 the whole reason it fits here.** The obvious implementation is a session object
 holding the round history, and there is nowhere to put one — no database, no
-persisted user state, and the session TTL evicts anything in memory. None of it
-is needed: the round history *is* the conversation and the model already has it.
-The only missing piece is the policy for reading it, so this adds no tool, no
-schema, and re-keys no permission grant.
+persisted user state, and no protocol session to tell one conversation's calls
+from another's. None of it is needed: the round history *is* the conversation
+and the model already has it. The only missing piece is the policy for reading
+it, so this adds no tool, no schema, and re-keys no permission grant.
 
 Three details are load-bearing:
 
@@ -1939,11 +1942,14 @@ would skip both. CI's PR path and `check:affected` therefore run them without `-
 The `react`, `test`, and `turborepo` lint domains are active and were verified
 firing (`useJsxKeyInIterable`, `noFocusedTests`, `noUndeclaredEnvVars`).
 `nursery.preset` is set to `recommended` but grants **no** rules under Biome
-2.5.4 — a nursery rule such as `noImpliedEval` stays silent under the project
-config and only fires via `--only`. Nursery rules appear to be opt-in by name
-regardless of preset, which is reasonable for unstable rules. The key is kept
-for forward compatibility, but do not read it as nursery coverage: there is
-none. Enable a specific nursery rule by naming it explicitly if you want it.
+2.5.14, the version root `package.json` pins. Re-checked at that version: a
+`setTimeout("…")` call stays silent under the project config, fires through
+`--only=nursery/noImpliedEval`, and fires once the config names the rule. This
+holds although `biome explain noImpliedEval` reports the rule as recommended.
+Nursery rules appear to be opt-in by name regardless of preset, which is
+reasonable for unstable rules. The key is kept for forward compatibility, but do
+not read it as nursery coverage: there is none. Enable a specific nursery rule
+by naming it explicitly if you want it. Re-check this after a Biome bump.
 
 Storybook uses co-located stories: story files in `packages/` are excluded from
 the root `build` inputs (`!**/*.stories.{ts,tsx,mdx}`) so story edits do not
@@ -2022,12 +2028,13 @@ moves away from.
 
 ### Verifying the image locally
 
-`docker-compose.yml` uses `network_mode: host`, which works as intended on a
-Linux Docker host but does **not** publish the port to the host on macOS
-(Docker Desktop runs containers in a VM). On a Mac, `curl
-http://localhost:8000/health` fails even when the container is perfectly
-healthy — do not read that as a broken image. Check the container's own view
-instead:
+`docker-compose.yml` uses `network_mode: host`. On a Linux Docker host the
+container shares the host's network, so the server's port is a host port.
+Docker Desktop runs containers in a VM, and it carries a host-network port
+through to the Mac only when its host networking setting is enabled (4.34 and
+later). So on a Mac, `curl http://localhost:8000/health` can fail even when the
+container is perfectly healthy — do not read that as a broken image. Check the
+container's own view instead, which works with the setting on or off:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
@@ -2685,10 +2692,10 @@ Things worth not re-breaking:
   exactly that request and asserts it never reaches the machine. Put a
   fallback back and that test is the one that fails.
 - **Every request is served statelessly, by one `createServer` factory.** No
-  `Mcp-Session-Id` is minted, a stale session id from a pre-3.x deployment is
-  ignored rather than 404ed, and there is no GET stream — it carried only
-  server-initiated messages this server never sends (no `listChanged`, no
-  subscriptions).
+  `Mcp-Session-Id` is minted, a stale session id from a 3.x-or-earlier
+  deployment is ignored rather than 404ed, and there is no GET stream — it
+  carried only server-initiated messages this server never sends (no
+  `listChanged`, no subscriptions).
 - **The refusal runs after the security gate and the scope gate.** `http.ts`
   parses each POST body once (the parse-error answer, the scope gate, and the
   SDK's `parsedBody` all read the same parse), a write call on a read-only
@@ -2784,12 +2791,11 @@ Five things are load-bearing.
   produces **no auth prompt at all** — Claude passes the text to the model as a
   tool result and moves on. Turning the 401 or the 403 back into an `isError`
   would be correct by house style and would silently break the connector.
-- **The scope gate therefore lives in `handleMcp`, before
-  `transport.handleRequest`.** Once a tool handler is running its return value is
-  already destined to be wrapped in a `200`. The protected set is *derived*
-  from the annotations, so a new write tool inherits the gate;
-  `scopeGate.test.ts` pins the derived set so the inheritance stays visible.
-  The derivation **fails closed**: every tool that does not say
+- **The scope gate therefore lives in `handleMcp`, before `mcp.fetch`.** Once a
+  tool handler is running its return value is already destined to be wrapped in
+  a `200`. The protected set is *derived* from the annotations, so a new write
+  tool inherits the gate; `scopeGate.test.ts` pins the derived set so the
+  inheritance stays visible. The derivation **fails closed**: every tool that does not say
   `readOnlyHint: true` is protected, so a tool that omits the hint is gated as
   a write. That is also how the MCP spec defaults the hint, so the gate and the
   host's approval prompt read an absent hint the same way.
