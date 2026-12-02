@@ -6,6 +6,7 @@
   "exports": {
     "./global.css": "./src/global.css",
     "./app.html": "./dist/app.html",
+    "./firstDrip": "./src/firstDrip.ts",
     "./fixtures": "./src/__fixtures__/chart-data.ts",
     "./normalize": "./src/normalize.ts",
     "./phases": "./src/phases.ts",

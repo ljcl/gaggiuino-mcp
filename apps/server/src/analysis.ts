@@ -1,3 +1,4 @@
+import { findFirstDrip } from "@gaggiuino/shot-graph/firstDrip";
 import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
 import { z } from "zod";
 import { type ShotData } from "./client";
@@ -184,29 +185,14 @@ function pressureDrivenSamples(shotData: ShotData): PairedSample[] {
 export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
   const { datapoints, profile } = shotData;
 
-  const times = datapoints.timeInShot ?? [];
   const pressures = datapoints.pressure ?? [];
   const shotWeights = datapoints.shotWeight ?? [];
   const waterPumped = datapoints.waterPumped ?? [];
   const temperatures = datapoints.temperature ?? [];
 
-  // Find time to first drip: the first sample where the scale rose above 0.5g
-  // — rose, not merely read. The scale can open a shot already above the
-  // threshold (residual water on the drip tray, a tare still settling), so a
-  // sample counts only once the scale has been seen at or below it; a scale
-  // that never settles reports null rather than a time describing the tare.
-  let timeToFirstDripSec: number | null = null;
-  let scaleSettled = false;
-  for (let i = 0; i < shotWeights.length; i += 1) {
-    const weight = shotWeights[i];
-    const time = times[i];
-    if (weight !== undefined && normalizeValue(weight, "shotWeight") <= 0.5) {
-      scaleSettled = true;
-    } else if (scaleSettled && weight !== undefined && time !== undefined) {
-      timeToFirstDripSec = normalizeValue(time, "timeInShot");
-      break;
-    }
-  }
+  // The chart marks first drip with the same function, so the two cannot give
+  // the model different times for one shot.
+  const timeToFirstDripSec = findFirstDrip(datapoints)?.timeSec ?? null;
 
   // Calculate temperature stability
   let tempStability = "stable";

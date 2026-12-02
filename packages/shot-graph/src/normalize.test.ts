@@ -217,7 +217,7 @@ describe("toChartData", () => {
 });
 
 describe("extractAnnotations", () => {
-  it("marks first drip at the first sample above 0.5g", () => {
+  it("marks first drip where the scale crosses 0.5g", () => {
     const [firstDrip] = extractAnnotations(
       shot({
         shotWeight: [0, 3, 5, 12, 40],
@@ -233,6 +233,29 @@ describe("extractAnnotations", () => {
       value: 1.2,
       yAxisId: "right",
     });
+  });
+
+  it("marks first drip after the tare the scale opened the shot with", () => {
+    // The shape of shot #362. The first sample is above 0.5g, and the chart
+    // once marked it, at 0.3s, while get_shot_data said 10.6s.
+    const [firstDrip] = extractAnnotations(
+      shot({
+        shotWeight: [8, 8, 6, 0, 4, 5, 7, 20, 102],
+        timeInShot: [3, 5, 6, 40, 80, 100, 106, 140, 210],
+      }),
+    );
+    expect(firstDrip).toMatchObject({
+      metric: "firstDrip",
+      time: 10.6,
+      value: 0.7,
+    });
+  });
+
+  it("marks no first drip when the scale never settles below 0.5g", () => {
+    const annotations = extractAnnotations(
+      shot({ shotWeight: [8, 9, 12, 30], timeInShot: [3, 5, 6, 40] }),
+    );
+    expect(annotations.map((a) => a.metric)).not.toContain("firstDrip");
   });
 
   it("marks no first drip when the shot never reached 0.5g", () => {

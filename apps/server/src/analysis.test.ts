@@ -24,6 +24,33 @@ import {
 } from "./analysis";
 import { type ShotData, ShotDataSchema } from "./client";
 
+/**
+ * The tare shape of shot #362. A reading above 0.5g before anything could have
+ * reached the cup is tare. It decays to zero, and the scale rises for real when
+ * coffee lands.
+ */
+const tareShot = {
+  ...mockShotData,
+  datapoints: {
+    ...mockShotData.datapoints,
+    timeInShot: [3, 5, 6, 40, 80, 100, 106, 140, 210],
+    shotWeight: [8, 8, 6, 0, 4, 5, 7, 20, 102],
+  },
+};
+
+/**
+ * A tare that never clears. The scale never reads 0.5g or less, so nothing can
+ * date a drip.
+ */
+const unsettledShot = {
+  ...mockShotData,
+  datapoints: {
+    ...mockShotData.datapoints,
+    timeInShot: [3, 5, 6, 40],
+    shotWeight: [8, 9, 12, 30],
+  },
+};
+
 describe("extractOutcomeMetrics", () => {
   it("extracts shot ID", () => {
     const metrics = extractOutcomeMetrics(mockShotData);
@@ -61,34 +88,22 @@ describe("extractOutcomeMetrics", () => {
   });
 
   it("ignores tare noise the scale opened the shot with", () => {
-    // Residual tare at shot open must not date first drip: a pre-shot reading
-    // above the threshold decays to zero and only rises for real when coffee
-    // lands.
-    const shot = {
-      ...mockShotData,
-      datapoints: {
-        ...mockShotData.datapoints,
-        timeInShot: [3, 5, 6, 40, 80, 100, 106, 140, 210],
-        shotWeight: [8, 8, 6, 0, 4, 5, 7, 20, 102],
-      },
-    };
-    const metrics = extractOutcomeMetrics(shot);
+    const metrics = extractOutcomeMetrics(tareShot);
     expect(metrics.timeToFirstDripSec).toBe(10.6);
   });
 
   it("reports no first drip when the scale never settles below the threshold", () => {
-    // A reading that was above 0.5g before anything could have reached the cup
-    // is tare, and a tare that never clears leaves nothing to date a drip from.
-    const shot = {
-      ...mockShotData,
-      datapoints: {
-        ...mockShotData.datapoints,
-        timeInShot: [3, 5, 6, 40],
-        shotWeight: [8, 9, 12, 30],
-      },
-    };
-    const metrics = extractOutcomeMetrics(shot);
+    const metrics = extractOutcomeMetrics(unsettledShot);
     expect(metrics.timeToFirstDripSec).toBeNull();
+  });
+
+  it("dates first drip from the sustained rise, not a blip during the fill", () => {
+    // londiniumShot33's scale reads 0.6g at 2.5s, during the 0.5 bar fill, and
+    // is back at 0g by 2.8s. The rise that stays crosses 0.5g at 6.7s.
+    const metrics = extractOutcomeMetrics(
+      ShotDataSchema.parse(londiniumShot33),
+    );
+    expect(metrics.timeToFirstDripSec).toBe(6.7);
   });
 
   it("detects stable temperature", () => {
@@ -196,7 +211,7 @@ describe("formatShotLine", () => {
     );
 
     expect(line).toBe(
-      "#33 | Londinium | 29.2s | 37.6g of 40g | 63.6ml pumped | peak 9.3 bar | pressure vs target 0.3 bar in PRESSURE phases | first drip 2.5s | temp stable",
+      "#33 | Londinium | 29.2s | 37.6g of 40g | 63.6ml pumped | peak 9.3 bar | pressure vs target 0.3 bar in PRESSURE phases | first drip 6.7s | temp stable",
     );
   });
 
@@ -645,6 +660,32 @@ describe("phase segmentation agrees with the chart", () => {
       "Not available: this shot's profile does not name any phases.",
     );
   });
+});
+
+/**
+ * First drip is one function, `@gaggiuino/shot-graph/firstDrip`. Both
+ * `get_shot_data` and the chart's marker call it, and the model reads both: the
+ * chart's time reaches it through the model context. These tests fail when
+ * either side stops calling the shared rule. The tare shapes are here because
+ * the chart once marked the tare itself.
+ */
+describe("first drip agrees with the chart", () => {
+  const shots = [
+    ...capturedShots,
+    ["the tare shape", tareShot],
+    ["a scale that never settles", unsettledShot],
+  ] as const;
+
+  for (const [name, shot] of shots) {
+    it(`${name}: same time as the chart's marker`, () => {
+      const metrics = extractOutcomeMetrics(ShotDataSchema.parse(shot));
+      const marker = extractAnnotations(shot).find(
+        (annotation) => annotation.metric === "firstDrip",
+      );
+
+      expect(marker?.time ?? null).toBe(metrics.timeToFirstDripSec);
+    });
+  }
 });
 
 /**

@@ -60,7 +60,7 @@ describe("buildShotContextSummary", () => {
       primary: extractMeta(londiniumShot33),
     });
     expect(summary).toContain(
-      "Shot #33 (Londinium): 37.6g in 29.2s, peak pressure 9.3 bar, first drip at 2.5s",
+      "Shot #33 (Londinium): 37.6g in 29.2s, peak pressure 9.3 bar, first drip at 6.7s",
     );
   });
 

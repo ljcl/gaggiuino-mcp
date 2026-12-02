@@ -4,6 +4,7 @@
  * Every conversion goes through `normalizeValue` from `./scaling`, the function
  * the server uses too. This module divides nothing by itself.
  */
+import { findFirstDrip } from "./firstDrip";
 import { normalizeValue, type ScaledField } from "./scaling";
 import {
   type Annotation,
@@ -106,29 +107,19 @@ export function toChartData(
 
 export function extractAnnotations(shot: ShotData): Annotation[] {
   const annotations: Annotation[] = [];
-  const { shotWeight, pressure, timeInShot } = shot.datapoints;
+  const { pressure, timeInShot } = shot.datapoints;
 
-  // First drip: the first sample where the scale reads more than 0.5 g.
-  if (shotWeight && timeInShot) {
-    const firstDripIdx = shotWeight.findIndex(
-      (w) => normalizeValue(w, "shotWeight") > 0.5,
-    );
-    const firstDripWeight = shotWeight[firstDripIdx];
-    const firstDripTime = timeInShot[firstDripIdx];
-    if (
-      firstDripIdx >= 0 &&
-      firstDripWeight !== undefined &&
-      firstDripTime !== undefined
-    ) {
-      annotations.push({
-        time: normalizeValue(firstDripTime, "timeInShot"),
-        value: normalizeValue(firstDripWeight, "shotWeight"),
-        yAxisId: "right",
-        label: "First drip",
-        color: "var(--chart-weight)",
-        metric: "firstDrip",
-      });
-    }
+  // First drip: the rule `get_shot_data` reports too, from `./firstDrip`.
+  const drip = findFirstDrip(shot.datapoints);
+  if (drip) {
+    annotations.push({
+      time: drip.timeSec,
+      value: drip.weightG,
+      yAxisId: "right",
+      label: "First drip",
+      color: "var(--chart-weight)",
+      metric: "firstDrip",
+    });
   }
 
   // Peak pressure: index of max pressure value

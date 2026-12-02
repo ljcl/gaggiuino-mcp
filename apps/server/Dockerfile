@@ -41,7 +41,7 @@ RUN turbo run build --filter=@gaggiuino/server^...
 #    `--production` install brings in every one of their `dependencies` —
 #    React, recharts, the v1 MCP SDK, Vite, esbuild — none of which the server
 #    loads: it reaches shot-graph only for the prebuilt dist/app.html and for
-#    src/scaling.ts, which imports nothing.
+#    src/scaling.ts and src/firstDrip.ts, which import nothing outside the two.
 #    That was ~180 packages where the server needs four, and every scanner
 #    run against the image flagged CVEs in code that never executes.
 #
@@ -51,7 +51,7 @@ RUN turbo run build --filter=@gaggiuino/server^...
 #    anything, and the production install then sees only the server's deps.
 #    The workspace link to @gaggiuino/shot-graph survives, which is what the
 #    runtime `require.resolve("@gaggiuino/shot-graph/app.html")` and the
-#    `@gaggiuino/shot-graph/scaling` import need.
+#    `@gaggiuino/shot-graph/scaling` and `/firstDrip` imports need.
 FROM base AS prod-deps
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/bun.lock ./bun.lock
@@ -89,9 +89,11 @@ COPY --from=builder  /app/apps/server/src ./apps/server/src
 # bun; scripts/image-smoke.sh fails the build if it stops working.
 COPY --from=builder  /app/apps/server/scripts/hash-passphrase.ts ./apps/server/scripts/hash-passphrase.ts
 COPY --from=builder  /app/packages/shot-graph/dist ./packages/shot-graph/dist
-# The x10 wire scaling the server shares with the chart. One file, because it
-# imports nothing; the rest of the package's src/ is the app's React code.
+# The x10 wire scaling and the first-drip rule the server shares with the
+# chart. Two files: scaling.ts imports nothing, and firstDrip.ts imports only
+# scaling.ts. The rest of the package's src/ is the app's React code.
 COPY --from=builder  /app/packages/shot-graph/src/scaling.ts ./packages/shot-graph/src/scaling.ts
+COPY --from=builder  /app/packages/shot-graph/src/firstDrip.ts ./packages/shot-graph/src/firstDrip.ts
 
 USER 65534:65534
 ENV NODE_ENV=production

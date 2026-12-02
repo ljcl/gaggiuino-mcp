@@ -569,6 +569,35 @@ is only readable if the values are numbers.
 verified on the firmware serving shot #347 — and `SCALE_BY_10` lists it, so the
 parsed type carries the field the normalizer already knows about.
 
+### First drip is the last time the scale rose
+
+`timeToFirstDripSec` and the chart's "First drip" marker come from one function,
+`findFirstDrip` in `@gaggiuino/shot-graph/firstDrip`. The model reads both, and
+the chart's time reaches it through the model context. Two rules gave it two
+answers for one shot: on the tare shape of shot #362 the server said 10.6 s and
+the chart said 0.3 s.
+
+The drip is the start of the final run of readings above 0.5 g, which is the
+last upward crossing. The rule handles two shapes the scale produces:
+
+- **A tare that has not settled.** A run that starts at the first reading has
+  no upward crossing. So a scale that never reads 0.5 g or less reports `null`.
+- **A blip during the fill.** `londiniumShot33` reads 0.6 g at 2.5 s, during
+  the 0.5 bar fill, and 0 g at 2.8 s. The rise that stays crosses at 6.7 s.
+  Coffee in the cup does not leave it, so a run that ends was not coffee.
+
+The cost: a scale that drops out mid-shot and recovers moves the drip late, to
+the recovery. No capture shows one. Weight alone also cannot catch every false
+start. `londiniumShot32` steps to 5.0 g at 0.8 s, at 0.4 bar, and stays near
+6 g, so its drip stays at 0.8 s.
+
+"First drip agrees with the chart" in `analysis.test.ts` runs both sides over
+the two captures and both tare shapes, and fails when either side stops calling
+the shared function. The `timeToFirstDripSec` description says the scale "first
+read above 0.5 g", and `prompts.yaml` says the weight "first exceeds 0.5g".
+Neither changed. The description is a grant key for three tools, and a
+`prompts.yaml` edit moves the skill digest.
+
 ### The machine owns what exists; the YAML owns what it means
 
 `profileCatalog.ts` joins `/api/profiles/all` to `data/profiles.yaml` on the
@@ -1830,8 +1859,9 @@ Package boundaries are enforced via `turbo boundaries`. Five tags: `app`,
 `mcp-app`, `shared-ui`, `design-system`, `config`. Apps cannot cross-import,
 mcp-apps cannot cross-import, `design-system` sits at the bottom. There is no
 `shared-data` tag. Code that the server and the chart share lives in
-`packages/shot-graph` and is a package export: `./scaling` at runtime, and
-`./phases`, `./normalize` and `./fixtures` for the server's agreement tests.
+`packages/shot-graph` and is a package export: `./scaling` and `./firstDrip`
+at runtime, and `./phases`, `./normalize` and `./fixtures` for the server's
+agreement tests.
 
 Do NOT change root `lint` to `turbo run lint` (infinite loop).
 
@@ -1847,11 +1877,13 @@ The server resolves the MCP App at runtime via
 must declare an `./app.html` export and a `dist/` build output, and the runner
 stage must `COPY` that `dist/` explicitly.
 
-The server also imports `@gaggiuino/shot-graph/scaling` at runtime. The runner
-copies that one file, `src/scaling.ts`, and not the rest of the package's
-`src/`, which is the app's React code. So `scaling.ts` must import nothing. A
-new runtime import from the package needs its own `COPY`. Without it the server
-cannot start, and `scripts/image-smoke.sh` fails the build leg.
+The server also imports `@gaggiuino/shot-graph/scaling` and
+`@gaggiuino/shot-graph/firstDrip` at runtime. The runner copies those two files,
+`src/scaling.ts` and `src/firstDrip.ts`, and not the rest of the package's
+`src/`, which is the app's React code. So `scaling.ts` must import nothing, and
+`firstDrip.ts` only `scaling.ts`. A new runtime import from the package needs
+its own `COPY`. Without it the server cannot start, and
+`scripts/image-smoke.sh` fails the build leg.
 
 **The image installs the server's runtime closure and nothing else** — four npm
 packages (`@modelcontextprotocol/server`, `@modelcontextprotocol/core`, `zod`,
