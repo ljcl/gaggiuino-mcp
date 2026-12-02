@@ -1,5 +1,9 @@
 import { getClient, getMachineUrl, type MachineProfile } from "./client";
-import { describeUpstreamError, unreachableLogFields } from "./errors";
+import {
+  describeUpstreamError,
+  ReadAbortedError,
+  unreachableLogFields,
+} from "./errors";
 import { listProfileEntries } from "./profiles";
 
 /**
@@ -146,11 +150,16 @@ function documentationOnly(
   };
 }
 
-export async function loadProfileCatalog(): Promise<ProfileCatalog> {
+export async function loadProfileCatalog(
+  signal?: AbortSignal,
+): Promise<ProfileCatalog> {
   let machineProfiles: MachineProfile[];
   try {
-    machineProfiles = await getClient().getMachineProfiles();
+    machineProfiles = await getClient().getMachineProfiles(signal);
   } catch (error) {
+    // An aborted read says nothing about the machine. Answering it from the
+    // documentation would log an ok call for a caller that had gone.
+    if (error instanceof ReadAbortedError) throw error;
     // Falling back is the right behaviour, but doing it silently would
     // present the bundled docs as the machine's inventory — the confusion
     // this module exists to prevent. The upstream diagnostic is already
@@ -220,8 +229,9 @@ export type CatalogLookup =
  */
 export async function findCatalogEntry(
   profileId: string,
+  signal?: AbortSignal,
 ): Promise<CatalogLookup> {
-  const catalog = await loadProfileCatalog();
+  const catalog = await loadProfileCatalog(signal);
   const wanted = matchKey(profileId);
   const byMachineId = catalog.entries.filter(
     (candidate) =>

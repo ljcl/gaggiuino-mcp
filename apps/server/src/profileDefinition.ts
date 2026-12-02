@@ -172,6 +172,7 @@ export interface ProfileDefinitionResult {
 export async function loadProfileDefinition(
   entry: CatalogEntry,
   catalog: ProfileCatalog,
+  signal?: AbortSignal,
 ): Promise<ProfileDefinitionResult> {
   if (entry.onMachine === null) {
     return {
@@ -194,7 +195,10 @@ export async function loadProfileDefinition(
   }
 
   try {
-    const raw = await getClient().getProfileDefinition(entry.machineProfileId);
+    const raw = await getClient().getProfileDefinition(
+      entry.machineProfileId,
+      signal,
+    );
     return {
       definition: shapeDefinition(raw),
       note: "Read from the machine's own profile export. Times are in milliseconds and temperatures in real degrees Celsius — this is the machine's wire format, and upload_profile takes it back unchanged.",

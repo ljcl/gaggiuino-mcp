@@ -75,16 +75,21 @@ logger.info("server.listening", {
 
 /**
  * `docker stop` sends SIGTERM, so both signals are handled. Stop accepting
- * first, then abort what remains, so nothing lands on a handler that is
- * closing.
+ * first, so nothing lands on a handler that is closing. Then abort what
+ * remains, before the drain and not after it. `server.stop()` resolves only
+ * when every request has finished, and a read waiting on a machine that does
+ * not answer would hold it for its 20 s deadline: longer than Docker's 10 s
+ * grace period. `handler.shutdown()` aborts the reads and lets a write that
+ * was already sent finish.
  */
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info("server.stopping", { signal });
-  await server.stop();
+  const drained = server.stop();
   await handler.shutdown();
+  await drained;
   logger.info("server.stopped", { signal });
   process.exit(0);
 }

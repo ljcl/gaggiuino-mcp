@@ -76,7 +76,14 @@ export interface FetchHandlerOptions {
 
 export interface FetchHandler {
   fetch(req: Request): Promise<Response>;
-  /** Abort in-flight exchanges. Called on SIGTERM/SIGINT after the port stops. */
+  /**
+   * Stop. Called on SIGTERM and SIGINT, after the port stops accepting. Reads
+   * still waiting on the machine abort at once, and each call answers that the
+   * server is stopping. A write already sent finishes, because aborting it
+   * would leave nobody able to say whether the machine acted on it. The SDK
+   * handler closes only when every `/mcp` exchange has its response, because
+   * closing it ends the exchanges still open.
+   */
   shutdown(): Promise<void>;
 }
 
@@ -138,7 +145,16 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
       })
     : undefined;
 
-  const mcp = createMcpHandler(() => createServer(), {
+  // Aborted by `shutdown`. Every tool call's reads take it, through the
+  // server's `tools/call` handler.
+  const stopping = new AbortController();
+  // `/mcp` exchanges that have no response yet, so `shutdown` can let them
+  // finish before it closes the handler under them.
+  const exchanges = new Set<Promise<Response>>();
+
+  const serve = () => createServer({ stopping: stopping.signal });
+
+  const mcp = createMcpHandler(serve, {
     legacy: "reject",
     // Reporting only — the SDK has already shaped the response by the time
     // this fires, so a throw here could not change what the client sees. A
@@ -294,13 +310,22 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
           return withCors(gate.refusal, cors);
         }
 
-        return withCors(await handleMcp(req, gate.grant), cors);
+        const exchange = handleMcp(req, gate.grant);
+        exchanges.add(exchange);
+        try {
+          return withCors(await exchange, cors);
+        } finally {
+          exchanges.delete(exchange);
+        }
       }
 
       return new Response("Not found", { status: 404 });
     },
 
     async shutdown() {
+      stopping.abort(new Error("this server is stopping"));
+      // Settled, not resolved: an exchange that fails is still finished.
+      await Promise.allSettled(exchanges);
       await mcp.close();
     },
   };

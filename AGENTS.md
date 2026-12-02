@@ -298,7 +298,7 @@ graph makes those by design: the host sends the app its tool input before the
 tool's result, so the app asks for a shot while `view_shot_graph` is still
 fetching it. On a device that serves one request at a time, each duplicate is a
 whole round trip. So `request()` keeps an `inFlight` map by the same
-`cacheKey`, and a second caller waits for the request already out. Four rules
+`cacheKey`, and a second caller waits for the request already out. Five rules
 hold:
 
 - **Only a read with a TTL is shared.** `/api/system/status` sends a request
@@ -313,6 +313,8 @@ hold:
   that passes the schema. Each caller still parses its own copy.
 - **An entry is also the right to store, and an eviction takes it away.** See
   the next two paragraphs.
+- **A caller can leave, and the request stops only when the last one has.**
+  See "A read stops when its caller stops waiting" below.
 
 **A write this server performs invalidates the cache the write invalidated.**
 `createProfile` drops `/api/profiles/all` in a `finally`, not on success, and the
@@ -333,6 +335,34 @@ stores its body only while it is still that entry. Its callers still get the
 body. A read that starts after the write sends its own request and does not join
 the old one. `client.test.ts` holds a read in flight across an upload and across
 a delete, and both tests fail without the check.
+
+**A read stops when its caller stops waiting.** The SDK aborts
+`ctx.mcpReq.signal` when the client goes away. The `tools/call` handler links it
+with the server's stop signal into one signal per call, and every read passes
+that signal down: handler, client method, `request()`, `perform()`. A call
+abandoned by its client used to run to the end, retries and all, and the next
+call queued behind it at the machine. Five rules hold:
+
+- **An abort is not an outage.** `perform()` checks the caller's signal first in
+  its catch, and an aborted read throws `ReadAbortedError`. It is not retried,
+  waits out no backoff, calls no `recordUpstream`, and does not start the
+  fail-fast window. A caller that left says nothing about the machine.
+- **Only reads take the signal, and the type says so.** `RequestOptions` allows
+  `signal` on a GET only. A write whose request has left may already have
+  changed the machine. Aborting it would only stop this server learning whether
+  it did.
+- **A shared read aborts only when its last caller leaves.** Each caller waits
+  on its own and leaves on its own abort, and the request goes on for the rest.
+  A caller with no signal never leaves. When the last caller leaves, the entry
+  goes first, so a new caller starts its own request and does not join one that
+  is stopping.
+- **A caller that has gone gets nothing, not even a cache hit.** So
+  `walkShotsBack` stops at its next probe.
+- **No tool turns an abort into an answer about the machine.**
+  `describeUpstreamError` returns `null` for it. The tools that fall back to the
+  documentation, or refuse when the machine does not answer, throw it on. The
+  dispatcher answers it and logs `outcome: "aborted"` with `abortReason`. Not
+  `cancelled`: that word already means a user dismissed a confirmation form.
 
 ### Shot ids have gaps
 
@@ -2851,6 +2881,10 @@ The per-attempt timer aborts with a reason that names its limit
 (`no complete response within 10000 ms`), because an abort with no reason says
 only "The operation was aborted."
 
+A call whose read was aborted logs `outcome: "aborted"` and `abortReason`:
+"Connection closed" when the client went away, "this server is stopping" on a
+stop. Its text goes into `reason` like any other expected failure.
+
 The host comes from the request envelope's `io.modelcontextprotocol/clientInfo`,
 which the SDK lifts off `params._meta` before a handler runs — read it from
 `ctx.mcpReq.envelope`, because `request.params._meta` no longer has it. With no
@@ -2867,8 +2901,16 @@ it still speaks the old revision. It is classified with the SDK's own
 
 `index.ts` handles **SIGTERM as well as SIGINT** — `docker stop` sends
 SIGTERM, so handling only SIGINT leaves the container killed after the grace
-period with work still in flight. It stops the listener before closing the
-handler, so nothing lands on an endpoint that is shutting down.
+period with work still in flight. It stops the listener first, so nothing lands
+on an endpoint that is shutting down. Then it calls `handler.shutdown()`, and
+only then waits for the drain. `server.stop()` resolves when every request has
+finished, and a read against a machine that never answers held it for its 20 s
+deadline, past Docker's 10 s grace period: 19 s from SIGTERM to exit, measured.
+`shutdown()` aborts the reads still waiting on the machine, and each such call
+answers that the server is stopping: 14 ms, measured the same way. A write
+already sent is not aborted, so it can still hold the stop for one attempt's
+10 s timeout. `shutdown()` closes the SDK handler only once every `/mcp`
+exchange has its response, because closing it ends the exchanges still open.
 
 `/health` returns JSON (`buildHealth` in `health.ts`) and **stays 200 while the
 machine is unreachable**. That is load-bearing: the container HEALTHCHECK reads

@@ -1,6 +1,7 @@
 import { type Tool } from "@modelcontextprotocol/server";
-import { HttpResponse, http } from "msw";
+import { delay, HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockMachineStatus } from "./__fixtures__/api-responses";
 import { getClient, resetClient } from "./client";
 import {
   BUN_BODY_LIMIT_BYTES,
@@ -10,7 +11,7 @@ import {
 } from "./http";
 import { setLogLevel } from "./logging";
 import { loadSecurityConfig, type SecurityConfig } from "./mcpAuth";
-import { PROTOCOL_VERSION } from "./mcpTestClient";
+import { PROTOCOL_VERSION, parseResponse } from "./mcpTestClient";
 import {
   TEST_EXTERNAL_ISSUER,
   TEST_OAUTH_CONFIG,
@@ -128,6 +129,75 @@ function authorized(
   return {
     authorization: `Bearer ${accessToken(ALL_SCOPES_HEADER)}`,
     ...headers,
+  };
+}
+
+/**
+ * Every log record written while the returned `restore` has not run. Captures
+ * the real sink, so the default `console.error` path stays in the loop.
+ */
+function captureLogs() {
+  const records: Array<Record<string, unknown>> = [];
+  const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+    records.push(JSON.parse(String(line)));
+  });
+  setLogLevel("info");
+  return {
+    records,
+    restore: () => {
+      spy.mockRestore();
+      setLogLevel("silent");
+    },
+  };
+}
+
+/**
+ * A machine whose answers to `method` `url` wait until the test calls
+ * `release`, or until the request is aborted. `machine.aborted` says whether
+ * the machine saw an abort.
+ */
+function slowMachine(
+  method: "get" | "post",
+  url: string,
+  answer: () => Response,
+) {
+  const machine = { aborted: false, requests: 0 };
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let signalArrival = () => {};
+  const arrived = new Promise<void>((resolve) => {
+    signalArrival = resolve;
+  });
+  mockServer.use(
+    http[method](url, async ({ request }) => {
+      machine.requests += 1;
+      signalArrival();
+      const gone = new Promise<void>((resolve) => {
+        request.signal.addEventListener("abort", () => {
+          machine.aborted = true;
+          resolve();
+        });
+      });
+      await Promise.race([released, gone]);
+      return answer();
+    }),
+  );
+  return { arrived, machine, release };
+}
+
+/** The text and error flag of a tool call's answer. */
+async function toolResult(
+  response: Response,
+): Promise<{ isError: boolean; text: string }> {
+  const result = parseResponse(await response.text())?.result as {
+    content: Array<{ text: string }>;
+    isError?: boolean;
+  };
+  return {
+    isError: result.isError === true,
+    text: result.content.map((block) => block.text).join("\n"),
   };
 }
 
@@ -764,21 +834,6 @@ describe("tools/list over the real transport", () => {
 });
 
 describe("refused-client logging", () => {
-  function captureLogs() {
-    const records: Array<Record<string, unknown>> = [];
-    const spy = vi.spyOn(console, "error").mockImplementation((line) => {
-      records.push(JSON.parse(String(line)));
-    });
-    setLogLevel("info");
-    return {
-      records,
-      restore: () => {
-        spy.mockRestore();
-        setLogLevel("silent");
-      },
-    };
-  }
-
   it("names the 2025-era client it refused, and at which revision", async () => {
     // When a host stops working after an upgrade, this is the record that
     // says the host still speaks the old revision — `mcp.error` records the
@@ -923,7 +978,66 @@ describe("rejection logging", () => {
   });
 });
 
+describe("a tool call whose client goes away", () => {
+  afterEach(() => {
+    resetClient();
+  });
+
+  it("aborts the machine read, sends no retry, logs it as aborted, and leaves /health alone", async () => {
+    // A call abandoned by its client used to run to the end, retries and
+    // all, and the next call queued behind it at the machine.
+    resetClient();
+    const { arrived, machine } = slowMachine(
+      "get",
+      "http://gaggiuino.local/api/system/status",
+      () => HttpResponse.json([mockMachineStatus]),
+    );
+    const client = new AbortController();
+    const { records, restore } = captureLogs();
+    try {
+      const response = handler.fetch(
+        new Request(
+          rpc(
+            "tools/call",
+            { arguments: {}, name: "get_status" },
+            authorized(),
+          ),
+          { signal: client.signal },
+        ),
+      );
+      await arrived;
+      client.abort();
+      await response;
+      await vi.waitFor(() =>
+        expect(
+          records.find((entry) => entry.event === "tool.call"),
+        ).toBeDefined(),
+      );
+    } finally {
+      restore();
+    }
+
+    expect(records.find((entry) => entry.event === "tool.call")).toMatchObject({
+      outcome: "aborted",
+      tool: "get_status",
+    });
+    expect(machine.aborted).toBe(true);
+    expect(machine.requests).toBe(1);
+    const health = await handler.fetch(
+      new Request("http://localhost:8000/health"),
+    );
+    expect(
+      ((await health.json()) as { machine: { state: string } }).machine.state,
+    ).toBe("unknown");
+  });
+});
+
 describe("shutdown", () => {
+  afterEach(() => {
+    resetClient();
+    vi.unstubAllEnvs();
+  });
+
   it("resolves with nothing in flight", async () => {
     // There are no sessions to drain; close aborts in-flight exchanges and
     // resolves.
@@ -931,6 +1045,94 @@ describe("shutdown", () => {
       .fetch(rpc("tools/list", {}, authorized()))
       .then((response) => response.text());
     await expect(handler.shutdown()).resolves.toBeUndefined();
+  });
+
+  it("aborts a read still waiting on the machine, and tells the caller why", async () => {
+    // Without this, a read against a machine that never answers held the
+    // stop for its 20 s deadline, past Docker's 10 s grace period.
+    resetClient();
+    const { arrived, machine } = slowMachine(
+      "get",
+      "http://gaggiuino.local/api/system/status",
+      () => HttpResponse.json([mockMachineStatus]),
+    );
+    const { records, restore } = captureLogs();
+    let result: { isError: boolean; text: string };
+    try {
+      const response = handler.fetch(
+        rpc("tools/call", { arguments: {}, name: "get_status" }, authorized()),
+      );
+      await arrived;
+      await handler.shutdown();
+      result = await toolResult(await response);
+    } finally {
+      restore();
+    }
+
+    expect(machine.aborted).toBe(true);
+    expect(machine.requests).toBe(1);
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("this server is stopping");
+    expect(records.find((entry) => entry.event === "tool.call")).toMatchObject({
+      abortReason: "this server is stopping",
+      outcome: "aborted",
+    });
+  });
+
+  it("lets a write that was already sent finish, and reads nothing new meanwhile", async () => {
+    // Aborting a write that has left would only stop this server learning
+    // whether the machine acted on it.
+    vi.stubEnv("MCP_PUBLIC_URL", ISSUER);
+    vi.stubEnv("MCP_OAUTH_SECRET", SECRET);
+    vi.stubEnv("MCP_OAUTH_PASSPHRASE_HASH", TEST_PASSPHRASE_HASH);
+    resetClient();
+    let statusReads = 0;
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/profiles/all", () =>
+        HttpResponse.json([{ id: "15", name: "Zer0" }]),
+      ),
+      http.get("http://gaggiuino.local/api/system/status", () => {
+        statusReads += 1;
+        return HttpResponse.json([mockMachineStatus]);
+      }),
+    );
+    const write = slowMachine(
+      "post",
+      "http://gaggiuino.local/api/profile-select/:id",
+      () => HttpResponse.text("OK"),
+    );
+
+    const selecting = handler.fetch(
+      rpc(
+        "tools/call",
+        { arguments: { profile_id: "zer0" }, name: "select_profile" },
+        authorized(),
+      ),
+    );
+    await write.arrived;
+    let stopped = false;
+    const stop = handler.shutdown().then(() => {
+      stopped = true;
+    });
+
+    // A call that arrives while the stop waits gets an answer, not a read.
+    const late = await toolResult(
+      await handler.fetch(
+        rpc("tools/call", { arguments: {}, name: "get_status" }, authorized()),
+      ),
+    );
+    expect(late.text).toContain("this server is stopping");
+    expect(statusReads).toBe(0);
+
+    await delay(50);
+    expect(stopped).toBe(false);
+    write.release();
+    await stop;
+
+    const selected = await toolResult(await selecting);
+    expect(selected.isError).toBe(false);
+    expect(selected.text).toContain("Selected profile 'Zer0'");
+    expect(write.machine.aborted).toBe(false);
   });
 });
 

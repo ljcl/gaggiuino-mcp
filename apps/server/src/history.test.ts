@@ -4,6 +4,7 @@ import { mockShotData } from "./__fixtures__/api-responses";
 import { resetClient } from "./client";
 import {
   MalformedUpstreamError,
+  ReadAbortedError,
   UpstreamHttpError,
   UpstreamUnreachableError,
 } from "./errors";
@@ -174,5 +175,28 @@ describe("walkShotsBack", () => {
       MalformedUpstreamError,
     );
     expect(requested).not.toContain("3");
+  });
+
+  it("stops walking once its caller has gone", async () => {
+    // Each probe is a request to a machine that serves one at a time. A walk
+    // whose caller has gone must not spend the rest of its budget anyway.
+    const caller = new AbortController();
+    const requested: string[] = [];
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/shots/latest", () =>
+        HttpResponse.json([{ lastShotId: "10" }]),
+      ),
+      http.get("http://gaggiuino.local/api/shots/:id", ({ params }) => {
+        const id = String(params.id);
+        requested.push(id);
+        if (id === "9") caller.abort(new Error("Connection closed"));
+        return HttpResponse.json([{ ...mockShotData, id }]);
+      }),
+    );
+
+    await expect(
+      walkShotsBack({ limit: 5, signal: caller.signal }),
+    ).rejects.toThrow(ReadAbortedError);
+    expect(requested).toEqual(["10", "9"]);
   });
 });

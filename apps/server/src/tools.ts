@@ -24,6 +24,7 @@ import { NO_INTERACTION, type ToolInteraction } from "./confirmation";
 import {
   describeUpstreamError,
   MalformedUpstreamError,
+  ReadAbortedError,
   UpstreamHttpError,
   UpstreamUnreachableError,
   unreachableLogFields,
@@ -639,14 +640,30 @@ type SuccessReply<O> = O extends ObjectSchema
 
 type ToolReply<O> = ErrorReply | InputRequiredReply | SuccessReply<O>;
 
+/** What a handler knows about its call, besides its input. */
+export interface ToolCall {
+  /** How the call can ask the user. {@link NO_INTERACTION} when it cannot. */
+  interaction: ToolInteraction;
+  /**
+   * Aborts when the caller stops waiting: the client went away, or this server
+   * is stopping. Every read passes it to the client, so the machine stops
+   * serving a request nobody will read. No write takes it. See `perform` in
+   * `client.ts`.
+   */
+  signal?: AbortSignal;
+}
+
 /** A tool as the dispatcher sees it, with its handler's argument type erased. */
 export interface ToolDefinition {
   annotations: ToolAnnotations;
   description: string;
-  /** `interaction` defaults to {@link NO_INTERACTION}: a call that can ask nothing. */
+  /**
+   * A missing `interaction` is {@link NO_INTERACTION}: a call that can ask
+   * nothing. A missing `signal` never aborts.
+   */
   handler: (
     input: unknown,
-    interaction?: ToolInteraction,
+    call?: Partial<ToolCall>,
   ) => Promise<
     | ErrorReply
     | InputRequiredReply
@@ -667,7 +684,7 @@ function defineTool<
   description: string;
   handler: (
     input: z.output<I>,
-    interaction: ToolInteraction,
+    call: ToolCall,
   ) => Promise<ToolReply<O>> | ToolReply<O>;
   inputSchema: I;
   meta?: Record<string, unknown>;
@@ -678,8 +695,8 @@ function defineTool<
   return {
     annotations: spec.annotations,
     description: spec.description,
-    handler: async (input, interaction = NO_INTERACTION) =>
-      spec.handler(input as z.output<I>, interaction),
+    handler: async (input, { interaction = NO_INTERACTION, signal } = {}) =>
+      spec.handler(input as z.output<I>, { interaction, signal }),
     inputSchema: spec.inputSchema,
     meta: spec.meta,
     name: spec.name,
@@ -1219,7 +1236,7 @@ type ResolveReply = ErrorReply | InputRequiredReply;
 async function resolveProfile(
   tool: string,
   profileId: string,
-  interaction: ToolInteraction,
+  { interaction, signal }: ToolCall,
   outcome?: string,
 ): Promise<
   { catalog: ProfileCatalog; entry: CatalogEntry } | { reply: ResolveReply }
@@ -1253,7 +1270,7 @@ async function resolveProfile(
         },
       };
     }
-    const picked = await findCatalogEntry(chosen);
+    const picked = await findCatalogEntry(chosen, signal);
     if (picked.kind !== "found" || picked.entry.machineProfileId !== chosen) {
       return {
         reply: {
@@ -1267,7 +1284,7 @@ async function resolveProfile(
     return { catalog: picked.catalog, entry: picked.entry };
   }
 
-  const lookup = await findCatalogEntry(profileId);
+  const lookup = await findCatalogEntry(profileId, signal);
   if (lookup.kind !== "ambiguous")
     return refusalAsReply(resolveOne(lookup, profileId, outcome));
 
@@ -1338,10 +1355,13 @@ function refusalAsReply(
  * moment does not store its list either. So the check after a failed upload is
  * never answered from a list read before the upload.
  */
-async function refuseTakenName(name: string): Promise<ErrorReply | undefined> {
+async function refuseTakenName(
+  name: string,
+  signal: AbortSignal | undefined,
+): Promise<ErrorReply | undefined> {
   let held: MachineProfile[];
   try {
-    held = await getClient().getMachineProfiles();
+    held = await getClient().getMachineProfiles(signal);
   } catch (error) {
     const reason = describeUpstreamError(error, getMachineUrl());
     if (reason === null) throw error;
@@ -1382,8 +1402,11 @@ function withoutNullSections<
   return body;
 }
 
-async function summarizeShot(shotId: string): Promise<string> {
-  const shot = await getClient().getShotData(shotId);
+async function summarizeShot(
+  shotId: string,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const shot = await getClient().getShotData(shotId, signal);
   return formatShotSummary(generateShotSummary(shot));
 }
 
@@ -1392,8 +1415,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Read the espresso machine's live state: boiler temperature and target, group pressure, scale weight, water level, switch positions, and uptime. Use this to answer 'is it ready', 'what profile is loaded', or 'is it low on water'. Values are instantaneous — call again for a fresh reading rather than reusing an old one.",
-    handler: async () => {
-      const status = await getClient().getStatus();
+    handler: async (_input, { signal }) => {
+      const status = await getClient().getStatus(signal);
       const structured = {
         brewActive: isSwitchOn(status.brewSwitchState),
         pressureBar: status.pressure,
@@ -1417,8 +1440,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Get the most recently recorded shot: its id, and the headline numbers for it — duration, final weight against target, peak pressure, time to first drip, temperature stability. This is the entry point for any shot question that does not already name an id, and for 'how was my last shot' it is the only call needed. Use the returned id with get_shot_data for the phase-by-phase breakdown, or with view_shot_graph to chart it.",
-    handler: async () => {
-      const shotId = await getClient().getLatestShotId();
+    handler: async (_input, { signal }) => {
+      const shotId = await getClient().getLatestShotId(signal);
       if (shotId === "") {
         return {
           structured: { shotId: null, summary: null },
@@ -1432,7 +1455,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       // then the id is stale news anyway.
       let summary: ShotSummary | null = null;
       try {
-        summary = generateShotSummary(await getClient().getShotData(shotId));
+        summary = generateShotSummary(
+          await getClient().getShotData(shotId, signal),
+        );
       } catch (error) {
         if (
           !(error instanceof UpstreamHttpError) &&
@@ -1465,10 +1490,11 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "List the most recent shots, newest first, each with the headline numbers: duration, final weight against target, peak pressure, time to first drip, temperature stability. Use this for questions about a run of shots — how the last five trended, whether a change helped — rather than calling get_shot_data once per id. The machine keeps a limited history and deleted shots leave gaps, so fewer shots than requested is a normal answer, not an error.",
-    handler: async (input) => {
+    handler: async (input, { signal }) => {
       const shots = await walkShotsBack({
         before: input.before,
         limit: input.limit,
+        signal,
       });
       const summaries = shots.map(generateShotSummary);
       const heading =
@@ -1516,8 +1542,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Summarize one shot: duration, final weight against the profile's target, peak pressure, water pumped, time to first drip, temperature stability, and a phase-by-phase breakdown with pressure/flow/weight sampled at each phase's entry, midpoint, and exit. This is the right tool for dial-in advice and for comparing shots — prefer it over get_shot_raw_data, which returns hundreds of raw samples to say the same thing.",
-    handler: async (input) => {
-      const shot = await getClient().getShotData(input.shot_id);
+    handler: async (input, { signal }) => {
+      const shot = await getClient().getShotData(input.shot_id, signal);
       const summary = generateShotSummary(shot);
       return { structured: summary, text: formatShotSummary(summary) };
     },
@@ -1531,8 +1557,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Get every raw datapoint recorded for one shot: the full pressure, flow, weight, and temperature time series, already converted out of the machine's scaled wire format. The response is large. Only reach for it when the summary from get_shot_data is genuinely not enough — for example to inspect the exact shape of a pressure ramp.",
-    handler: async (input) => {
-      const shot = await getClient().getShotData(input.shot_id);
+    handler: async (input, { signal }) => {
+      const shot = await getClient().getShotData(input.shot_id, signal);
       return {
         text: formatRawShotData(shot as unknown as Record<string, unknown>),
       };
@@ -1546,8 +1572,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "List the brew profiles on the machine, each merged with this server's documentation for it — control type, suited roast levels, target ratio, target time. Returns each profile in full, so no follow-up call is needed to describe one. A profile the user built on the machine appears with its documentation fields null; a profile this server documents that is not currently loaded appears with onMachine false. If the machine cannot be reached the bundled documentation is returned instead, and 'source' and 'note' say so.",
-    handler: async () => {
-      const catalog = await loadProfileCatalog();
+    handler: async (_input, { signal }) => {
+      const catalog = await loadProfileCatalog(signal);
       return {
         logFields: catalog.logFields,
         structured: {
@@ -1568,7 +1594,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Get everything known about one brew profile: the machine's own definition of it — brew temperature, the phases it runs with their targets and stop conditions, and the recipe it was written around — plus this server's prose documentation when it has any, whether the profile is on the machine, and the id select_profile takes. This is the right tool for 'what does this profile actually do', including a profile the user built themselves. The definition comes back in the machine's own wire format, so it can be edited and handed to upload_profile. Accepts a documented id, a machine profile id, or the profile's name. Call list_profiles first if you do not already have one. Firmware that predates the machine's per-profile export answers with the documentation alone and says so.",
-    handler: async (input, interaction) => {
+    handler: async (input, call) => {
       // Ambiguity is refused here too, although this tool changes nothing. Its
       // definition is the start of the edit-and-upload workflow, and serving
       // the original's definition to a model that asked for the copy is how
@@ -1576,11 +1602,15 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       const resolved = await resolveProfile(
         "get_profile_info",
         input.profile_id,
-        interaction,
+        call,
       );
       if ("reply" in resolved) return resolved.reply;
       const { catalog, entry } = resolved;
-      const definition = await loadProfileDefinition(entry, catalog);
+      const definition = await loadProfileDefinition(
+        entry,
+        catalog,
+        call.signal,
+      );
       const lines = [`# ${entry.name}`, ""];
       if (entry.onMachine === false) {
         lines.push(
@@ -1636,8 +1666,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Read the machine's configuration: boiler and steam setpoints, temperature offset, scale and predictive-stop settings, and whatever else this firmware exposes. Useful as dial-in context — a brew temperature that never matches the profile usually shows up here as an offset rather than in the shot data. The fields are whatever the machine sends, so treat unfamiliar names as firmware-specific.",
-    handler: async () => {
-      const settings = await getClient().getSettings();
+    handler: async (_input, { signal }) => {
+      const settings = await getClient().getSettings(signal);
       const lines = formatSettings(settings);
       // The footer is emitted only when something was actually withheld, so a
       // machine with no credentials configured gets no paragraph explaining a
@@ -1660,10 +1690,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Read the service history the machine tracks for itself: when it last recorded a descale and a backflush, and how many shots it has pulled since each. Reach for it when the shot data points at the machine rather than the coffee — scale build-up shows up as flow that will not match the profile's targets and a brew temperature that will not hold, at a grind setting that used to work. The machine records a descale at 50% of the descale cycle and a backflush once pressure holds above 10 bar in flush mode for more than two seconds, so a service done by hand is not in these numbers, and the shot counters only count shots that ran 5 seconds or longer. Older firmware does not track any of this and says so.",
-    handler: async () => {
+    handler: async (_input, { signal }) => {
       let raw: MachineMaintenance;
       try {
-        raw = await getClient().getMaintenance();
+        raw = await getClient().getMaintenance(signal);
       } catch (error) {
         // Older firmware has no service log at all. That is a definitive answer
         // to "when did I last descale", not a machine fault — and the generic
@@ -1695,14 +1725,14 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: WRITES_MACHINE,
     description:
       "Switch the machine to a different brew profile. This changes the machine, so confirm the profile with the user before calling it — do not select one on your own initiative from dial-in advice. Takes the id from list_profiles (either the documented id or the machineProfileId). The profile must already be on the machine; this cannot create one. Refuses unless this server has an authorization server configured, since an unauthenticated server exposed over a tunnel would let anyone reach it.",
-    handler: async (input, interaction) => {
+    handler: async (input, call) => {
       const denied = writeToolDisabled("Profile selection");
       if (denied) return denied;
 
       const resolved = await resolveProfile(
         "select_profile",
         input.profile_id,
-        interaction,
+        call,
         "Nothing was selected.",
       );
       if ("reply" in resolved) return resolved.reply;
@@ -1739,10 +1769,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: CREATES_ON_MACHINE,
     description:
       "Save a new brew profile to the machine. This creates something the user will see on the machine's own screen, so before calling it, show them the whole profile you intend to write — name, brew temperature, and every phase's target and stop conditions — and get an explicit yes. Do not upload a profile you invented while giving dial-in advice. It creates and never updates: the machine assigns a fresh id and ignores any id you send, so calling this twice leaves two profiles, and this server deliberately will not retry it for you — if a call fails without a clear answer, call list_profiles to see whether it landed before trying again. The reliable way to build one is to take a profile that already works, change only what you mean to change, and give it a new name; get_profile_info's `definition` field is exactly this shape. Uploading does not load the profile — call select_profile afterwards, again with the user's agreement. Times are in milliseconds and temperatures in degrees Celsius; these are NOT the x10-scaled values shot datapoints use. Refuses unless this server has an authorization server configured, since an unauthenticated server exposed over a tunnel would let anyone reach it.",
-    handler: async (input) => {
+    handler: async (input, { signal }) => {
       const denied = writeToolDisabled("Profile upload");
       if (denied) return denied;
-      const taken = await refuseTakenName(input.profile.name);
+      const taken = await refuseTakenName(input.profile.name, signal);
       if (taken) return taken;
 
       let created: CreatedProfile;
@@ -1779,7 +1809,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: DELETES_ON_MACHINE,
     description:
       "Permanently delete a brew profile from the machine. There is no undo and this server cannot restore a deleted profile, so only call this when the user has asked for this specific profile to be deleted, in this conversation, by name. Never delete a profile on your own initiative — not to tidy up, not to remove a duplicate you created, not as a step in some other task. Requires the profile's exact name in confirm_name as well as its id, so the deletion cannot be an off-by-one: read the name from list_profiles and pass it back exactly as reported. Refuses to delete the profile the machine currently has selected, and refuses unless this server has an authorization server configured.",
-    handler: async (input, interaction) => {
+    handler: async (input, call) => {
       const denied = writeToolDisabled("Profile deletion");
       if (denied) return denied;
 
@@ -1788,7 +1818,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       const resolved = await resolveProfile(
         "delete_profile",
         input.profile_id,
-        interaction,
+        call,
         "Nothing was deleted.",
       );
       if ("reply" in resolved) return resolved.reply;
@@ -1831,8 +1861,11 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       // is not a basis for an irreversible delete.
       let selectedProfileId: string | undefined;
       try {
-        selectedProfileId = (await getClient().getStatus()).profileId;
+        selectedProfileId = (await getClient().getStatus(call.signal))
+          .profileId;
       } catch (error) {
+        // The caller has gone, which says nothing about what is selected.
+        if (error instanceof ReadAbortedError) throw error;
         return {
           isError: true,
           logFields: unreachableLogFields(error),
@@ -1862,7 +1895,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       // every gate above, so round 2 has re-checked all of them against the
       // machine as it is now, not as it was when the form went out.
       const confirmed = await confirmDeletion(
-        interaction,
+        call.interaction,
         entry.machineProfileId,
         entry.machineName ?? entry.name,
         accepted,
@@ -1930,14 +1963,14 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Renders an interactive espresso shot graph. Shows pressure, flow, weight flow, and weight over time with target profiles overlaid. Automatically annotates key metrics (peak pressure, first drip) on the chart. Optionally compares two shots side by side — the user can also click 'Compare previous' in the graph to load the prior shot without a new tool call.",
-    handler: async (input) => {
-      const parts = [await summarizeShot(input.shot_id)];
+    handler: async (input, { signal }) => {
+      const parts = [await summarizeShot(input.shot_id, signal)];
       if (input.compare_shot_id !== undefined) {
         parts.push(
           "",
           "---",
           "Comparison shot:",
-          await summarizeShot(input.compare_shot_id),
+          await summarizeShot(input.compare_shot_id, signal),
         );
       }
       // Never "rendered above". The chart is a `ui://` resource for the host to
@@ -1970,8 +2003,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Raw shot data as a JSON document, for the shot graph UI to plot. Not intended for the model — call get_shot_data for anything you need to reason about.",
-    handler: async (input) => {
-      const shot = await getClient().getShotData(input.shot_id);
+    handler: async (input, { signal }) => {
+      const shot = await getClient().getShotData(input.shot_id, signal);
       return { text: JSON.stringify(shot) };
     },
     inputSchema: ShotArgs,
@@ -1989,10 +2022,11 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Raw data for the shot recorded before the given one, for the shot graph UI's comparison overlay. The server finds the real previous id rather than assuming ids are contiguous. Not intended for the model — call list_recent_shots to reason about a run of shots.",
-    handler: async (input) => {
+    handler: async (input, { signal }) => {
       const [previous] = await walkShotsBack({
         before: input.shot_id,
         limit: 1,
+        signal,
       });
       if (!previous) {
         return {

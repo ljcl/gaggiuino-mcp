@@ -21,23 +21,26 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { linkAbort } from "./abort";
 import { getMachineUrl } from "./client";
+import { interactionFor, verifyRequestState } from "./confirmation";
 import {
-  interactionFor,
-  NO_INTERACTION,
-  type ToolInteraction,
-  verifyRequestState,
-} from "./confirmation";
-import {
+  describeAborted,
   describeUpstreamError,
   formatFieldIssues,
+  ReadAbortedError,
   unreachableLogFields,
 } from "./errors";
 import { logger } from "./logging";
 import { getAllProfilesText, getProfile } from "./profiles";
 import { advertisedPrompts, tryRenderPrompt } from "./prompts";
 import { dialInSkill, SKILL_FILE_MIME_TYPE } from "./skills";
-import { TOOL_DEFINITIONS, TOOLS_BY_NAME, type ToolDefinition } from "./tools";
+import {
+  TOOL_DEFINITIONS,
+  TOOLS_BY_NAME,
+  type ToolCall,
+  type ToolDefinition,
+} from "./tools";
 import { SERVER_INFO } from "./version";
 
 /**
@@ -122,11 +125,16 @@ function describeInvalidInput(toolName: string, error: z.ZodError): string {
  * outcomes the model can act on. A name that matches no tool comes back as an
  * `unknownTool` outcome, a value like the others. Anything else is a bug and
  * is allowed to throw.
+ *
+ * A read aborted because the caller stopped waiting is logged as `aborted`,
+ * not `error`: nothing failed, and the machine may be fine. That word is not
+ * `cancelled`, which the record already uses for a user who dismissed a
+ * confirmation form.
  */
 export async function handleToolCall(
   name: string,
   args: Record<string, unknown>,
-  interaction: ToolInteraction = NO_INTERACTION,
+  call: Partial<ToolCall> = {},
 ): Promise<ToolOutcome> {
   const tool = TOOLS_BY_NAME.get(name);
   if (!tool) {
@@ -143,8 +151,16 @@ export async function handleToolCall(
 
   let reply: Awaited<ReturnType<ToolDefinition["handler"]>>;
   try {
-    reply = await tool.handler(parsed.data, interaction);
+    reply = await tool.handler(parsed.data, call);
   } catch (error) {
+    if (error instanceof ReadAbortedError) {
+      return {
+        isError: true,
+        logFields: { abortReason: error.reason },
+        logOutcome: "aborted",
+        text: describeAborted(error),
+      };
+    }
     const actionable = describeUpstreamError(error, getMachineUrl());
     if (actionable === null) throw error;
     return {
@@ -266,7 +282,7 @@ export async function callTool(
   name: string,
   args: Record<string, unknown>,
   client: CallingClient = {},
-  interaction: ToolInteraction = NO_INTERACTION,
+  call: Partial<ToolCall> = {},
 ): Promise<CallToolResultShape | InputRequiredResult | UnknownToolCall> {
   const startedAt = performance.now();
   const finish = (
@@ -285,7 +301,7 @@ export async function callTool(
   };
 
   try {
-    const outcome = await handleToolCall(name, args, interaction);
+    const outcome = await handleToolCall(name, args, call);
     if (outcome.unknownTool) {
       // No tool ran, so this is not a tool failure, and it is not our bug.
       // It is a refused request, so it logs at warn, like `mcp.error` and
@@ -477,6 +493,15 @@ export const SERVER_INSTRUCTIONS = [
  */
 const STATIC_SURFACE_TTL_MS = 3_600_000;
 
+export interface CreateServerOptions {
+  /**
+   * Aborts when this server starts to stop. Every tool call's reads stop with
+   * it, so the stop does not wait out a read's 20 s deadline. `http.ts` owns
+   * it.
+   */
+  stopping?: AbortSignal;
+}
+
 /**
  * `createMcpHandler` in `http.ts` serves a fresh instance of this server per
  * request, and the v2 SDK's wire codec does the 2026-07-28 shaping —
@@ -484,7 +509,7 @@ const STATIC_SURFACE_TTL_MS = 3_600_000;
  * `serverInfo`, and `server/discover` itself — so these handlers describe the
  * surface once.
  */
-export function createServer(): Server {
+export function createServer({ stopping }: CreateServerOptions = {}): Server {
   const server = new Server(SERVER_INFO, {
     cacheHints: {
       "prompts/list": { ttlMs: STATIC_SURFACE_TTL_MS },
@@ -510,14 +535,23 @@ export function createServer(): Server {
   }));
   server.setRequestHandler("tools/call", async (request, ctx) => {
     const { name, arguments: args } = request.params;
-    const result = await callTool(
-      name,
-      (args as Record<string, unknown>) ?? {},
-      // The SDK lifts the reserved keys out of `params._meta` before a
-      // handler runs; this is where it puts them.
-      callingClient(ctx.mcpReq.envelope),
-      interactionFor(ctx),
-    );
+    // One signal for the call. The SDK aborts `ctx.mcpReq.signal` when the
+    // client goes away, and `stopping` aborts when this server stops.
+    const abort = new AbortController();
+    const unlink = linkAbort(abort, ctx.mcpReq.signal, stopping);
+    let result: Awaited<ReturnType<typeof callTool>>;
+    try {
+      result = await callTool(
+        name,
+        (args as Record<string, unknown>) ?? {},
+        // The SDK lifts the reserved keys out of `params._meta` before a
+        // handler runs; this is where it puts them.
+        callingClient(ctx.mcpReq.envelope),
+        { interaction: interactionFor(ctx), signal: abort.signal },
+      );
+    } finally {
+      unlink();
+    }
     if ("unknownTool" in result) {
       // The spec answers an unknown tool name with Invalid Params, not a
       // result: a host must be able to tell a mistyped name from a tool that

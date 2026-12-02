@@ -21,6 +21,7 @@ import {
 } from "./client";
 import {
   MalformedUpstreamError,
+  ReadAbortedError,
   UpstreamHttpError,
   UpstreamUnreachableError,
 } from "./errors";
@@ -51,6 +52,39 @@ function heldRead(url: string, answer: () => Response) {
         await released;
       }
       return response;
+    }),
+  );
+  return { arrived, read, release };
+}
+
+/**
+ * A GET that waits until the test calls `release`, or until the request is
+ * aborted. `read.aborted` says whether the machine saw an abort, which is how a
+ * test tells an abandoned request from one that ran to the end anyway. Every
+ * request waits; `arrived` resolves when the first one is in.
+ */
+function abortableRead(url: string, answer: () => Response) {
+  const read = { aborted: false, requests: 0 };
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let signalArrival = () => {};
+  const arrived = new Promise<void>((resolve) => {
+    signalArrival = resolve;
+  });
+  mockServer.use(
+    http.get(url, async ({ request }) => {
+      read.requests += 1;
+      signalArrival();
+      const gone = new Promise<void>((resolve) => {
+        request.signal.addEventListener("abort", () => {
+          read.aborted = true;
+          resolve();
+        });
+      });
+      await Promise.race([released, gone]);
+      return answer();
     }),
   );
   return { arrived, read, release };
@@ -1385,6 +1419,233 @@ describe("client", () => {
       // it finished last and did not replace that list.
       expect(names(await client.getMachineProfiles())).toEqual(["Zer0", "New"]);
       expect(read.requests).toBe(2);
+    });
+  });
+
+  describe("a read whose caller stops waiting", () => {
+    // The machine serves one request at a time. A read nobody will use keeps
+    // it from serving the next caller, and before this a read abandoned by
+    // its client ran to the end, retries and all.
+    const statusUrl = "http://gaggiuino.local/api/system/status";
+    const shotUrl = "http://gaggiuino.local/api/shots/1706547890";
+    const shotId = "1706547890";
+
+    afterEach(() => {
+      resetClient();
+    });
+
+    it("aborts the request, sends no other, and leaves /health alone", async () => {
+      resetClient();
+      const machine = abortableRead(statusUrl, () =>
+        HttpResponse.json([mockMachineStatus]),
+      );
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        initialDelayMs: 1,
+      });
+      const caller = new AbortController();
+
+      const status = client.getStatus(caller.signal);
+      await machine.arrived;
+      caller.abort(new Error("Connection closed"));
+
+      await expect(status).rejects.toMatchObject({
+        name: "ReadAbortedError",
+        path: "/api/system/status",
+        reason: "Connection closed",
+      });
+      await vi.waitFor(() => expect(machine.read.aborted).toBe(true));
+      expect(machine.read.requests).toBe(1);
+      // A caller that left says nothing about the machine.
+      expect(getUpstreamHealth().state).toBe("unknown");
+    });
+
+    it("is not an unreachable result, even when the last attempt is the one aborted", async () => {
+      // The last attempt's failure is what marks the machine unreachable and
+      // starts the fail-fast window. An abort there must do neither.
+      resetClient();
+      let requests = 0;
+      let caller = new AbortController();
+      mockServer.use(
+        http.get(statusUrl, async ({ request }) => {
+          requests += 1;
+          if (requests === 2) {
+            caller.abort("the client went away");
+            await new Promise((resolve) => {
+              request.signal.addEventListener("abort", resolve);
+            });
+          }
+          return HttpResponse.error();
+        }),
+      );
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        initialDelayMs: 1,
+        maxRetries: 2,
+      });
+
+      await expect(client.getStatus(caller.signal)).rejects.toMatchObject({
+        name: "ReadAbortedError",
+        reason: "the client went away",
+      });
+      expect(requests).toBe(2);
+      expect(getUpstreamHealth().state).toBe("unknown");
+
+      // No window either: the next failure gets the whole ladder.
+      caller = new AbortController();
+      const next = await client.getStatus().catch((error) => error);
+      expect(next).toBeInstanceOf(UpstreamUnreachableError);
+      expect((next as UpstreamUnreachableError).attempts).toBe(2);
+    });
+
+    it("stops a backoff, not only a request", async () => {
+      // A minute of backoff would outlast the test. The abort must end it.
+      let requests = 0;
+      mockServer.use(
+        http.get(statusUrl, () => {
+          requests += 1;
+          return HttpResponse.error();
+        }),
+      );
+      const client = createClient({
+        baseUrl: "http://gaggiuino.local",
+        initialDelayMs: 60_000,
+        maxRetries: 2,
+        overallTimeoutMs: 120_000,
+      });
+      const caller = new AbortController();
+
+      const status = client.getStatus(caller.signal).catch((error) => error);
+      await vi.waitFor(() => expect(requests).toBe(1));
+      await delay(20);
+      caller.abort(new Error("Connection closed"));
+
+      expect(await status).toBeInstanceOf(ReadAbortedError);
+      expect(requests).toBe(1);
+    });
+
+    it("answers no caller that has already gone, not even from the cache", async () => {
+      // So a walk back through shot history stops at its next probe, cached
+      // or not.
+      let requests = 0;
+      mockServer.use(
+        http.get(shotUrl, () => {
+          requests += 1;
+          return HttpResponse.json([mockShotData]);
+        }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+      await client.getShotData(shotId);
+      const caller = new AbortController();
+      caller.abort(new Error("Connection closed"));
+
+      await expect(client.getShotData(shotId, caller.signal)).rejects.toThrow(
+        ReadAbortedError,
+      );
+      expect(requests).toBe(1);
+    });
+
+    it("keeps a shared read going for the callers that stay", async () => {
+      const machine = abortableRead(shotUrl, () =>
+        HttpResponse.json([mockShotData]),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+      const leaving = new AbortController();
+      const staying = new AbortController();
+
+      const left = client.getShotData(shotId, leaving.signal);
+      const stayed = client.getShotData(shotId, staying.signal);
+      await machine.arrived;
+      leaving.abort(new Error("Connection closed"));
+
+      await expect(left).rejects.toThrow(ReadAbortedError);
+      machine.release();
+      expect((await stayed).id).toBe(mockShotData.id);
+      expect(machine.read.aborted).toBe(false);
+      // The body was stored as usual.
+      await client.getShotData(shotId);
+      expect(machine.read.requests).toBe(1);
+    });
+
+    it("aborts a shared read once its last caller has gone, and starts afresh for the next", async () => {
+      const machine = abortableRead(shotUrl, () =>
+        HttpResponse.json([mockShotData]),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+      const first = new AbortController();
+      const second = new AbortController();
+
+      const results = Promise.allSettled([
+        client.getShotData(shotId, first.signal),
+        client.getShotData(shotId, second.signal),
+      ]);
+      await machine.arrived;
+      first.abort(new Error("Connection closed"));
+      second.abort(new Error("Connection closed"));
+      // At once, while the stopped request may still be settling: a caller
+      // that arrives now must not join it.
+      const next = client.getShotData(shotId);
+
+      for (const result of await results) {
+        expect(result).toMatchObject({
+          reason: expect.any(ReadAbortedError),
+          status: "rejected",
+        });
+      }
+      await vi.waitFor(() => expect(machine.read.aborted).toBe(true));
+      await vi.waitFor(() => expect(machine.read.requests).toBe(2));
+      machine.release();
+      expect((await next).id).toBe(mockShotData.id);
+    });
+
+    it("is kept going by a caller that cannot abort", async () => {
+      // A caller with no signal never leaves, so the request is never left
+      // without a caller.
+      const machine = abortableRead(shotUrl, () =>
+        HttpResponse.json([mockShotData]),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+      const leaving = new AbortController();
+
+      const stayed = client.getShotData(shotId);
+      const left = client.getShotData(shotId, leaving.signal);
+      await machine.arrived;
+      leaving.abort(new Error("Connection closed"));
+
+      await expect(left).rejects.toThrow(ReadAbortedError);
+      machine.release();
+      expect((await stayed).id).toBe(mockShotData.id);
+      expect(machine.read.aborted).toBe(false);
+    });
+
+    it("leaves a newer read for the key alone when an evicted one is abandoned", async () => {
+      // A write evicted the first read, and a second read took its place. The
+      // first read's last caller leaving must not take the second one down.
+      const machine = abortableRead(
+        "http://gaggiuino.local/api/profiles/all",
+        () => HttpResponse.json([{ id: "15", name: "Zer0" }]),
+      );
+      mockServer.use(
+        http.post("http://gaggiuino.local/api/profile", () =>
+          HttpResponse.json({ id: 4 }),
+        ),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+      const leaving = new AbortController();
+
+      const before = client.getMachineProfiles(leaving.signal);
+      await machine.arrived;
+      await client.createProfile(mockProfileDefinition);
+      const after = client.getMachineProfiles();
+      await vi.waitFor(() => expect(machine.read.requests).toBe(2));
+      leaving.abort(new Error("Connection closed"));
+      await expect(before).rejects.toThrow(ReadAbortedError);
+
+      machine.release();
+      await after;
+      // The newer read was still the entry, so it stored its list.
+      await client.getMachineProfiles();
+      expect(machine.read.requests).toBe(2);
     });
   });
 

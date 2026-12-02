@@ -33,6 +33,8 @@
  *
  * The reference spells ids as a wildcard `*` rather than `{id}`. A GET with a
  * TTL is also shared: concurrent callers wait for one request (`inFlight`).
+ * Every GET takes its caller's abort signal and stops when the caller stops
+ * waiting. The writes take none.
  *
  * ### What this client deliberately does not call
  *
@@ -112,10 +114,12 @@
  */
 
 import { z } from "zod";
+import { linkAbort } from "./abort";
 import { createCache } from "./cache";
 import { loadMachineUrl } from "./config";
 import {
   MalformedUpstreamError,
+  ReadAbortedError,
   UpstreamHttpError,
   UpstreamUnreachableError,
 } from "./errors";
@@ -508,8 +512,30 @@ const CreatedProfileSchema = z.looseObject({
 
 export type CreatedProfile = z.output<typeof CreatedProfileSchema>;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Wait `ms`, or less if `signal` aborts first. */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * The error for a read whose caller stopped waiting, with the reason the
+ * signal carries in words. The SDK aborts with an error when the client goes
+ * away, and the HTTP layer aborts with one when the server stops.
+ */
+function readAborted(path: string, signal: AbortSignal): ReadAbortedError {
+  const { reason } = signal;
+  return new ReadAbortedError(
+    path,
+    reason instanceof Error ? reason.message : String(reason),
+  );
 }
 
 /**
@@ -695,6 +721,20 @@ function isNameLookupFailure(error: Error | undefined): boolean {
   return hasLookupCode(error) || hasLookupCode(error?.cause);
 }
 
+/**
+ * One shared read on its way to the machine.
+ *
+ * `waiters` counts the callers that still want the body. A caller with no
+ * signal can never leave, so it keeps the read going. When the last caller
+ * with a signal leaves, `controller` aborts the request: nobody is left to
+ * use the answer, and the machine serves one request at a time.
+ */
+interface Flight {
+  body: Promise<unknown>;
+  controller: AbortController;
+  waiters: number;
+}
+
 function describeIssues(error: z.ZodError): string {
   return error.issues
     .slice(0, 3)
@@ -743,7 +783,7 @@ export function createClient(config: ClientConfig) {
    * is the check a failed write tells the caller to make, would answer from
    * that body.
    */
-  const inFlight = new Map<string, Promise<unknown>>();
+  const inFlight = new Map<string, Flight>();
 
   /**
    * Drop what a read stored for `path`. Also drop the read in flight for it, so
@@ -785,19 +825,33 @@ export function createClient(config: ClientConfig) {
    * `maxAttempts` defaults to the client's `maxRetries`, which — despite the
    * name — already counts attempts rather than retries: `maxRetries: 3` produces
    * three requests, not four. Do not add one.
+   *
+   * Only a read takes a `signal`, and the type says so. A write whose request
+   * has left may already have changed the machine. Aborting it would only stop
+   * this server from learning whether it did, and that is the ambiguity
+   * `maxAttempts: 1` exists to keep small.
    */
   type RequestOptions =
-    /** A read, or a write whose whole payload is in the URL like profile-select. */
+    /** A read. It stops when `signal` aborts. */
     | {
         body?: never;
         maxAttempts?: number;
-        method?: HttpMethod;
+        method?: "GET";
+        signal?: AbortSignal;
+      }
+    /** A write whose whole payload is in the URL, like profile-select. */
+    | {
+        body?: never;
+        maxAttempts?: number;
+        method: Exclude<HttpMethod, "GET">;
+        signal?: never;
       }
     /** A write with a JSON body. */
     | {
         body: string;
         maxAttempts?: number;
         method: "POST";
+        signal?: never;
       };
 
   /**
@@ -876,7 +930,12 @@ export function createClient(config: ClientConfig) {
   async function perform<T>(
     path: string,
     read: BodyReader<T>,
-    { body, maxAttempts = maxRetries, method = "GET" }: RequestOptions = {},
+    {
+      body,
+      maxAttempts = maxRetries,
+      method = "GET",
+      signal,
+    }: RequestOptions = {},
   ): Promise<T> {
     // The deadline is what a host actually feels. Three attempts at a 10s
     // timeout plus 1.5s and 3s of backoff is ~34s, past the point where most
@@ -888,6 +947,8 @@ export function createClient(config: ClientConfig) {
     let attempts = 0;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      // Before every attempt, so a backoff the caller abandoned sends nothing.
+      if (signal?.aborted) throw readAborted(path, signal);
       const remaining = deadlineAt - now();
       if (remaining <= 0) break;
 
@@ -906,6 +967,9 @@ export function createClient(config: ClientConfig) {
           ),
         attemptTimeoutMs,
       );
+      // The caller's abort stops this attempt the way the timer does. The
+      // catch below tells the two apart by checking `signal`.
+      const unlink = linkAbort(controller, signal);
 
       try {
         const response = await fetch(`${normalizedBaseUrl}${path}`, {
@@ -934,6 +998,11 @@ export function createClient(config: ClientConfig) {
 
         return await read(response, path);
       } catch (error) {
+        // The caller stopped waiting. That says nothing about the machine, so
+        // it does not reach the unreachable path below: `/health` and the
+        // fail-fast window stay as they were. It is not retried and does not
+        // wait out a backoff, because nobody is left to use the answer.
+        if (signal?.aborted) throw readAborted(path, signal);
         // The machine answered with a body a reader could not parse. That is
         // a definitive answer, and asking again gets the same bytes.
         if (error instanceof MalformedUpstreamError) throw error;
@@ -954,9 +1023,10 @@ export function createClient(config: ClientConfig) {
         // the attempt either.
         const backoff = initialDelayMs * 2 ** attempt;
         if (deadlineAt - now() <= backoff) break;
-        await sleep(backoff);
+        await sleep(backoff, signal);
       } finally {
         clearTimeout(timeoutId);
+        unlink();
       }
     }
 
@@ -984,6 +1054,8 @@ export function createClient(config: ClientConfig) {
   }
 
   interface ReadOptions {
+    /** Aborts when the caller stops waiting. Omit for a caller that never does. */
+    signal?: AbortSignal;
     /** Serve this path from cache for this long. Omit to always fetch. */
     ttlMs?: number;
     /**
@@ -1006,32 +1078,82 @@ export function createClient(config: ClientConfig) {
    * once. So the request reaches the machine once, `recordUpstream` runs once,
    * and the unreachable window moves once. A joiner adds no observation of its
    * own, for the same reason a cache hit adds none.
+   *
+   * The request is not tied to one caller. A caller whose `signal` aborts
+   * stops waiting at once, and the request goes on for the callers that stay.
+   * Only when the last caller leaves does the request itself abort.
    */
   function shareRead(
     key: string,
     path: string,
     ttlMs: number,
     storable: (body: unknown) => boolean,
+    signal: AbortSignal | undefined,
   ): Promise<unknown> {
-    const pending = inFlight.get(key);
-    if (pending !== undefined) return pending;
+    let flight = inFlight.get(key);
+    if (flight === undefined) {
+      const controller = new AbortController();
+      const started: Flight = {
+        body: perform(path, jsonReader, { signal: controller.signal })
+          .then((body) => {
+            // If a write evicted this key while the request was out, the
+            // entry is gone. The body may be from before the write, so its
+            // callers get it and the cache does not.
+            if (inFlight.get(key) === started && storable(body)) {
+              cache.set(key, body, ttlMs);
+            }
+            return body;
+          })
+          .finally(() => {
+            // After an eviction, the entry may be a newer request for the key.
+            if (inFlight.get(key) === started) inFlight.delete(key);
+          }),
+        controller,
+        waiters: 0,
+      };
+      inFlight.set(key, started);
+      flight = started;
+    }
+    return waitFor(flight, key, path, signal);
+  }
 
-    const flight: Promise<unknown> = perform(path, jsonReader)
-      .then((body) => {
-        // If a write evicted this key while the request was out, the entry is
-        // gone. The body may be from before the write, so its callers get it
-        // and the cache does not.
-        if (inFlight.get(key) === flight && storable(body)) {
-          cache.set(key, body, ttlMs);
+  /**
+   * One caller's wait on a shared read. It ends with the read, or earlier
+   * when the caller's `signal` aborts.
+   */
+  function waitFor(
+    flight: Flight,
+    key: string,
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<unknown> {
+    flight.waiters += 1;
+    if (signal === undefined) return flight.body;
+
+    return new Promise((resolve, reject) => {
+      const leave = () => {
+        flight.waiters -= 1;
+        if (flight.waiters === 0) {
+          // The last caller has gone. Take the entry down first, so a caller
+          // that arrives now starts its own request and does not join one
+          // that is stopping. Then stop asking the machine.
+          if (inFlight.get(key) === flight) inFlight.delete(key);
+          flight.controller.abort(signal.reason);
         }
-        return body;
-      })
-      .finally(() => {
-        // After an eviction, the entry may be a newer request for the key.
-        if (inFlight.get(key) === flight) inFlight.delete(key);
-      });
-    inFlight.set(key, flight);
-    return flight;
+        reject(readAborted(path, signal));
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      flight.body.then(
+        (body) => {
+          signal.removeEventListener("abort", leave);
+          resolve(body);
+        },
+        (error: unknown) => {
+          signal.removeEventListener("abort", leave);
+          reject(error);
+        },
+      );
+    });
   }
 
   /**
@@ -1057,8 +1179,11 @@ export function createClient(config: ClientConfig) {
   async function request<T>(
     path: string,
     schema: z.ZodType<T>,
-    { ttlMs, unwrap = true }: ReadOptions = {},
+    { signal, ttlMs, unwrap = true }: ReadOptions = {},
   ): Promise<T> {
+    // A caller that has already gone gets nothing, not even a cache hit. So
+    // a walk through shot history stops at its next probe.
+    if (signal?.aborted) throw readAborted(path, signal);
     const key = cacheKey("GET", path);
     const check = (body: unknown) =>
       schema.safeParse(unwrap ? unwrapArray(body) : body);
@@ -1073,11 +1198,17 @@ export function createClient(config: ClientConfig) {
     if (cached !== undefined) {
       body = cached;
     } else if (ttlMs === undefined) {
-      body = await perform(path, jsonReader);
+      body = await perform(path, jsonReader, { signal });
     } else {
       // A body that fails its schema is not stored. The next call asks the
       // machine again, as it did before reads were shared.
-      body = await shareRead(key, path, ttlMs, (sent) => check(sent).success);
+      body = await shareRead(
+        key,
+        path,
+        ttlMs,
+        (sent) => check(sent).success,
+        signal,
+      );
     }
 
     // Thrown here, after `perform` has returned, so a body that fails its
@@ -1099,21 +1230,24 @@ export function createClient(config: ClientConfig) {
      */
     baseUrl: normalizedBaseUrl,
 
-    async getLatestShotId(): Promise<string> {
+    async getLatestShotId(signal?: AbortSignal): Promise<string> {
       const data = await request("/api/shots/latest", LatestShotSchema, {
+        signal,
         ttlMs: LATEST_SHOT_TTL_MS,
       });
       return data.lastShotId ?? "";
     },
 
-    async getShotData(shotId: string): Promise<ShotData> {
+    async getShotData(shotId: string, signal?: AbortSignal): Promise<ShotData> {
       return request(`/api/shots/${shotId}`, ShotDataSchema, {
+        signal,
         ttlMs: SHOT_TTL_MS,
       });
     },
 
-    async getMachineProfiles(): Promise<MachineProfile[]> {
+    async getMachineProfiles(signal?: AbortSignal): Promise<MachineProfile[]> {
       return request("/api/profiles/all", MachineProfilesSchema, {
+        signal,
         ttlMs: MACHINE_CONFIG_TTL_MS,
         unwrap: false,
       });
@@ -1132,11 +1266,12 @@ export function createClient(config: ClientConfig) {
      */
     async getProfileDefinition(
       machineProfileId: string,
+      signal?: AbortSignal,
     ): Promise<MachineProfileDefinition> {
       return request(
         `/api/profile/${encodeURIComponent(machineProfileId)}`,
         MachineProfileDefinitionSchema,
-        { ttlMs: MACHINE_CONFIG_TTL_MS },
+        { signal, ttlMs: MACHINE_CONFIG_TTL_MS },
       );
     },
 
@@ -1146,22 +1281,24 @@ export function createClient(config: ClientConfig) {
      * enough to answer a follow-up for free, short enough not to keep serving a
      * stale count after a descale recorded mid-conversation.
      */
-    async getMaintenance(): Promise<MachineMaintenance> {
+    async getMaintenance(signal?: AbortSignal): Promise<MachineMaintenance> {
       return request("/api/maintenance", MachineMaintenanceSchema, {
+        signal,
         ttlMs: MACHINE_CONFIG_TTL_MS,
       });
     },
 
-    async getSettings(): Promise<MachineSettings> {
+    async getSettings(signal?: AbortSignal): Promise<MachineSettings> {
       const settings = await request("/api/settings", MachineSettingsSchema, {
+        signal,
         ttlMs: MACHINE_CONFIG_TTL_MS,
       });
       recordVersions(settings.versions);
       return settings;
     },
 
-    async getStatus(): Promise<MachineStatus> {
-      return request("/api/system/status", MachineStatusSchema);
+    async getStatus(signal?: AbortSignal): Promise<MachineStatus> {
+      return request("/api/system/status", MachineStatusSchema, { signal });
     },
 
     /**

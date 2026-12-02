@@ -4,8 +4,9 @@
  * Most of it is the failure classes raised at the upstream (Gaggiuino machine)
  * boundary: the tool dispatcher turns each of these into an `isError` tool
  * result whose text tells the model what to do next, rather than letting an
- * opaque message escape to the host. Anything not in this file is treated as a
- * programmer error and surfaces as a generic failure.
+ * opaque message escape to the host. `ReadAbortedError` is raised at the same
+ * boundary but is about the caller, not the machine. Anything not in this file
+ * is treated as a programmer error and surfaces as a generic failure.
  *
  * `formatFieldIssues` is the other kind — a caller sent bad arguments rather
  * than the machine misbehaving — and lives here because it answers the same
@@ -99,6 +100,42 @@ export class MalformedUpstreamError extends Error {
   }
 }
 
+/**
+ * A read stopped because its caller stopped waiting: the client went away, or
+ * this server is stopping.
+ *
+ * Not a fact about the machine, so it is not an upstream failure. The client
+ * does not retry it, does not record the machine as unreachable, and does not
+ * start the fail-fast window. `describeUpstreamError` returns `null` for it, so
+ * a tool that answers anyway when the machine cannot be read throws it on
+ * instead. The dispatcher answers it with `describeAborted`.
+ *
+ * Only a read can be aborted. A write never takes the caller's signal: once
+ * its request has left, nobody can tell whether the machine acted on it.
+ */
+export class ReadAbortedError extends Error {
+  constructor(
+    readonly path: string,
+    /** Why the caller stopped waiting, for the log and the text. */
+    readonly reason: string,
+  ) {
+    super(`Read of ${path} aborted: ${reason}`);
+    this.name = "ReadAbortedError";
+  }
+}
+
+/**
+ * The text for a call whose read was aborted.
+ *
+ * A client that went away never reads it. A client whose call was cut short
+ * because this server is stopping does. Nothing was changed on the machine:
+ * only reads take the signal, and every write tool does its reads before its
+ * write.
+ */
+export function describeAborted(error: ReadAbortedError): string {
+  return `The call stopped before the machine answered: ${error.reason}. Nothing was changed on the machine. If the answer is still needed, call the tool again in a moment.`;
+}
+
 /** Pull the shot id back out of a `/api/shots/<id>` path, if that is what it is. */
 function shotIdFromPath(path: string): string | undefined {
   const match = path.match(/^\/api\/shots\/([^/]+)$/);
@@ -169,6 +206,10 @@ export function unreachableLogFields(
  * Render an upstream failure as text a model can act on, or return `null` when
  * the error is not one of ours (in which case the caller should not pretend to
  * understand it).
+ *
+ * A `ReadAbortedError` gets `null` on purpose. It says nothing about the
+ * machine, so a tool must not turn it into an answer about the machine. It
+ * throws it on, and the dispatcher answers it.
  */
 export function describeUpstreamError(
   error: unknown,

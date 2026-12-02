@@ -2686,6 +2686,132 @@ describe("tool dispatch", () => {
     });
   });
 
+  describe("a caller that stops waiting", () => {
+    // An aborted read is about the caller, not the machine. No tool may turn
+    // it into an answer about the machine: not a fault, not the bundled
+    // documentation, not a refusal that blames the machine.
+    function gone(): AbortSignal {
+      const caller = new AbortController();
+      caller.abort(new Error("Connection closed"));
+      return caller.signal;
+    }
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("answers an aborted read as aborted, not as a machine fault", async () => {
+      let requests = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/system/status", () => {
+          requests += 1;
+          return HttpResponse.json([mockMachineStatus]);
+        }),
+      );
+
+      const result = await handleToolCall("get_status", {}, { signal: gone() });
+
+      expect(result).toMatchObject({
+        isError: true,
+        logFields: { abortReason: "Connection closed" },
+        logOutcome: "aborted",
+      });
+      expect(result.text).toContain(
+        "The call stopped before the machine answered: Connection closed.",
+      );
+      expect(result.text).not.toContain("Could not reach");
+      expect(requests).toBe(0);
+    });
+
+    it("does not answer list_profiles from the documentation", async () => {
+      const result = await handleToolCall(
+        "list_profiles",
+        {},
+        { signal: gone() },
+      );
+
+      expect(result.logOutcome).toBe("aborted");
+      expect(result.structuredContent).toBeUndefined();
+    });
+
+    it("does not fall back to the documentation for an abandoned definition read", async () => {
+      const caller = new AbortController();
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([{ id: "15", name: "Zer0" }]),
+        ),
+        http.get("http://gaggiuino.local/api/profile/15", () => {
+          caller.abort(new Error("Connection closed"));
+          return HttpResponse.json(mockProfileDefinition);
+        }),
+      );
+
+      const result = await handleToolCall(
+        "get_profile_info",
+        { profile_id: "zer0" },
+        { signal: caller.signal },
+      );
+
+      expect(result.logOutcome).toBe("aborted");
+    });
+
+    it("sends no upload when its name check was abandoned", async () => {
+      configureOAuth();
+      const caller = new AbortController();
+      let uploads = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () => {
+          caller.abort(new Error("Connection closed"));
+          return HttpResponse.json([{ id: "15", name: "Zer0" }]);
+        }),
+        http.post("http://gaggiuino.local/api/profile", () => {
+          uploads += 1;
+          return HttpResponse.json({ id: 4 });
+        }),
+      );
+
+      const result = await handleToolCall(
+        "upload_profile",
+        { profile: { ...mockProfileDefinition, name: "New" } },
+        { signal: caller.signal },
+      );
+
+      expect(result.logOutcome).toBe("aborted");
+      expect(uploads).toBe(0);
+    });
+
+    it("deletes nothing, and blames nothing, when its selected-profile check was abandoned", async () => {
+      // The check fails closed either way. The answer must still say what
+      // happened: the caller left, the machine did not fail to answer.
+      configureOAuth();
+      const caller = new AbortController();
+      let deletes = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([{ id: "15", name: "Zer0" }]),
+        ),
+        http.get("http://gaggiuino.local/api/system/status", () => {
+          caller.abort(new Error("Connection closed"));
+          return HttpResponse.json([mockMachineStatus]);
+        }),
+        http.delete("http://gaggiuino.local/api/profile-select/:id", () => {
+          deletes += 1;
+          return HttpResponse.text("OK");
+        }),
+      );
+
+      const result = await handleToolCall(
+        "delete_profile",
+        { confirm_name: "Zer0", profile_id: "15" },
+        { signal: caller.signal },
+      );
+
+      expect(result.logOutcome).toBe("aborted");
+      expect(result.text).not.toContain("did not answer a status check");
+      expect(deletes).toBe(0);
+    });
+  });
+
   describe("unknown tool", () => {
     it("answers an unknown tool with a value, not a throw", async () => {
       // An expected failure, so a value like the others. `callTool` turns it
