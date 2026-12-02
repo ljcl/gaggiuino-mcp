@@ -40,8 +40,10 @@ export function useDisplayMode(
     if (hostMode) setDisplayMode(hostMode);
   }, [hostMode]);
 
-  const canFullscreen =
-    hostContext.availableDisplayModes?.includes("fullscreen") ?? false;
+  // An app may call this above its error boundary, where a throw blanks the
+  // card. So a list that is not a list means "no fullscreen", not a crash.
+  const modes: unknown = hostContext.availableDisplayModes;
+  const canFullscreen = Array.isArray(modes) && modes.includes("fullscreen");
   const isFullscreen = displayMode === "fullscreen";
 
   const toggleFullscreen = useCallback(() => {

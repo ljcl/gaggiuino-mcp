@@ -1398,7 +1398,7 @@ cannot render in a story.
 | Module | Responsibility |
 | --- | --- |
 | `useHostRoot` | `useApp` + `useHostStyles`, tool-input parsing, `toolInputEnd` when the input will not come, host-context tracking, mobile/desktop detection |
-| `useServerToolData` | Fetch/slow/ready/error/retry state machine over `callServerTool`, with `retryable` for the error |
+| `useServerToolData` | Fetch/slow/ready/error/retry state machine over `callServerTool`, with `retryable` for the error and a 60 s limit on every call |
 | `useDisplayMode` | `requestDisplayMode`, gated on the host's `availableDisplayModes` |
 | `useModelContextSync` | Debounced, deduplicated `updateModelContext`, plus `flush` to send one now |
 | `toolResult.ts` | `readToolJson` / `describeToolError` / `isRetryable` — the only place a tool result is read |
@@ -1416,10 +1416,11 @@ Four rules the shell exists to enforce:
   carrying the server's own text, and `describeToolError` passes it through
   untouched. The server writes its diagnostics to be actionable ("the machine
   may be powered off"); replacing them with "Failed to load shot data" throws
-  that away. A document the app cannot read is the one case the app words
-  itself, because the server did not see the fault. That message says what the
-  app saw and nothing more: no content, not JSON, or an unexpected shape with
-  the path that is wrong.
+  that away. The app words a message itself only where the server never saw
+  the fault: a document the app cannot read, a render error, tool input that
+  names no shot, and a call the host cancelled. Each says what the app saw and
+  nothing more. An unreadable document names no content, not JSON, or the path
+  that has the wrong shape. A render error gives the error's own message.
 - **Every host capability is gated before it is offered.** Fullscreen renders
   only when `availableDisplayModes` includes it; export only when the host
   advertises `downloadFile`. A button that silently does nothing is worse than
@@ -1446,20 +1447,35 @@ Four rules the shell exists to enforce:
     also tells the model that no chart is on screen. The chart's own sync sends
     nothing when it unmounts, so the model would keep describing a chart the
     user cannot see.
+  - The error views keep the fullscreen toggle. A fault that happens only in
+    fullscreen throws again on Retry, so the user needs a way out. The display
+    mode is read above the boundary, so it survives a remount of the chart,
+    and that read must not throw: a malformed `availableDisplayModes` means no
+    fullscreen.
   - The boundary is keyed on the tool input. New arguments from the host mount
     the chart from the start, as a new tool call would. A caught render error,
     a final compare failure and a dismissed comparison belong to the old shot,
-    and none of them outlives it.
+    and none of them outlives it. A "Compare previous" still in flight belongs
+    to it too. The chart's unmount marks it overtaken, so it sends the model
+    neither its context nor its message.
   - The wait for tool input ends when the host cancels the call or sends
     arguments `parseToolInput` refuses (`toolInputEnd`). Both end in a final
     notice with no Retry: with no shot id there is nothing to fetch. Input the
     app can render wins over a later cancel or bad payload.
-  - A server call the host never answers ends at the MCP SDK's request timeout
-    (60 s, as `useServerToolData` passes none). It lands in the error state
-    with Retry, like any transport fault.
+  - A server call the host never answers ends 60 s after it was sent. It lands
+    in the error state with Retry, like any transport fault. ext-apps'
+    `callServerTool` restarts its timeout on every progress notification, so
+    `useServerToolData` and `callServerToolData` pass
+    `resetTimeoutOnProgress: false`. Otherwise a host that relays progress
+    could keep the skeleton up for good.
   - A failure the server marks final (`retryable: false`, read from the
     result's `_meta`) shows no Retry. "There is no shot older than #32" also
     withdraws "Compare previous", which would ask the same question again.
+  - Only the server's verdict hides Retry, by design. Every other failure
+    keeps it, even one that a retry is unlikely to change, such as a stored
+    shot with the wrong shape. The app keeps Retry wherever it cannot be
+    sure. A Retry that fails again costs a click. A missing Retry on a fault
+    that would clear leaves the user stuck.
   - While a comparison's failure shows, the header offers no compare button.
     The banner owns the Retry, so there is never a second button that does
     the same thing. This holds for "Compare previous" and for a comparison the

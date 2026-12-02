@@ -68,6 +68,8 @@ export interface HostEvent {
 export interface ToolCall {
   name: string;
   arguments: Record<string, unknown>;
+  /** The request options the app sent with the call, such as its timeout. */
+  options: Parameters<App["callServerTool"]>[1];
   /** True once `resolve` or `reject` has run. */
   readonly settled: boolean;
   /** Answer the call. Use `jsonResult` or `errorResult` to build the result. */
@@ -255,6 +257,7 @@ export function createFakeApp(options: FakeAppOptions = {}): FakeApp {
 
   function callServerTool(
     params: ParamsOf<"callServerTool">,
+    requestOptions?: ToolCall["options"],
   ): Promise<CallToolResult> {
     let settled = false;
     let settle!: { resolve: ToolCall["resolve"]; reject: ToolCall["reject"] };
@@ -264,6 +267,7 @@ export function createFakeApp(options: FakeAppOptions = {}): FakeApp {
     const call: ToolCall = {
       arguments: params.arguments ?? {},
       name: params.name,
+      options: requestOptions,
       reject: (error) => {
         settled = true;
         settle.reject(error);

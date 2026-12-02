@@ -4,6 +4,7 @@ import {
   CollapseIcon,
   callServerToolData,
   canDownloadFiles,
+  type DisplayModeControl,
   DownloadIcon,
   describeRenderError,
   describeToolError,
@@ -26,7 +27,14 @@ import {
 } from "@gaggiuino/ui";
 import { type App as McpApp } from "@modelcontextprotocol/ext-apps";
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type PressureCollapse } from "./collapse";
 import { DEFAULT_HIDDEN_SERIES } from "./constants";
 import {
@@ -93,9 +101,30 @@ function summarizeView(
   });
 }
 
+/** The toolbar button that enters and leaves fullscreen. */
+function FullscreenButton({
+  display,
+  mode,
+}: {
+  display: DisplayModeControl;
+  mode: LayoutMode;
+}) {
+  return (
+    <ToolbarButton
+      label={display.isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+      mode={mode}
+      onClick={display.toggleFullscreen}
+      pressed={display.isFullscreen}
+    >
+      {display.isFullscreen ? <CollapseIcon /> : <ExpandIcon />}
+    </ToolbarButton>
+  );
+}
+
 interface AppContentProps {
   app: McpApp;
   toolArgs: ToolArgs;
+  display: DisplayModeControl;
   hostContext: ShellHostContext;
   mode: LayoutMode;
   slowAfterMs?: number;
@@ -105,6 +134,7 @@ interface AppContentProps {
 function AppContent({
   app,
   toolArgs,
+  display,
   hostContext,
   mode,
   slowAfterMs,
@@ -138,16 +168,22 @@ function AppContent({
     retryable: boolean;
   } | null>(null);
   const [comparisonDismissed, setComparisonDismissed] = useState(false);
-  // Counts "Compare previous" clicks and dismissals. A compare that finds the
-  // count moved on while it waited was overtaken, and asks the model nothing.
+  // Counts "Compare previous" clicks and dismissals, and moves once more when
+  // the chart unmounts. A compare that finds the count moved on while it
+  // waited was overtaken, and tells the model nothing.
   const compareRequest = useRef(0);
+  useEffect(
+    () => () => {
+      // New tool input or a render error replaced this chart. A compare still
+      // in flight belongs to it, so it must not reach the model.
+      compareRequest.current += 1;
+    },
+    [],
+  );
   const [hiddenSeries, setHiddenSeries] = useState<ReadonlySet<string>>(
     DEFAULT_HIDDEN_SERIES,
   );
   const [viewMode, setViewMode] = useState<ViewMode>("timeline");
-
-  const { canFullscreen, displayMode, isFullscreen, toggleFullscreen } =
-    useDisplayMode(app, hostContext);
 
   const primaryShot = primary.data;
   const comparisonShot = comparisonDismissed
@@ -206,6 +242,9 @@ function AppContent({
     } finally {
       setCompareLoading(false);
     }
+    // The chart this compare was for went while it waited. Its context and
+    // its message would describe a view that is not on screen.
+    if (request !== compareRequest.current) return;
     setComparisonDismissed(false);
     setUserComparison(shot);
 
@@ -225,8 +264,8 @@ function AppContent({
         viewMode,
       ),
     );
-    // The user dismissed the comparison while the host answered. There is no
-    // comparison left to ask about.
+    // The user dismissed the comparison, or the chart went, while the host
+    // answered. There is no comparison left to ask about.
     if (request !== compareRequest.current) return;
     app
       .sendMessage({
@@ -271,7 +310,7 @@ function AppContent({
     // `canExport` already implies `view !== null`, so the view toggle and
     // fullscreen are the only two independent reasons for a toolbar.
     actions:
-      view !== null || canFullscreen ? (
+      view !== null || display.canFullscreen ? (
         <>
           {view !== null && (
             <ToolbarButton
@@ -298,19 +337,12 @@ function AppContent({
               <DownloadIcon />
             </ToolbarButton>
           )}
-          {canFullscreen && (
-            <ToolbarButton
-              label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-              mode={mode}
-              onClick={toggleFullscreen}
-              pressed={isFullscreen}
-            >
-              {isFullscreen ? <CollapseIcon /> : <ExpandIcon />}
-            </ToolbarButton>
+          {display.canFullscreen && (
+            <FullscreenButton display={display} mode={mode} />
           )}
         </>
       ) : undefined,
-    displayMode,
+    displayMode: display.displayMode,
     mode,
     safeAreaInsets: hostContext.safeAreaInsets,
   };
@@ -522,10 +554,19 @@ export function ShotGraphApp({
       parseToolInput: parseToolArgs,
       useConnect,
     });
+  // The display mode lives above the error boundary. A remount of the chart
+  // then keeps the mode the host granted, and the error views below can
+  // still leave fullscreen.
+  const display = useDisplayMode(app, hostContext);
 
-  // The card chrome for the states that have no toolbar.
+  // The card chrome for the states that have no chart. They keep the
+  // fullscreen toggle: a fault that happens only in fullscreen would throw
+  // again on Retry, and the user needs a way out of it.
   const shell = {
-    displayMode: hostContext.displayMode,
+    actions: display.canFullscreen ? (
+      <FullscreenButton display={display} mode={mode} />
+    ) : undefined,
+    displayMode: display.displayMode,
     mode,
     safeAreaInsets: hostContext.safeAreaInsets,
   };
@@ -560,8 +601,9 @@ export function ShotGraphApp({
 
   // The key is the input. New arguments from the host mount the chart from
   // the start, as a new tool call would: a caught render error, a final
-  // compare failure and a dismissed comparison all belonged to the old shot.
-  // The same arguments sent again keep the key, so nothing starts over.
+  // compare failure, a dismissed comparison and a compare still in flight all
+  // belonged to the old shot. The same arguments sent again keep the key, so
+  // nothing starts over.
   return (
     <ErrorBoundary
       fallback={({ error, retry }) => (
@@ -579,6 +621,7 @@ export function ShotGraphApp({
       <AppContent
         app={app}
         contextDebounceMs={contextDebounceMs}
+        display={display}
         hostContext={hostContext}
         mode={mode}
         slowAfterMs={slowAfterMs}

@@ -51,6 +51,13 @@ const MACHINE_UNREACHABLE =
 /** What the MCP SDK rejects a request with when the host never answers it. */
 const REQUEST_TIMED_OUT = "MCP error -32001: Request timed out";
 
+/**
+ * The request options every server tool call sends. ext-apps would start the
+ * timeout again on each progress notification. These turn that off, so a call
+ * the host never answers ends 60 s after it was sent.
+ */
+const CALL_OPTIONS = { resetTimeoutOnProgress: false, timeout: 60_000 };
+
 /** The server's own wording when no shot is older than the one on screen. */
 const NO_OLDER_SHOT =
   "There is no shot older than #32 left on the machine. Gaggiuino keeps a limited history, so the shots before this one may have already been deleted.";
@@ -114,6 +121,71 @@ function hosted(
 
 function fakeOf(loaded: Record<string, unknown>): FakeApp {
   return loaded.fake as FakeApp;
+}
+
+/**
+ * A render fault that the play function switches on and off.
+ *
+ * No shot that passes `checkShotData` is known to throw, so the stories inject
+ * a fault. The chart reads the host's `downloadFile` capability on every
+ * render, to decide whether to offer "Export CSV". While the fault is on, this
+ * host answers that read by throwing. A real host cannot do this, because
+ * capabilities cross `postMessage` as plain data. The error view reads no
+ * capability, so the fault does not reach it.
+ */
+interface RenderFault {
+  capabilities: FakeAppOptions["hostCapabilities"];
+  /** Turn the fault on or off. The chart meets it on its next render. */
+  set: (on: boolean) => void;
+}
+
+function renderFault(on: boolean): RenderFault {
+  let throws = on;
+  return {
+    capabilities: {
+      get downloadFile(): undefined {
+        if (throws) throw new Error("Injected render fault");
+        return undefined;
+      },
+    },
+    set: (next) => {
+      throws = next;
+    },
+  };
+}
+
+/** What the error view says about the injected fault. */
+const INJECTED_FAULT =
+  "This view stopped with an error while drawing: Injected render fault";
+
+/**
+ * Like `hosted`, with a `RenderFault` in the host's capabilities. `on` says
+ * whether the fault is on from the start. The play function reads the fault
+ * from `loaded.fault`.
+ */
+function hostedWithFault(
+  on: boolean,
+  options: FakeAppOptions,
+): Pick<Story, "loaders" | "render"> {
+  return {
+    loaders: [
+      () => {
+        const fault = renderFault(on);
+        return {
+          fake: createFakeApp({
+            ...options,
+            hostCapabilities: fault.capabilities,
+          }),
+          fault,
+        };
+      },
+    ],
+    render: renderHosted,
+  };
+}
+
+function faultOf(loaded: Record<string, unknown>): RenderFault {
+  return loaded.fault as RenderFault;
 }
 
 /** The text of every model context update the app sent, oldest first. */
@@ -191,6 +263,7 @@ export const Ready: Story = {
       arguments: { shot_id: "33" },
       name: "get_shot_raw_json",
     });
+    await expect(fake.toolCalls[0]?.options).toEqual(CALL_OPTIONS);
 
     await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1));
     await expect(contextUpdates(fake)[0]).toContain("Shot #33 (Londinium)");
@@ -287,8 +360,8 @@ export const CancelledAfterTheArguments: Story = {
 /**
  * The host sent arguments with no usable `shot_id`. The app does not wait for
  * better ones. It says what is wrong, with no Retry, because the same
- * arguments would fail the same way. If the host then sends good arguments,
- * the app draws them.
+ * arguments would fail the same way. The story ends on the notice, so the
+ * accessibility check runs on it.
  */
 export const InvalidToolInput: Story = {
   ...hosted({ toolInput: { shot_id: "" }, tools: SERVER_TOOLS }),
@@ -301,49 +374,52 @@ export const InvalidToolInput: Story = {
     await expect(canvas.getByText("Couldn't show a shot")).toBeVisible();
     await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull();
     await expect(fake.spies.callServerTool).not.toHaveBeenCalled();
-
-    fake.sendToolInput({ shot_id: "33" });
-    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
   },
 };
 
 /**
- * A host context that makes the chart throw while it renders. No shot that
- * passes `checkShotData` is known to throw, so the stories inject the fault
- * here: `availableDisplayModes` as an object, not a list. A real host cannot
- * deliver it, because ext-apps' `App` checks host context against its schema
- * before any listener runs. The fake does not check, and `never` gets the
- * value past the type.
+ * The notice is final for the bad arguments only. If the host then sends good
+ * arguments, the app draws them.
  */
-const THROWS_WHILE_DRAWING = { availableDisplayModes: {} as never };
+export const InvalidThenValidInput: Story = {
+  ...InvalidToolInput,
+  play: async (context) => {
+    await InvalidToolInput.play?.(context);
+    fakeOf(context.loaded).sendToolInput({ shot_id: "33" });
+    await expect(
+      await within(context.canvasElement).findByText(SHOT_33),
+    ).toBeVisible();
+  },
+};
 
-/** A host context the chart draws with. It undoes `THROWS_WHILE_DRAWING`. */
-const DRAWS = { availableDisplayModes: ["inline" as const] };
+/** Make the chart render again, the way a user would: hide a series. */
+async function redraw(canvasElement: HTMLElement): Promise<void> {
+  await userEvent.click(
+    within(canvasElement).getByRole("button", { name: "Pressure" }),
+  );
+}
 
 /**
  * Something threw while the chart rendered. The card shows what went wrong
  * and a Retry, not a blank card. Retry mounts the chart again, so it fetches
  * the shot again and draws it once the fault is gone. The fault is injected
- * (see `THROWS_WHILE_DRAWING`), and the boundary catches any render error the
- * same way.
+ * (see `RenderFault`), and the boundary catches any render error the same way.
  */
 export const RenderErrorThenRetry: Story = {
-  ...hosted({
-    hostContext: THROWS_WHILE_DRAWING,
+  ...hostedWithFault(true, {
     toolInput: { shot_id: "33" },
     tools: SERVER_TOOLS,
   }),
   play: async ({ canvasElement, loaded }) => {
     const fake = fakeOf(loaded);
     const canvas = within(canvasElement);
-    const alert = await canvas.findByRole("alert");
-    await expect(alert).toHaveTextContent(
-      "This view stopped with an error while drawing:",
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      INJECTED_FAULT,
     );
     await expect(canvas.getByText("Couldn't draw this shot")).toBeVisible();
     const callsBeforeRetry = fake.toolCalls.length;
 
-    fake.changeHostContext(DRAWS);
+    faultOf(loaded).set(false);
     await userEvent.click(canvas.getByRole("button", { name: "Retry" }));
 
     await expect(await canvas.findByText(SHOT_33)).toBeVisible();
@@ -357,7 +433,10 @@ export const RenderErrorThenRetry: Story = {
  * that no chart is on screen now, and why.
  */
 export const RenderErrorTellsTheModel: Story = {
-  ...hosted({ toolInput: { shot_id: "33" }, tools: SERVER_TOOLS }),
+  ...hostedWithFault(false, {
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
   play: async ({ canvasElement, loaded }) => {
     const fake = fakeOf(loaded);
     const canvas = within(canvasElement);
@@ -365,27 +444,26 @@ export const RenderErrorTellsTheModel: Story = {
     await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1));
     await expect(contextUpdates(fake)[0]).toContain("Series currently plotted");
 
-    fake.changeHostContext(THROWS_WHILE_DRAWING);
+    faultOf(loaded).set(true);
+    await redraw(canvasElement);
     await canvas.findByRole("alert");
 
     await waitFor(() => expect(contextUpdates(fake)).toHaveLength(2));
     const failure = contextUpdates(fake)[1];
     await expect(failure).toContain("No chart for shot #33 is on screen.");
-    await expect(failure).toContain(
-      "The error reads: This view stopped with an error while drawing:",
-    );
+    await expect(failure).toContain(`The error reads: ${INJECTED_FAULT}`);
     await expect(failure).not.toContain("Series currently plotted");
   },
 };
 
 /**
- * A render error belongs to the arguments that drew it. New arguments from
- * the host mount the chart from the start, as a new tool call would, so the
- * user does not have to press Retry to see the shot the host asked for.
+ * A render error belongs to the arguments that drew it. The same arguments
+ * sent again keep the error until Retry. New arguments from the host mount
+ * the chart from the start, as a new tool call would, so the user does not
+ * have to press Retry to see the shot the host asked for.
  */
 export const NewInputAfterARenderError: Story = {
-  ...hosted({
-    hostContext: THROWS_WHILE_DRAWING,
+  ...hostedWithFault(true, {
     toolInput: { shot_id: "32" },
     tools: SERVER_TOOLS,
   }),
@@ -394,14 +472,76 @@ export const NewInputAfterARenderError: Story = {
     const canvas = within(canvasElement);
     await canvas.findByRole("alert");
 
-    fake.changeHostContext(DRAWS);
+    faultOf(loaded).set(false);
+    fake.sendToolInput({ shot_id: "32" });
     await settle();
-    // The same arguments, so the error stays until Retry.
     await expect(canvas.getByRole("alert")).toBeVisible();
 
     fake.sendToolInput({ shot_id: "33" });
     await expect(await canvas.findByText(SHOT_33)).toBeVisible();
     await expect(canvas.queryByRole("alert")).toBeNull();
+  },
+};
+
+/**
+ * The chart threw while the card was in fullscreen. The error view keeps the
+ * fullscreen toggle, so the user can leave a fault that happens only there.
+ * The display mode lives above the chart, so the toggle still knows the card
+ * is in fullscreen, although the host never said so in its context.
+ */
+export const RenderErrorKeepsFullscreen: Story = {
+  ...hostedWithFault(false, {
+    hostContext: {
+      availableDisplayModes: ["inline", "fullscreen"],
+      displayMode: "inline",
+    },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Enter fullscreen" }),
+    );
+    await canvas.findByRole("button", { name: "Exit fullscreen" });
+
+    faultOf(loaded).set(true);
+    await redraw(canvasElement);
+    await canvas.findByRole("alert");
+
+    const exit = canvas.getByRole("button", { name: "Exit fullscreen" });
+    await expect(exit).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(exit);
+    await expect(fake.spies.requestDisplayMode).toHaveBeenLastCalledWith({
+      mode: "inline",
+    });
+    await expect(
+      await canvas.findByRole("button", { name: "Enter fullscreen" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  },
+};
+
+/**
+ * A host context whose `availableDisplayModes` is not a list. ext-apps checks
+ * host context against its schema, so a real host cannot send this, and
+ * `never` gets it past the type. The app reads the display mode above its
+ * error boundary, where a throw would blank the card. So it reads this as "no
+ * fullscreen", and draws the shot.
+ */
+export const MalformedDisplayModes: Story = {
+  ...hosted({
+    hostContext: { availableDisplayModes: {} as never },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText(SHOT_33)).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: "Enter fullscreen" }),
+    ).toBeNull();
   },
 };
 
@@ -454,9 +594,10 @@ export const ServerErrorThenRetry: Story = {
 };
 
 /**
- * The host never answered, and the request timed out, as ext-apps' `App` does
- * after 60 s by default. The app shows the error it got and a Retry. It does
- * not stay on "Still waiting on the machine…" for good.
+ * The host never answered, and the request timed out, as every server tool
+ * call does 60 s after it was sent (see `CALL_OPTIONS`). The app shows the
+ * error it got and a Retry. It does not stay on "Still waiting on the
+ * machine…" for good.
  */
 export const CallTimesOutThenRetry: Story = {
   ...hosted({ toolInput: { shot_id: "33" } }),
@@ -552,6 +693,7 @@ async function compareWithPrevious(
   // The server resolves "the shot before this one". Shot ids have gaps, so
   // the app must not ask for `id - 1` itself.
   await expect(previous.arguments).toEqual({ shot_id: "33" });
+  await expect(previous.options).toEqual(CALL_OPTIONS);
   previous.resolve(jsonResult(londiniumShot32));
 
   await expect(await canvas.findByText(SHOT_32)).toBeVisible();
@@ -691,6 +833,73 @@ export const DismissBeforeTheHostAnswers: Story = {
     );
     await settle();
     await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
+  },
+};
+
+/** Whether any context update told the model a comparison is overlaid. */
+function toldOfAComparison(fake: FakeApp): boolean {
+  return contextUpdates(fake).some((text) =>
+    text.includes("Overlaid for comparison"),
+  );
+}
+
+/**
+ * The host sent new arguments while "Compare previous" was still out. The
+ * chart for the old shot is gone, so the compare it started must not reach the
+ * model: no context for a comparison nobody sees, and no message asking about
+ * it.
+ */
+export const NewInputDuringCompare: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    const previous = await fake.nextToolCall("get_previous_shot_json");
+
+    fake.sendToolInput({ shot_id: "32" });
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await expect(canvas.queryByText(SHOT_33)).toBeNull();
+
+    previous.resolve(jsonResult(londiniumShot32));
+    await settle();
+    await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
+    await expect(toldOfAComparison(fake)).toBe(false);
+    await expect(canvas.queryByText(SHOT_33)).toBeNull();
+  },
+};
+
+/**
+ * The chart threw while "Compare previous" was still out. The user sees the
+ * error, not a comparison, so the compare must not reach the model either.
+ */
+export const RenderErrorDuringCompare: Story = {
+  ...hostedWithFault(false, {
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    const previous = await fake.nextToolCall("get_previous_shot_json");
+
+    faultOf(loaded).set(true);
+    await redraw(canvasElement);
+    await canvas.findByRole("alert");
+
+    previous.resolve(jsonResult(londiniumShot32));
+    await settle();
+    await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
+    await expect(toldOfAComparison(fake)).toBe(false);
+    await expect(canvas.getByRole("alert")).toHaveTextContent(INJECTED_FAULT);
   },
 };
 
@@ -904,6 +1113,7 @@ export const HostStartedComparison: Story = {
 /**
  * The host started a comparison, and the second shot is slow to come. The
  * header says the comparison is loading, as it does for "Compare previous".
+ * The story ends while it loads, so the accessibility check runs on it.
  */
 export const HostComparisonLoading: Story = {
   ...hosted({ toolInput: { compare_shot_id: "32", shot_id: "33" } }),
@@ -919,8 +1129,20 @@ export const HostComparisonLoading: Story = {
     await expect(
       canvas.getByRole("button", { name: "Loading..." }),
     ).toBeDisabled();
+  },
+};
 
-    comparison.resolve(jsonResult(londiniumShot32));
+/** When the second shot arrives, the header stops saying it is loading. */
+export const HostComparisonArrives: Story = {
+  ...HostComparisonLoading,
+  play: async (context) => {
+    await HostComparisonLoading.play?.(context);
+    const fake = fakeOf(context.loaded);
+    const canvas = within(context.canvasElement);
+    const comparison = fake.toolCalls.find((call) => !call.settled);
+    await expect(comparison?.arguments).toEqual({ shot_id: "32" });
+
+    comparison?.resolve(jsonResult(londiniumShot32));
     await expect(await canvas.findByText(SHOT_32)).toBeVisible();
     await expect(
       canvas.queryByRole("button", { name: "Loading..." }),
@@ -930,16 +1152,15 @@ export const HostComparisonLoading: Story = {
 
 /**
  * Dismissing a comparison the host started is not one-way. The header offers
- * it back by its shot id, and bringing it back fetches nothing: the shot is
- * already here.
+ * it back by its shot id. It offers no "Compare previous": the host asked for
+ * #32, which need not be the previous shot.
  */
-export const RestoreHostComparison: Story = {
+export const DismissHostComparison: Story = {
   ...hosted({
     toolInput: { compare_shot_id: "32", shot_id: "33" },
     tools: SERVER_TOOLS,
   }),
-  play: async ({ canvasElement, loaded }) => {
-    const fake = fakeOf(loaded);
+  play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(await canvas.findByText(SHOT_32)).toBeVisible();
 
@@ -947,10 +1168,25 @@ export const RestoreHostComparison: Story = {
       canvas.getByRole("button", { name: "Dismiss comparison" }),
     );
     await expect(canvas.queryByText(SHOT_32)).toBeNull();
-    // The host asked for #32, which need not be the previous shot.
     await expect(
       canvas.queryByRole("button", { name: "Compare previous" }),
     ).toBeNull();
+    await expect(
+      canvas.getByRole("button", { name: "Compare #32" }),
+    ).toBeEnabled();
+  },
+};
+
+/**
+ * "Compare #32" brings the dismissed comparison back. It fetches nothing: the
+ * shot is already here.
+ */
+export const RestoreHostComparison: Story = {
+  ...DismissHostComparison,
+  play: async (context) => {
+    await DismissHostComparison.play?.(context);
+    const fake = fakeOf(context.loaded);
+    const canvas = within(context.canvasElement);
 
     await userEvent.click(canvas.getByRole("button", { name: "Compare #32" }));
     await expect(await canvas.findByText(SHOT_32)).toBeVisible();

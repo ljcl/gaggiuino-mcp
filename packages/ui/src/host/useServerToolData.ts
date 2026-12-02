@@ -14,6 +14,22 @@ export type ServerToolStatus = "error" | "loading" | "ready" | "slow" | "idle";
 /** How long a request may run before the UI admits it is taking a while. */
 export const DEFAULT_SLOW_AFTER_MS = 4000;
 
+/** How long a server tool call may wait for the host before it fails. */
+const SERVER_CALL_TIMEOUT_MS = 60_000;
+
+/**
+ * The request options every server tool call here sends. ext-apps'
+ * `callServerTool` sets `resetTimeoutOnProgress`, so each progress
+ * notification would start the timeout again, and a host that relays progress
+ * could keep a call open for good. With it off, every call ends within
+ * `SERVER_CALL_TIMEOUT_MS` of being sent. The server's own deadline for one
+ * request to the machine (20 s) normally answers first.
+ */
+const SERVER_CALL_OPTIONS = {
+  resetTimeoutOnProgress: false,
+  timeout: SERVER_CALL_TIMEOUT_MS,
+} as const;
+
 export interface UseServerToolDataOptions<T> {
   app: App | null;
   toolName: string;
@@ -57,10 +73,9 @@ function unanswered<T>(status: "idle" | "loading"): CallState<T> {
  * `error` as text, with the server's own message preferred over anything this
  * hook could invent.
  *
- * A call the host never answers still ends. `app.callServerTool` passes no
- * timeout, so the MCP SDK's default applies (`DEFAULT_REQUEST_TIMEOUT_MSEC`,
- * 60 s), and the rejection lands in `error` like any transport fault. The
- * server's own deadline (20 s) normally answers first.
+ * A call the host never answers still ends, after `SERVER_CALL_TIMEOUT_MS`
+ * (see `SERVER_CALL_OPTIONS`). The rejection lands in `error` like any
+ * transport fault.
  */
 export function useServerToolData<T>({
   app,
@@ -100,10 +115,13 @@ export function useServerToolData<T>({
     }, slowAfterMs);
 
     app
-      .callServerTool({
-        arguments: JSON.parse(argsKey) as Record<string, unknown>,
-        name: toolName,
-      })
+      .callServerTool(
+        {
+          arguments: JSON.parse(argsKey) as Record<string, unknown>,
+          name: toolName,
+        },
+        SERVER_CALL_OPTIONS,
+      )
       .then((result) => {
         if (cancelled) return;
         setState({
@@ -137,8 +155,8 @@ export function useServerToolData<T>({
 
 /**
  * One-shot version of the same call, for interactions that fetch on demand
- * rather than on mount. Shares `parse` with {@link useServerToolData} so both
- * paths fail the same way.
+ * rather than on mount. Shares `parse` and `SERVER_CALL_OPTIONS` with
+ * {@link useServerToolData}, so both paths fail and time out the same way.
  */
 export async function callServerToolData<T>(
   app: App,
@@ -147,7 +165,10 @@ export async function callServerToolData<T>(
   parse: (result: CallToolResult, toolName: string) => T,
 ): Promise<T> {
   return parse(
-    await app.callServerTool({ arguments: args, name: toolName }),
+    await app.callServerTool(
+      { arguments: args, name: toolName },
+      SERVER_CALL_OPTIONS,
+    ),
     toolName,
   );
 }

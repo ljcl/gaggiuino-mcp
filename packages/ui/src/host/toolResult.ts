@@ -117,7 +117,10 @@ export function readToolJson<T>(
 /**
  * Whether a retry could change this failure. Only the server can say that one
  * cannot, so every other failure is retryable: a transport fault, a host that
- * timed the call out, or a document the app could not read.
+ * timed the call out, or a document the app could not read. Some of these
+ * fail again, such as a stored shot with the wrong shape. Retry stays anyway,
+ * because a Retry that fails again costs a click, and a missing Retry on a
+ * fault that would clear leaves the user stuck.
  */
 export function isRetryable(error: unknown): boolean {
   return !(error instanceof ServerToolError) || error.retryable;
