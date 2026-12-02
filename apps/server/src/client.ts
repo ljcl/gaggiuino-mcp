@@ -343,6 +343,31 @@ const MachineProfileSchema = z.looseObject({
 
 export type MachineProfile = z.output<typeof MachineProfileSchema>;
 
+/** An entry in the machine's profile list that `MachineProfileSchema` refused. */
+export interface UnreadableProfile {
+  /** Where it was in the list the machine sent, counting from 0. */
+  index: number;
+  /** Its `name`, when that is a string. Null when there is none to read. */
+  name: string | null;
+  /** What was wrong with it, for the log. */
+  reason: string;
+}
+
+/** The machine's profile list: the entries that parsed, and the ones that did not. */
+export interface MachineProfileList {
+  profiles: MachineProfile[];
+  unreadable: UnreadableProfile[];
+}
+
+function readableName(entry: unknown): string | null {
+  return typeof entry === "object" &&
+    entry !== null &&
+    "name" in entry &&
+    typeof entry.name === "string"
+    ? entry.name
+    : null;
+}
+
 /**
  * Firmware disagrees with itself about whether a collection is the response or
  * lives under a key, so both are accepted and normalized to the array. This is
@@ -351,17 +376,66 @@ export type MachineProfile = z.output<typeof MachineProfileSchema>;
  *
  * The reference does not settle it and cannot be used to narrow this union: it
  * documents `GET /api/profiles/all` in one line with no response example
- * (rest-api.md L32-34). What makes the tolerance safe to keep is the test at
- * `client.test.ts`'s "rejects an empty array as a malformed response" — that is
- * the only thing standing between a truncated body and a silently empty profile
- * list.
+ * (rest-api.md L32-34).
+ *
+ * Each entry is parsed on its own. One entry that does not parse no longer
+ * fails the whole list. It goes into `unreadable`, with its position and its
+ * name when it has a string one, and every other profile is still read. Before
+ * this, one odd entry made `list_profiles` fall back to the documentation and
+ * hid every real profile. The list fails only when it has entries and none of
+ * them parses: that is a firmware this server does not understand, and the
+ * error names the first bad entries. An empty list is accepted, as it always
+ * was.
+ *
+ * Leaving an entry out is safe for a read and not for a write. An entry this
+ * server cannot read could be the profile a change is about, or a second
+ * profile with its name. So `profileCatalog.ts` carries `unreadable` on, and
+ * `select_profile`, `upload_profile` and `delete_profile` refuse while it is
+ * not empty.
  */
-const MachineProfilesSchema = z.union([
-  z.array(MachineProfileSchema),
-  z
-    .looseObject({ profiles: z.array(MachineProfileSchema) })
-    .transform((body) => body.profiles),
-]);
+const MachineProfilesSchema = z
+  .union([
+    z
+      .array(z.unknown())
+      .transform((entries) => ({ at: [] as string[], entries })),
+    z
+      .looseObject({ profiles: z.array(z.unknown()) })
+      .transform((body) => ({ at: ["profiles"], entries: body.profiles })),
+  ])
+  .transform(({ at, entries }, ctx): MachineProfileList => {
+    const profiles: MachineProfile[] = [];
+    const failures: Array<{
+      entry: unknown;
+      error: z.ZodError;
+      index: number;
+    }> = [];
+    entries.forEach((entry, index) => {
+      const parsed = MachineProfileSchema.safeParse(entry);
+      if (parsed.success) profiles.push(parsed.data);
+      else failures.push({ entry, error: parsed.error, index });
+    });
+    if (profiles.length === 0 && failures.length > 0) {
+      for (const { entry, error, index } of failures) {
+        for (const issue of error.issues) {
+          ctx.addIssue({
+            code: "custom",
+            input: entry,
+            message: issue.message,
+            path: [...at, index, ...issue.path],
+          });
+        }
+      }
+      return z.NEVER;
+    }
+    return {
+      profiles,
+      unreadable: failures.map(({ entry, error, index }) => ({
+        index,
+        name: readableName(entry),
+        reason: describeIssues(error),
+      })),
+    };
+  });
 
 /**
  * One profile as the machine's own export serves it (rest-api.md L46-74).
@@ -1280,7 +1354,9 @@ export function createClient(config: ClientConfig) {
       );
     },
 
-    async getMachineProfiles(signal?: AbortSignal): Promise<MachineProfile[]> {
+    async getMachineProfiles(
+      signal?: AbortSignal,
+    ): Promise<MachineProfileList> {
       return request("/api/profiles/all", MachineProfilesSchema, {
         signal,
         ttlMs: MACHINE_CONFIG_TTL_MS,

@@ -9,7 +9,11 @@ import {
   UpstreamHttpError,
   unreachableLogFields,
 } from "./errors";
-import { type CatalogEntry, type ProfileCatalog } from "./profileCatalog";
+import {
+  type CatalogEntry,
+  describeUnreadable,
+  type ProfileCatalog,
+} from "./profileCatalog";
 import {
   GLOBAL_STOP_CONDITION_KEYS,
   PHASE_STOP_CONDITION_KEYS,
@@ -166,8 +170,9 @@ export interface ProfileDefinitionResult {
  *
  * The three no-request cases matter as much as the fetch. Asking the machine
  * for a profile it has already said it does not hold — or that this server
- * never managed to ask about — is a round trip to a device that serves one
- * request at a time, spent to learn something already known.
+ * never managed to ask about, or could not read the entry for — is a round
+ * trip to a device that serves one request at a time, spent to learn something
+ * already known.
  */
 export async function loadProfileDefinition(
   entry: CatalogEntry,
@@ -178,7 +183,12 @@ export async function loadProfileDefinition(
     return {
       definition: null,
       logFields: catalog.logFields,
-      note: `The machine could not be reached, so this server could not read its own definition of this profile. ${catalog.note}`,
+      // The list was read but an entry in it was not, and that entry may be
+      // this profile. There is no id to ask the machine with.
+      note:
+        catalog.source === "machine"
+          ? `${describeUnreadable(catalog.unreadable)}, and one of those may be this profile, so this server has no id to read the machine's own definition of it with.`
+          : `The machine could not be reached, so this server could not read its own definition of this profile. ${catalog.note}`,
     };
   }
   if (entry.onMachine === false) {

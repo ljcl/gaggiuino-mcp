@@ -1282,11 +1282,13 @@ describe("client", () => {
           .catch(() => undefined);
         release();
         // Its own caller still gets the answer it asked for.
-        expect((await before).map(({ name }) => name)).toEqual(["Zer0"]);
+        expect((await before).profiles.map(({ name }) => name)).toEqual([
+          "Zer0",
+        ]);
 
         const after = await client.getMachineProfiles();
         expect(read.requests).toBe(2);
-        expect(after.map(({ name }) => name)).toEqual(["Zer0", "New"]);
+        expect(after.profiles.map(({ name }) => name)).toEqual(["Zer0", "New"]);
       },
     );
 
@@ -1474,8 +1476,8 @@ describe("client", () => {
         }),
       );
       const client = createClient({ baseUrl: "http://gaggiuino.local" });
-      const names = (profiles: Array<{ name?: string }>) =>
-        profiles.map(({ name }) => name);
+      const names = (list: { profiles: Array<{ name?: string }> }) =>
+        list.profiles.map(({ name }) => name);
 
       const before = client.getMachineProfiles();
       await arrived;
@@ -1735,6 +1737,76 @@ describe("client", () => {
       await expect(client.getShotData("1")).rejects.toThrow(
         MalformedUpstreamError,
       );
+    });
+
+    describe("the profile list", () => {
+      // One odd entry used to fail the whole list, so list_profiles fell back
+      // to the documentation and hid every real profile.
+      function serveProfiles(body: object) {
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profiles/all", () =>
+            HttpResponse.json(body),
+          ),
+        );
+      }
+      const client = () => createClient({ baseUrl: "http://gaggiuino.local" });
+
+      it("keeps the entries it can read, and reports each one it cannot", async () => {
+        serveProfiles([
+          { id: "15", name: "Zer0" },
+          { id: 16 },
+          { id: { slot: 3 }, name: "Londinium" },
+          "Blooming Espresso",
+          { id: 42, name: "Sunday" },
+        ]);
+
+        const list = await client().getMachineProfiles();
+        expect(list.profiles).toEqual([
+          { id: "15", name: "Zer0" },
+          { id: "42", name: "Sunday" },
+        ]);
+        expect(list.unreadable).toEqual([
+          { index: 1, name: null, reason: expect.stringMatching(/^name: /) },
+          {
+            index: 2,
+            name: "Londinium",
+            reason: expect.stringMatching(/^id: /),
+          },
+          { index: 3, name: null, reason: expect.any(String) },
+        ]);
+      });
+
+      it("does the same for a list the firmware wraps under a key", async () => {
+        serveProfiles({ profiles: [{ id: "15", name: "Zer0" }, { id: 16 }] });
+
+        const list = await client().getMachineProfiles();
+        expect(list.profiles).toEqual([{ id: "15", name: "Zer0" }]);
+        expect(list.unreadable).toEqual([
+          { index: 1, name: null, reason: expect.stringMatching(/^name: /) },
+        ]);
+      });
+
+      it("is malformed when no entry can be read, naming the path and the entries", async () => {
+        serveProfiles([{ id: 16 }, { id: 17, name: 42 }]);
+        const bare = client().getMachineProfiles();
+        await expect(bare).rejects.toThrow(MalformedUpstreamError);
+        await expect(bare).rejects.toThrow(
+          /\/api\/profiles\/all: 0\.name: .*; 1\.name: /,
+        );
+
+        serveProfiles({ profiles: [{ id: 16 }] });
+        await expect(client().getMachineProfiles()).rejects.toThrow(
+          /\/api\/profiles\/all: profiles\.0\.name: /,
+        );
+      });
+
+      it("still accepts an empty list, as it always did", async () => {
+        serveProfiles([]);
+        expect(await client().getMachineProfiles()).toEqual({
+          profiles: [],
+          unreadable: [],
+        });
+      });
     });
 
     it("names the missing fields in the malformed error", async () => {

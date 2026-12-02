@@ -568,6 +568,32 @@ diagnostic rather than a generic "unavailable". `onMachine` is then `null`, not
 `false` — this server did not check, and saying it did would be the same class of
 lie the split exists to fix.
 
+**One entry the server cannot read does not hide the rest.** `client.ts` parses
+each entry of `/api/profiles/all` on its own. An entry that fails
+`MachineProfileSchema` goes into `unreadable`, with its position and its name
+when it has a string one, and the other entries are still read. Before this,
+one odd entry made `list_profiles` fall back to the documentation and blocked
+every upload. The list still fails when it has entries and none parses. An
+empty list is accepted, as before. Three rules follow, and each closes a gap
+that leaving an entry out opens:
+
+- **`note` names what was left out.** `source` stays `"machine"`, and the
+  reason for each entry goes to the log as `unreadableProfiles`. No output
+  schema moved, so no grant was lost.
+- **A documented profile the left-out entries could be gets `onMachine:
+  null`.** An entry with no readable name could be any profile, so calling a
+  documented one absent would be the false claim the split exists to stop.
+  `get_profile_info` warns when such an entry could be a second copy of the
+  profile it found.
+- **The writes fail closed.** An entry this server cannot read could be the
+  profile a write names, or a second profile with its name, and the lookup
+  that refuses two copies cannot see it. `select_profile` and
+  `delete_profile` refuse in `resolveProfile`, before any other gate and on
+  every round, and an exact `machineProfileId` is refused too: the user may
+  mean the copy this server cannot see. `upload_profile`'s taken-name check
+  refuses for the same reason. Before this, all three failed anyway, because
+  the list did not parse. Reads answer from what they could read.
+
 ### Deleting is four gates, and each stops a different mistake
 
 `delete_profile` is the only tool here that destroys anything, and the endpoint
@@ -610,7 +636,9 @@ it is deliberate at four independent points, and no two of them fail together:
   which `createProfile` evicts after every attempt, reads in flight included,
   and failing closed when the list cannot be read), which also turns a blind
   retry after an ambiguous
-  upload failure into a refusal instead of a second copy.
+  upload failure into a refusal instead of a second copy. The lookup sees only
+  the entries it can read, so all three writes refuse while the list holds one
+  it cannot (see "One entry the server cannot read does not hide the rest").
 - **A refusal to delete the selected profile**, read live from
   `/api/system/status`'s `profileId` — undocumented upstream, but captured off
   real hardware and already arriving through the loose client schema. That

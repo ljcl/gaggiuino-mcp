@@ -18,7 +18,7 @@ import {
   getClient,
   getMachineUrl,
   type MachineMaintenance,
-  type MachineProfile,
+  type MachineProfileList,
 } from "./client";
 import { NO_INTERACTION, type ToolInteraction } from "./confirmation";
 import {
@@ -38,9 +38,11 @@ import {
   type CatalogEntry,
   type CatalogLookup,
   describeCandidates,
+  describeUnreadable,
   findCatalogEntry,
   loadProfileCatalog,
   matchKey,
+  mayBeUnreadable,
   type ProfileCatalog,
 } from "./profileCatalog";
 import {
@@ -790,10 +792,20 @@ function firstParagraph(description: string): string {
     .replace(/\s*\n\s*/g, " ");
 }
 
-function formatProfileLine(entry: CatalogEntry): string {
+function formatProfileLine(
+  entry: CatalogEntry,
+  source: ProfileCatalog["source"],
+): string {
   const lines = [`### ${entry.name} (\`${entry.id}\`)`];
   if (entry.onMachine === false) {
     lines.push("- **Not currently on the machine** (documented here only)");
+  }
+  // On a list read from the machine, null means one of the entries this
+  // server could not read may be this profile.
+  if (entry.onMachine === null && source === "machine") {
+    lines.push(
+      "- **Could not tell whether it is on the machine** (see the note above)",
+    );
   }
   if (entry.machineProfileId !== null) {
     lines.push(`- Machine profile id: ${entry.machineProfileId}`);
@@ -820,7 +832,9 @@ function formatCatalog(catalog: ProfileCatalog): string {
     catalog.note,
     "Each 'About' line is the first paragraph of the profile's description. get_profile_info returns the whole description, with its dial-in tips.",
     "",
-    ...catalog.entries.map(formatProfileLine).flatMap((block) => [block, ""]),
+    ...catalog.entries
+      .map((entry) => formatProfileLine(entry, catalog.source))
+      .flatMap((block) => [block, ""]),
   ].join("\n");
 }
 
@@ -1179,11 +1193,15 @@ function resolveOne(
 ): { catalog: ProfileCatalog; entry: CatalogEntry } | { refusal: ErrorReply } {
   const nothingHappened = outcome ? ` ${outcome}` : "";
   if (lookup.kind === "missing") {
+    const unreadable =
+      lookup.catalog.unreadable.length > 0
+        ? ` ${describeUnreadable(lookup.catalog.unreadable)}, and it may be one of those.`
+        : "";
     return {
       refusal: {
         isError: true,
         logFields: lookup.catalog.logFields,
-        text: `No profile matching '${profileId}'.${nothingHappened} Available ids: ${lookup.catalog.entries.map((candidate) => candidate.id).join(", ")}.`,
+        text: `No profile matching '${profileId}'.${nothingHappened} Available ids: ${lookup.catalog.entries.map((candidate) => candidate.id).join(", ")}.${unreadable}`,
       },
     };
   }
@@ -1232,16 +1250,26 @@ type ResolveReply = ErrorReply | InputRequiredReply;
  *
  * Only copies the machine holds are offered. A candidate with no
  * `machineProfileId` is documentation, not a copy, and has nothing to pick.
+ *
+ * A write passes `write`, with the sentence that says what did not happen.
+ * Every lookup on every round then goes through `refuseIncompleteList` before
+ * anything else, so a write never asks the user to pick from a list it would
+ * then refuse to act on.
  */
 async function resolveProfile(
   tool: string,
   profileId: string,
   { interaction, signal }: ToolCall,
-  outcome?: string,
+  write?: { outcome: string },
 ): Promise<
   { catalog: ProfileCatalog; entry: CatalogEntry } | { reply: ResolveReply }
 > {
+  const outcome = write?.outcome;
   const nothingHappened = outcome ? ` ${outcome}` : "";
+  const incomplete = (catalog: ProfileCatalog) =>
+    write === undefined
+      ? undefined
+      : refuseIncompleteList(catalog, profileId, write.outcome);
   const pending = interaction.pending;
 
   if (
@@ -1271,6 +1299,8 @@ async function resolveProfile(
       };
     }
     const picked = await findCatalogEntry(chosen, signal);
+    const pickedIncomplete = incomplete(picked.catalog);
+    if (pickedIncomplete) return { reply: pickedIncomplete };
     if (picked.kind !== "found" || picked.entry.machineProfileId !== chosen) {
       return {
         reply: {
@@ -1285,6 +1315,8 @@ async function resolveProfile(
   }
 
   const lookup = await findCatalogEntry(profileId, signal);
+  const lookupIncomplete = incomplete(lookup.catalog);
+  if (lookupIncomplete) return { reply: lookupIncomplete };
   if (lookup.kind !== "ambiguous")
     return refusalAsReply(resolveOne(lookup, profileId, outcome));
 
@@ -1329,6 +1361,30 @@ async function resolveProfile(
   };
 }
 
+/**
+ * A write's refusal when the machine's list held an entry this server could
+ * not read, or `undefined` when it read every entry.
+ *
+ * Fails closed, for the reason `refuseTakenName` does. The entry that was left
+ * out could be the profile the caller named. It could also be a second profile
+ * with that name, and then a lookup that found one profile was ambiguous after
+ * all. Even an exact `machineProfileId` match is refused: the user may have
+ * meant the copy this server cannot see. A read answers from the entries it
+ * could read and says so; a change to the machine waits for the whole list.
+ */
+function refuseIncompleteList(
+  catalog: ProfileCatalog,
+  profileId: string,
+  outcome: string,
+): ErrorReply | undefined {
+  if (catalog.unreadable.length === 0) return undefined;
+  return {
+    isError: true,
+    logFields: catalog.logFields,
+    text: `${describeUnreadable(catalog.unreadable)}. One of those could be '${profileId}', or a second profile with its name, so this server will not act on it. ${outcome} Tell the user the machine sent a profile list this server could not fully read. They can make this change on the machine's own screen. list_profiles shows the profiles that could be read.`,
+  };
+}
+
 /** `resolveOne`'s answer in `resolveProfile`'s shape. */
 function refusalAsReply(
   resolved: ReturnType<typeof resolveOne>,
@@ -1350,7 +1406,9 @@ function refusalAsReply(
  *
  * Fails closed. A list that cannot be read is not evidence the name is free,
  * and refusing an upload costs nothing that trying again later does not repay.
- * The read is the cached `/api/profiles/all`, and `createProfile` evicts that
+ * A list with an entry this server could not read is refused the same way:
+ * that entry could carry the name. The read is the cached
+ * `/api/profiles/all`, and `createProfile` evicts that
  * entry after every attempt. A list read that is still in flight at that
  * moment does not store its list either. So the check after a failed upload is
  * never answered from a list read before the upload.
@@ -1359,7 +1417,7 @@ async function refuseTakenName(
   name: string,
   signal: AbortSignal | undefined,
 ): Promise<ErrorReply | undefined> {
-  let held: MachineProfile[];
+  let held: MachineProfileList;
   try {
     held = await getClient().getMachineProfiles(signal);
   } catch (error) {
@@ -1371,10 +1429,17 @@ async function refuseTakenName(
       text: `Nothing was saved: this server checks that '${name}' is not already a profile name on the machine before creating it, and could not read the machine's profile list to do so. ${reason}`,
     };
   }
-  const taken = held.find(
+  const taken = held.profiles.find(
     (profile) => matchKey(profile.name) === matchKey(name),
   );
-  if (taken === undefined) return undefined;
+  if (taken === undefined) {
+    if (held.unreadable.length === 0) return undefined;
+    return {
+      isError: true,
+      logFields: { unreadableProfiles: held.unreadable },
+      text: `Nothing was saved: this server checks that '${name}' is not already a profile name on the machine before creating it. ${describeUnreadable(held.unreadable)}, and one of those could have that name. Tell the user the machine sent a profile list this server could not fully read. list_profiles shows the profiles that could be read.`,
+    };
+  }
   return {
     isError: true,
     text: `The machine already has a profile named '${taken.name}'${taken.id === undefined ? "" : ` (machineProfileId ${taken.id})`}. Nothing was saved. Two profiles with one name cannot be told apart on the machine's screen, and select_profile and delete_profile refuse to guess between them. Give the new profile a distinct name. If an earlier upload_profile call in this conversation failed without a clear answer, this may be that profile, already saved — check with get_profile_info before uploading again.`,
@@ -1618,6 +1683,14 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
           "",
         );
       }
+      // The lookup saw only the entries it could read. Its refusal of two
+      // copies cannot cover a copy it did not see, so say so.
+      if (mayBeUnreadable(catalog.unreadable, entry.name)) {
+        lines.push(
+          `**This may not be the only profile with this name.** ${describeUnreadable(catalog.unreadable)}, and one of those could be this profile or another copy of it.`,
+          "",
+        );
+      }
       if (entry.machineProfileId !== null) {
         lines.push(`**Machine profile id:** ${entry.machineProfileId}`, "");
       }
@@ -1733,7 +1806,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         "select_profile",
         input.profile_id,
         call,
-        "Nothing was selected.",
+        { outcome: "Nothing was selected." },
       );
       if ("reply" in resolved) return resolved.reply;
       const { catalog, entry } = resolved;
@@ -1819,7 +1892,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         "delete_profile",
         input.profile_id,
         call,
-        "Nothing was deleted.",
+        { outcome: "Nothing was deleted." },
       );
       if ("reply" in resolved) return resolved.reply;
       const { catalog, entry } = resolved;

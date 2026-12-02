@@ -687,6 +687,103 @@ describe("tool dispatch", () => {
       const result = await handleToolCall("list_profiles", {});
       expect(result.logFields).toBeUndefined();
     });
+
+    describe("with an entry this server cannot read", () => {
+      it("lists every profile it can read, and says what it left out", async () => {
+        machineProfiles([
+          { id: "15", name: "Zer0" },
+          { id: "16" },
+          { id: "42", name: "Sunday Filter Experiment" },
+        ]);
+        const result = await handleToolCall("list_profiles", {});
+
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent?.source).toBe("machine");
+        const profiles = profilesOf(result);
+        expect(profiles.find((p) => p.name === "Zer0")).toMatchObject({
+          machineProfileId: "15",
+          onMachine: true,
+        });
+        expect(
+          profiles.find((p) => p.name === "Sunday Filter Experiment"),
+        ).toMatchObject({ machineProfileId: "42", onMachine: true });
+
+        const note = String(result.structuredContent?.note);
+        expect(note).toContain(
+          "The machine's profile list held 1 entry this server could not read (entry 2, with no readable name), so it is not listed.",
+        );
+        expect(note).toContain(
+          "select_profile, upload_profile and delete_profile refuse",
+        );
+        expect(result.text).toContain("entry 2, with no readable name");
+        // The note leaves out why; the log has it.
+        expect(result.logFields).toEqual({
+          unreadableProfiles: [
+            { index: 1, name: null, reason: expect.stringMatching(/^name: /) },
+          ],
+        });
+      });
+
+      it("does not call a documented profile absent when the entry it cannot read could be it", async () => {
+        // A nameless entry could be any profile, so no documented profile the
+        // readable entries miss can be called absent.
+        machineProfiles([
+          { id: "15", name: "Zer0" },
+          { id: "16" },
+          { id: "17", name: 17 },
+        ]);
+        const result = await handleToolCall("list_profiles", {});
+        const notRead = profilesOf(result).filter((p) => p.name !== "Zer0");
+
+        expect(notRead.length).toBeGreaterThan(0);
+        expect(notRead.every((p) => p.onMachine === null)).toBe(true);
+        const note = String(result.structuredContent?.note);
+        expect(note).toContain(
+          "2 entries this server could not read (entry 2, with no readable name; entry 3, with no readable name), so they are not listed.",
+        );
+        expect(note).toContain(
+          `${notRead.length} documented profile(s) could be among those entries`,
+        );
+        expect(note).not.toContain("not currently on the machine");
+        expect(result.text).toContain(
+          "Could not tell whether it is on the machine",
+        );
+        expect(result.text).not.toContain("Not currently on the machine");
+      });
+
+      it("still calls a documented profile absent when the entry it cannot read has another name", async () => {
+        machineProfiles([
+          { id: "15", name: "Zer0" },
+          { id: { slot: 3 }, name: "londinium" },
+        ]);
+        const result = await handleToolCall("list_profiles", {});
+        const profiles = profilesOf(result);
+
+        expect(profiles.find((p) => p.name === "Londinium")).toMatchObject({
+          machineProfileId: null,
+          onMachine: null,
+        });
+        expect(profiles.find((p) => p.name === "Adaptive")).toMatchObject({
+          onMachine: false,
+        });
+        const note = String(result.structuredContent?.note);
+        expect(note).toContain("entry 2, named 'londinium'");
+        expect(note).toContain(
+          "1 documented profile(s) could be among those entries",
+        );
+        expect(note).toContain("not currently on the machine");
+      });
+
+      it("falls back to the documentation only when no entry can be read", async () => {
+        machineProfiles([{ id: "15" }, { id: "16" }]);
+        const result = await handleToolCall("list_profiles", {});
+
+        expect(result.structuredContent?.source).toBe("documentation");
+        expect(String(result.structuredContent?.note)).toContain(
+          "/api/profiles/all",
+        );
+      });
+    });
   });
 
   describe("get_profile_info", () => {
@@ -806,6 +903,90 @@ describe("tool dispatch", () => {
       expect(result.text).toContain("nonexistent");
       expect(result.text).toContain("Available ids:");
       expect(result.structuredContent).toBeUndefined();
+    });
+
+    describe("with an entry this server cannot read", () => {
+      // A read answers from the entries it could read. It says when an entry
+      // it could not read may be the profile asked for, or a second copy.
+      function holding(profiles: unknown[]) {
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profiles/all", () =>
+            HttpResponse.json(profiles),
+          ),
+        );
+      }
+
+      it("answers, and warns that an entry with the same name may be a second copy", async () => {
+        holding([
+          { id: "15", name: "Zer0" },
+          { id: { slot: 3 }, name: "Zer0" },
+        ]);
+        const result = await handleToolCall("get_profile_info", {
+          profile_id: "zer0",
+        });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({
+          machineProfileId: "15",
+        });
+        expect(result.text).toContain(
+          "**This may not be the only profile with this name.** The machine's profile list held 1 entry this server could not read (entry 2, named 'Zer0')",
+        );
+      });
+
+      it("does not warn when the entry it cannot read has another name", async () => {
+        holding([
+          { id: "15", name: "Zer0" },
+          { id: { slot: 3 }, name: "Londinium" },
+        ]);
+        const result = await handleToolCall("get_profile_info", {
+          profile_id: "zer0",
+        });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.text).not.toContain("may not be the only profile");
+      });
+
+      it("says a profile it cannot find may be an entry it could not read", async () => {
+        holding([{ id: "15", name: "Zer0" }, { id: "16" }]);
+        const result = await handleToolCall("get_profile_info", {
+          profile_id: "mystery",
+        });
+
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain(
+          "(entry 2, with no readable name), and it may be one of those.",
+        );
+      });
+
+      it("does not ask the machine for a documented profile it could not confirm", async () => {
+        let asked = 0;
+        holding([
+          { id: "15", name: "Zer0" },
+          { id: { slot: 3 }, name: "Londinium" },
+        ]);
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profile/:id", () => {
+            asked += 1;
+            return HttpResponse.json(mockProfileDefinition);
+          }),
+        );
+        const result = await handleToolCall("get_profile_info", {
+          profile_id: "londinium",
+        });
+
+        expect(asked).toBe(0);
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({
+          definition: null,
+          onMachine: null,
+        });
+        // The machine answered, so the note must not say it could not be
+        // reached.
+        expect(String(result.structuredContent?.definitionNote)).toBe(
+          "The machine's profile list held 1 entry this server could not read (entry 2, named 'Londinium'), and one of those may be this profile, so this server has no id to read the machine's own definition of it with.",
+        );
+      });
     });
 
     describe("the machine's own definition", () => {
@@ -1520,6 +1701,44 @@ describe("tool dispatch", () => {
       expect(requests).toBe(0);
     });
 
+    it("fails closed when the list holds an entry it cannot read", async () => {
+      // A nameless entry could carry the name being uploaded, so a free name
+      // cannot be shown. Reading the rest of the list is not enough.
+      machineAccepts();
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([{ id: "15", name: "Zer0" }, { id: "16" }]),
+        ),
+      );
+      const result = await handleToolCall("upload_profile", { profile: valid });
+
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("Nothing was saved");
+      expect(result.text).toContain(
+        "(entry 2, with no readable name), and one of those could have that name.",
+      );
+      expect(result.logFields).toEqual({
+        unreadableProfiles: [
+          { index: 1, name: null, reason: expect.stringMatching(/^name: /) },
+        ],
+      });
+      expect(requests).toBe(0);
+    });
+
+    it("names a readable holder of the name before an entry it cannot read", async () => {
+      machineAccepts();
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([{ id: "4", name: "18g Double" }, { id: "16" }]),
+        ),
+      );
+      const result = await handleToolCall("upload_profile", { profile: valid });
+
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("'18g Double' (machineProfileId 4)");
+      expect(requests).toBe(0);
+    });
+
     it("leaves a failure it does not recognise to the dispatcher", () => {
       // Same contract describeUpstreamError has: anything that is not an
       // upstream failure is a bug in this server, and must not be dressed up as
@@ -1775,6 +1994,37 @@ describe("tool dispatch", () => {
         expect(selected).toEqual(["15"]);
       });
 
+      it("refuses while the list holds an entry it cannot read, even for an exact id", async () => {
+        // The nameless entry could be a second Zer0, and the user may mean
+        // that one. Even the one key the machine keeps unique cannot rule
+        // that out.
+        const selected = machineHolding([
+          { id: "15", name: "Zer0" },
+          { id: "7", name: "Adaptive" },
+          { id: "16" },
+        ]);
+
+        for (const profile_id of ["zer0", "15", "adaptive", "nonexistent"]) {
+          const result = await handleToolCall("select_profile", {
+            profile_id,
+          });
+          expect(result.isError).toBe(true);
+          expect(result.text).toContain(
+            `(entry 3, with no readable name). One of those could be '${profile_id}', or a second profile with its name, so this server will not act on it. Nothing was selected.`,
+          );
+          expect(result.logFields).toEqual({
+            unreadableProfiles: [
+              {
+                index: 2,
+                name: null,
+                reason: expect.stringMatching(/^name: /),
+              },
+            ],
+          });
+        }
+        expect(selected).toEqual([]);
+      });
+
       it("will not select a documented profile the machine does not hold", async () => {
         machineHolding([{ id: "15", name: "Zer0" }]);
 
@@ -1952,6 +2202,42 @@ describe("tool dispatch", () => {
         expect(result.text).toContain("machineProfileId 30");
         expect(result.text).not.toContain("currently has selected");
         expect(deleted).toEqual([]);
+      });
+
+      it("refuses while the list holds an entry it cannot read, and deletes nothing", async () => {
+        // The entry it cannot read carries the same name. The exact id and
+        // the exact name both match the readable copy, so every other gate
+        // would pass, and the user may have meant the other copy.
+        let statusReads = 0;
+        const deleted = machineHolding(
+          [
+            { id: "15", name: "Zer0" },
+            { id: "27", name: "[TEST] mcp upload" },
+            { id: null, name: "[TEST] mcp upload" },
+          ],
+          "15",
+        );
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/system/status", () => {
+            statusReads += 1;
+            return HttpResponse.json([
+              { ...mockMachineStatus, profileId: "15" },
+            ]);
+          }),
+        );
+
+        const result = await handleToolCall("delete_profile", {
+          confirm_name: "[TEST] mcp upload",
+          profile_id: "27",
+        });
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain(
+          "(entry 3, named '[TEST] mcp upload'). One of those could be '27'",
+        );
+        expect(result.text).toContain("Nothing was deleted.");
+        expect(deleted).toEqual([]);
+        // Refused at the lookup, before any other gate reads the machine.
+        expect(statusReads).toBe(0);
       });
 
       it("deletes the profile when the id and the exact name agree", async () => {

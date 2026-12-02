@@ -359,8 +359,9 @@ describe("delete_profile's typed-name confirmation", () => {
  * on a copy nobody chose" look the same from the reply alone.
  */
 describe("picking between profiles that share a name", () => {
-  // `id` optional: a firmware can send profiles without one.
-  let profiles: Array<{ id?: string; name: string }>;
+  // `id` optional: a firmware can send profiles without one. `name` optional
+  // too, for an entry this server cannot read.
+  let profiles: Array<{ id?: string; name?: string }>;
   let selectedIds: string[];
   let deletedIds: string[];
   let definitionReads: string[];
@@ -552,6 +553,47 @@ describe("picking between profiles that share a name", () => {
     expect(second.isError).toBe(true);
     expect(second.text).toContain("no longer on the machine");
     expect(selectedIds).toEqual([]);
+  });
+
+  it("refuses a pick when the list gained an entry it cannot read while the form was open", async () => {
+    // The pick is checked against the list as it is now. An entry with no
+    // readable name could be a third copy, so the pick is no longer a choice
+    // between every copy.
+    const client = await formClient();
+    const first = await call(client, "select_profile", { profile_id: "Zer0" });
+    profiles = [...profiles, { id: "40" }];
+    resetClient({ initialDelayMs: 1 }); // drop the cached profile list
+    const second = await call(
+      client,
+      "select_profile",
+      { profile_id: "Zer0" },
+      pick(first, "25"),
+    );
+    expect(second.isError).toBe(true);
+    expect(second.text).toContain("(entry 4, with no readable name)");
+    expect(second.text).toContain("Nothing was selected.");
+    expect(selectedIds).toEqual([]);
+  });
+
+  it("does not ask which copy while the list holds an entry it cannot read", async () => {
+    // Asking would offer a choice this server would then refuse to act on.
+    profiles = [...profiles, { id: "40" }];
+    const client = await formClient();
+    for (const name of ["select_profile", "delete_profile"]) {
+      const round = await call(client, name, {
+        confirm_name: "Zer0",
+        profile_id: "Zer0",
+      });
+      expect(round.resultType).not.toBe("input_required");
+      expect(round.isError).toBe(true);
+      expect(round.text).toContain("(entry 4, with no readable name)");
+    }
+    expect(selectedIds).toEqual([]);
+    expect(deletedIds).toEqual([]);
+
+    // A read still asks, because it can answer from the copies it can read.
+    const read = await call(client, "get_profile_info", { profile_id: "Zer0" });
+    expect(read.resultType).toBe("input_required");
   });
 
   it("reads the definition of the picked copy, and of no other", async () => {
