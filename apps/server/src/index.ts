@@ -1,4 +1,4 @@
-import { ConfigError, loadServerConfig } from "./config";
+import { ConfigError, describeListenFailure, loadServerConfig } from "./config";
 import { BUN_BODY_LIMIT_BYTES, createFetchHandler } from "./http";
 import { loadProfiles, loadPrompts } from "./loader";
 import { logger } from "./logging";
@@ -45,13 +45,27 @@ for (const report of describeSecurity(security)) {
   logger[report.level](report.event, report.fields);
 }
 
-const server = Bun.serve({
-  fetch: handler.fetch,
-  hostname: config.host,
-  // Bun's default is 128 MiB, on every route. See `BUN_BODY_LIMIT_BYTES`.
-  maxRequestBodySize: BUN_BODY_LIMIT_BYTES,
-  port: config.port,
-});
+function listen() {
+  try {
+    return Bun.serve({
+      fetch: handler.fetch,
+      hostname: config.host,
+      // Bun's default is 128 MiB, on every route. See `BUN_BODY_LIMIT_BYTES`.
+      maxRequestBodySize: BUN_BODY_LIMIT_BYTES,
+      port: config.port,
+    });
+  } catch (error) {
+    // A port that cannot be bound is a startup failure like a bad PORT, so it
+    // gets one record too, not Bun's stack trace. Anything else is a bug and
+    // keeps its stack.
+    const failure = describeListenFailure(error, config);
+    if (!failure) throw error;
+    logger.error("server.listen_failed", failure);
+    process.exit(1);
+  }
+}
+
+const server = listen();
 
 logger.info("server.listening", {
   host: config.host,

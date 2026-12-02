@@ -609,11 +609,17 @@ export function describeSecurity(config: SecurityConfig): SecurityReport[] {
       level: "info",
     });
   } else {
+    // Say what an open endpoint allows, no more and no less. The read tools
+    // all answer. The write tools refuse every call (`writeToolDisabled`), so
+    // "anyone can control the machine" was an overstatement. Nothing before
+    // "Enable OAuth" names a credential, so a new way to authenticate changes
+    // only the advice from there on. `mcpAuth.test.ts` checks that every tool
+    // the scope gate protects is named here.
     reports.push({
       event: "security.unauthenticated",
       fields: {
         message:
-          "WARNING: /mcp is unauthenticated — anyone who can reach this port can control the machine. Enable OAuth before exposing it beyond your LAN (Tailscale Funnel, cloudflared, ngrok): set MCP_PUBLIC_URL, MCP_OAUTH_SECRET and MCP_OAUTH_PASSPHRASE_HASH. This is the only way to authenticate; the shared secret MCP_AUTH_TOKEN was removed in 2.0.0 because no Claude connector could present it.",
+          "WARNING: /mcp is unauthenticated. Anyone who can reach this port can call every read tool: the machine's live status, shot history, profiles, settings (secret values hidden), service log and dial-in guidance. The tools that change the machine (select_profile, upload_profile, delete_profile) refuse every call while /mcp is open. Enable OAuth before you expose the port beyond your LAN (Tailscale Funnel, cloudflared, ngrok): set MCP_PUBLIC_URL, MCP_OAUTH_SECRET and MCP_OAUTH_PASSPHRASE_HASH. This is the only way to authenticate; the shared secret MCP_AUTH_TOKEN was removed in 2.0.0 because no Claude connector could present it.",
         mode: "none",
       },
       level: "warn",

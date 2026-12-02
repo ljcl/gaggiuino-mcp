@@ -17,6 +17,7 @@ import {
   TEST_OAUTH_ENV,
   TEST_PASSPHRASE_HASH,
 } from "./oauth/__fixtures__";
+import { PROTECTED_TOOLS } from "./oauth/scopeGate";
 import { signToken } from "./oauth/tokens";
 
 const OPEN: SecurityConfig = { allowedHosts: [], allowedOrigins: [] };
@@ -760,6 +761,29 @@ describe("describeSecurity", () => {
     ]) {
       expect(String(entry?.fields.message)).toContain(name);
     }
+  });
+
+  it("says an open endpoint reads the machine and cannot change it", async () => {
+    // Without a credential the write tools refuse every call
+    // (`writeToolDisabled`), so "anyone can control the machine" overstated
+    // the risk. The warning says what is true, as the annotations must.
+    const message = String(
+      report(OPEN, "security.unauthenticated")?.fields.message,
+    );
+    expect(message).not.toMatch(/control the machine/i);
+    expect(message).toContain("every read tool");
+    expect(message).toContain("refuse every call");
+  });
+
+  it("names every tool the scope gate protects", async () => {
+    // The list is prose, so nothing else keeps it complete. A new write tool
+    // joins PROTECTED_TOOLS on its own, and this fails until the warning
+    // names it too.
+    const message = String(
+      report(OPEN, "security.unauthenticated")?.fields.message,
+    );
+    expect(PROTECTED_TOOLS.size).toBeGreaterThan(0);
+    for (const name of PROTECTED_TOOLS) expect(message).toContain(name);
   });
 
   it("says the removed shared secret is not an alternative", async () => {

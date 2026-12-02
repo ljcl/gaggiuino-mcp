@@ -2760,6 +2760,11 @@ server configured at all — as a single check on `oauth`.
 That state must stay an `isError`: a 401 pointing at metadata that does not
 exist produces Anthropic's documented "Couldn't reach the MCP server."
 
+The startup warning for that state, `security.unauthenticated`, says what an
+open `/mcp` allows: every read tool answers, and the write tools refuse every
+call. It used to say anyone could control the machine, which overstated the
+risk. `mcpAuth.test.ts` checks that it names every tool in `PROTECTED_TOOLS`.
+
 ### Logging, health, and startup validation
 
 `logging.ts` writes one JSON object per line to stderr, each with an `event`
@@ -2864,6 +2869,17 @@ without anyone deciding it should be public.
 names the offending variable. Unvalidated, a bad `PORT` binds NaN and a missing
 `http://` in `GAGGIUINO_URL` surfaces much later as a failed fetch blamed on
 the machine being offline.
+
+A port that cannot be bound gets the same treatment. Uncaught, `Bun.serve`
+prints a source excerpt and a stack trace, and a log pipeline that filters on
+`event` shows nothing. `index.ts` catches the error, logs `server.listen_failed`
+with `code`, `host` and `port`, and exits 1. `describeListenFailure` in
+`config.ts` builds the record, and its message names `HOST` and `PORT` with
+their values. It knows a bind failure by Bun's marks, `syscall: "listen"` and a
+string `code`, and returns `undefined` for any other error, so a bug keeps its
+stack. `config.test.ts` checks those marks against the real `Bun.serve`, and
+`index.test.ts` starts `index.ts` on a port that is already held. Both run in
+the Bun pass only.
 
 ## Backlog and issue tracking
 
