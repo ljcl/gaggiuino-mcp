@@ -1,4 +1,4 @@
-import { londiniumShot33 } from "@gaggiuino/shot-graph/fixtures";
+import { collapseShot, londiniumShot33 } from "@gaggiuino/shot-graph/fixtures";
 import { extractMeta, toChartData } from "@gaggiuino/shot-graph/normalize";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,6 @@ import {
   mockShotData,
   mockShotWithTimeStop,
 } from "./__fixtures__/api-responses";
-import { mockShotWithCollapse } from "./__fixtures__/pressureSeries";
 import { extractOutcomeMetrics, formatOutcomeMetrics } from "./analysis";
 import { getClient, resetClient, ShotDataSchema } from "./client";
 import { TEST_PASSPHRASE_HASH } from "./oauth/__fixtures__";
@@ -165,7 +164,7 @@ describe("tool dispatch", () => {
     });
 
     describe("pressure-collapse events", () => {
-      /** The sentence events.test.ts pins for this fall. */
+      /** The sentence collapse.test.ts pins for this fall. */
       const COLLAPSE =
         "pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar";
 
@@ -188,7 +187,7 @@ describe("tool dispatch", () => {
       it("names each event, with its phase, in the text", async () => {
         // The tool says it is the only call needed for "how was my last
         // shot". A shot where the pressure collapsed has to say so here.
-        latestShotIs(mockShotWithCollapse);
+        latestShotIs(collapseShot);
         const result = await handleToolCall("get_latest_shot_id", {});
 
         expect(result.text).toContain(
@@ -201,7 +200,7 @@ describe("tool dispatch", () => {
       });
 
       it("reports the events get_shot_data lists, in the same words", async () => {
-        latestShotIs(mockShotWithCollapse);
+        latestShotIs(collapseShot);
         const latest = await handleToolCall("get_latest_shot_id", {});
         const detail = await handleToolCall("get_shot_data", {
           shot_id: "44",
@@ -214,17 +213,17 @@ describe("tool dispatch", () => {
       it("keeps the events out of the structured content", async () => {
         // A structured events field would change the advertised output
         // schema, and with it every host's permission grant for this tool.
-        latestShotIs(mockShotWithCollapse);
+        latestShotIs(collapseShot);
         const result = await handleToolCall("get_latest_shot_id", {});
 
         expect(result.structuredContent).toEqual({
           shotId: "44",
-          summary: extractOutcomeMetrics(mockShotWithCollapse),
+          summary: extractOutcomeMetrics(collapseShot),
         });
       });
 
       it("costs no extra request: the latest id, then one shot", async () => {
-        const requests = latestShotIs(mockShotWithCollapse);
+        const requests = latestShotIs(collapseShot);
         await handleToolCall("get_latest_shot_id", {});
 
         expect(requests).toEqual({ latest: 1, shot: 1 });
@@ -246,8 +245,8 @@ describe("tool dispatch", () => {
         // get_shot_data has no breakdown to list an event under for such a
         // shot. Reporting one here would send the model to a breakdown that
         // says the phases are not available and shows no event.
-        const { phases: _, ...profile } = mockShotWithCollapse.profile;
-        const shot = { ...mockShotWithCollapse, profile };
+        const { phases: _, ...profile } = collapseShot.profile;
+        const shot = { ...collapseShot, profile };
         latestShotIs(shot);
         const result = await handleToolCall("get_latest_shot_id", {});
 
@@ -342,7 +341,7 @@ describe("tool dispatch", () => {
           HttpResponse.json([{ lastShotId: "44" }]),
         ),
         http.get("http://gaggiuino.local/api/shots/44", () =>
-          HttpResponse.json([mockShotWithCollapse]),
+          HttpResponse.json([collapseShot]),
         ),
       );
       const result = await handleToolCall("list_recent_shots", { limit: 1 });

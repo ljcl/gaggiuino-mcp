@@ -1,10 +1,7 @@
-import {
-  londiniumShot32,
-  londiniumShot33,
-} from "@gaggiuino/shot-graph/fixtures";
 import { describe, expect, it } from "vitest";
+import { londiniumShot32, londiniumShot33 } from "./__fixtures__/chart-data";
 import { flat, series } from "./__fixtures__/pressureSeries";
-import { describePressureCollapse, detectPressureCollapses } from "./events";
+import { describePressureCollapse, detectPressureCollapses } from "./collapse";
 
 /** Raw x10 units, with the sample times stated rather than derived. */
 function atTimes(

@@ -1,13 +1,16 @@
-import { findFirstDrip } from "@gaggiuino/shot-graph/firstDrip";
-import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
-import { z } from "zod";
-import { type ShotData } from "./client";
 import {
   describePressureCollapse,
   detectPressureCollapses,
   type PressureCollapse,
-} from "./events";
-import { type PairedSample, pairedSamples } from "./normalize";
+} from "@gaggiuino/shot-graph/collapse";
+import { findFirstDrip } from "@gaggiuino/shot-graph/firstDrip";
+import {
+  type PairedSample,
+  pairedSamples,
+} from "@gaggiuino/shot-graph/pairing";
+import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
+import { z } from "zod";
+import { type ShotData } from "./client";
 
 function getLastNormalized(values: number[], fieldName: string): number {
   const last = values.at(-1);

@@ -1,3 +1,4 @@
+import { describePressureCollapse, type PressureCollapse } from "./collapse";
 import { METRICS } from "./constants";
 import { type Annotation, type ShotMeta } from "./types";
 
@@ -8,6 +9,12 @@ export interface ShotContextInput {
   comparisonAnnotations?: readonly Annotation[];
   /** Series keys the user has toggled off in the legend. */
   hidden: ReadonlySet<string>;
+  /**
+   * The primary shot's pressure falls, which the time view shades. Each is
+   * named in the sentence the server's tool text uses, so the model can match
+   * a band on screen to an event it has read.
+   */
+  collapses?: readonly PressureCollapse[];
   /**
    * Which view is on screen. Without it the model is told "series currently
    * plotted: pressure, flow…" while the user is looking at a plot where flow is
@@ -52,6 +59,7 @@ export function buildShotContextSummary({
   comparison,
   comparisonAnnotations = [],
   hidden,
+  collapses = [],
   view = "timeline",
 }: ShotContextInput): string {
   const lines = [
@@ -94,6 +102,12 @@ export function buildShotContextSummary({
   if (hiddenMetrics.length > 0 && visible.length > 0) {
     lines.push(
       `Hidden by the user: ${hiddenMetrics.map(({ label }) => label.toLowerCase()).join(", ")}.`,
+    );
+  }
+
+  if (collapses.length > 0) {
+    lines.push(
+      `Shaded on the chart for shot #${primary.id}: ${collapses.map(describePressureCollapse).join("; ")}.`,
     );
   }
 

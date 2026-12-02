@@ -2,14 +2,17 @@
  * Target pairing: a measured series read beside the series the profile set for
  * it.
  *
- * The wire scaling this pairing undoes lives in `@gaggiuino/shot-graph/scaling`,
- * which the chart imports too, so the server and the chart cannot disagree
- * about which fields are scaled. This module stays in `apps/server` because
- * only the server pairs series today: the collapse detector and the deviation
- * metrics.
+ * The server and the chart both import this module
+ * (`@gaggiuino/shot-graph/pairing`). The collapse detector in `./collapse`
+ * reads a shot through it, and so do the server's deviation metrics, so the
+ * two cannot disagree about what a sample is.
+ *
+ * This module imports only `./scaling`. The server's Docker image copies the
+ * files it needs out of the package, and anything else this imported would be
+ * missing there.
  */
 
-import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
+import { normalizeValue } from "./scaling";
 
 /** The quantities a profile sets a target for, and the field for each target. */
 const TARGET_FIELD = {
@@ -20,7 +23,7 @@ const TARGET_FIELD = {
 type TargetedQuantity = keyof typeof TARGET_FIELD;
 
 /** The series `pairedSamples` reads. A shot record's datapoints satisfy it. */
-type TargetedSeries = {
+export type TargetedSeries = {
   readonly [F in
     | "timeInShot"
     | TargetedQuantity

@@ -4,6 +4,7 @@
  * Every conversion goes through `normalizeValue` from `./scaling`, the function
  * the server uses too. This module divides nothing by itself.
  */
+import { detectPressureCollapses, type PressureCollapse } from "./collapse";
 import { findFirstDrip } from "./firstDrip";
 import { normalizeValue, type ScaledField } from "./scaling";
 import {
@@ -151,4 +152,19 @@ export function extractAnnotations(shot: ShotData): Annotation[] {
   }
 
   return annotations;
+}
+
+/**
+ * The pressure collapses the chart shades, one band each.
+ *
+ * They come from the detector the server runs, in `./collapse`, so a band sits
+ * where the tool text says the fall was. A profile that names no phases gets
+ * none. The server reports events phase by phase, so it reports none for such a
+ * shot, and a band the text never mentions is a fall the model cannot explain.
+ * `apps/server/src/analysis.test.ts` asserts the chart and the server report
+ * the same falls.
+ */
+export function extractCollapses(shot: ShotData): PressureCollapse[] {
+  if ((shot.profile.phases ?? []).length === 0) return [];
+  return detectPressureCollapses(shot.datapoints);
 }

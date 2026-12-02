@@ -16,7 +16,9 @@ import { describeChart } from "./a11y";
 import { renderAnnotations } from "./annotations";
 import { ChartLegend } from "./ChartLegend";
 import { ChartTooltip } from "./ChartTooltip";
+import { type PressureCollapse } from "./collapse";
 import {
+  COLLAPSE_BAND_CLASS,
   COLORS,
   COMPARISON_SERIES,
   DEFAULT_HIDDEN_SERIES,
@@ -43,6 +45,8 @@ interface ShotGraphProps {
   comparisonMeta?: ShotMeta;
   /** Labeled spans from the profile; see `derivePhaseRegions`. */
   phases?: PhaseRegion[];
+  /** The primary shot's pressure falls; see `extractCollapses`. */
+  collapses?: PressureCollapse[];
   annotations?: Annotation[];
   comparisonAnnotations?: Annotation[];
   onRequestCompare?: () => void;
@@ -75,11 +79,15 @@ interface ShotGraphProps {
  */
 const MIN_LABELLED_PHASE_WIDTH = 0.08;
 
+/** How strongly a collapse band tints the plot behind it. */
+const COLLAPSE_BAND_OPACITY = 0.15;
+
 export function ShotGraph({
   data,
   primaryMeta,
   comparisonMeta,
   phases,
+  collapses,
   annotations,
   comparisonAnnotations,
   onRequestCompare,
@@ -138,13 +146,14 @@ export function ShotGraph({
     () =>
       describeChart({
         annotations,
+        collapses,
         comparison: comparisonMeta,
         data,
         hidden,
         phases,
         primary: primaryMeta,
       }),
-    [annotations, comparisonMeta, data, hidden, phases, primaryMeta],
+    [annotations, collapses, comparisonMeta, data, hidden, phases, primaryMeta],
   );
 
   const showTemperature = show("temperature") || show("temperatureCmp");
@@ -393,6 +402,27 @@ export function ShotGraph({
               strokeDasharray={FURNITURE_DASH}
               strokeWidth={0.5}
               x={phase.start}
+              yAxisId="left"
+            />
+          ))}
+
+          {/*
+            Pressure collapses: a band over each fall the server reports. It
+            has a fill and no stroke, so the Chart accessibility story has no
+            new stroke to measure. Like the phases, it marks a span of the
+            shot rather than a reading, so it stays when a series is hidden.
+            Only the primary shot's falls are drawn: one band colour for two
+            shots could not say which shot fell.
+          */}
+          {collapses?.map((collapse) => (
+            <ReferenceArea
+              className={COLLAPSE_BAND_CLASS}
+              fill={COLORS.pressure}
+              fillOpacity={COLLAPSE_BAND_OPACITY}
+              key={`collapse-${collapse.startSec}`}
+              stroke="none"
+              x1={collapse.startSec}
+              x2={collapse.endSec}
               yAxisId="left"
             />
           ))}

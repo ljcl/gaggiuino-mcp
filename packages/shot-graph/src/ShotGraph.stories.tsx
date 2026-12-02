@@ -11,18 +11,27 @@ import { type Meta, type StoryObj } from "@storybook/react";
 import { useState } from "react";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import {
+  collapseShot,
   emptyShot,
   londiniumShot32,
   londiniumShot33,
   quickShot,
   singleSampleShot,
 } from "./__fixtures__/chart-data";
+import { describePressureCollapse } from "./collapse";
 import {
+  COLLAPSE_BAND_CLASS,
+  COLORS,
   COMPARISON_SERIES,
   DEFAULT_HIDDEN_SERIES,
   PHASE_LABEL_CLASS,
 } from "./constants";
-import { extractAnnotations, extractMeta, toChartData } from "./normalize";
+import {
+  extractAnnotations,
+  extractCollapses,
+  extractMeta,
+  toChartData,
+} from "./normalize";
 import { derivePhaseRegions } from "./phases";
 import { ShotGraph } from "./ShotGraph";
 
@@ -178,6 +187,75 @@ export const PhaseRegions: Story = {
       "Flow",
       "Pressure",
     ]);
+  },
+};
+
+/**
+ * The x coordinate of every point a line passes through, in order.
+ *
+ * Recharts writes each segment of a line as one path command that ends on a
+ * data point (`M` for the first, `C` for each curve after it). The last two
+ * numbers of each command are that point.
+ */
+function curvePointXs(curve: SVGPathElement): number[] {
+  const commands = curve.getAttribute("d")?.match(/[MLC][^MLCZ]*/g) ?? [];
+  return commands.map((command) => {
+    const numbers = command.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi) ?? [];
+    return Number(numbers.at(-2));
+  });
+}
+
+/**
+ * A synthetic collapse, shaded where the server says it was. `get_shot_data`
+ * reports this shot's fall as "pressure fell 3.0 bar in 0.7s from 11.1s", so
+ * the band's left edge sits on the 11.1 s sample and its right edge on the
+ * 11.8 s one. The play function finds both edges on the pressure line itself.
+ */
+export const CollapseBand: Story = {
+  args: {
+    annotations: extractAnnotations(collapseShot),
+    collapses: extractCollapses(collapseShot),
+    data: toChartData(collapseShot),
+    phases: derivePhaseRegions(collapseShot),
+    primaryMeta: extractMeta(collapseShot),
+  },
+  play: async ({ canvasElement }) => {
+    const collapses = extractCollapses(collapseShot);
+    // The sentence the server's tool text carries for this shot.
+    await expect(collapses.map(describePressureCollapse)).toEqual([
+      "pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar",
+    ]);
+
+    const band = await waitFor(() => {
+      const found = canvasElement.querySelectorAll<SVGGraphicsElement>(
+        `.${COLLAPSE_BAND_CLASS} .recharts-reference-area-rect`,
+      );
+      if (found.length === 0) throw new Error("No collapse band has rendered");
+      return Array.from(found);
+    });
+    await expect(band).toHaveLength(1);
+
+    const pressure = canvasElement.querySelector<SVGPathElement>(
+      `.recharts-line-curve[stroke="${COLORS.pressure}"]`,
+    );
+    if (!pressure) throw new Error("The pressure line has not rendered");
+    const xs = curvePointXs(pressure);
+    const times = toChartData(collapseShot).map((point) => point.time);
+    await expect(xs).toHaveLength(times.length);
+
+    const box = band[0]?.getBBox();
+    await expect(box?.x).toBeCloseTo(xs[times.indexOf(11.1)] ?? Number.NaN, 1);
+    await expect((box?.x ?? 0) + (box?.width ?? 0)).toBeCloseTo(
+      xs[times.indexOf(11.8)] ?? Number.NaN,
+      1,
+    );
+
+    // The narration names the band it can see, in seconds.
+    await expect(
+      await within(canvasElement).findByText(
+        /Shaded band where pressure fell while its target held: 3 bar from 11\.1 to 11\.8 seconds/,
+      ),
+    ).toBeInTheDocument();
   },
 };
 

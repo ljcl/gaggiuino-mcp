@@ -1,6 +1,3 @@
-import { type ShotData } from "./client";
-import { type PairedSample, pairedSamples } from "./normalize";
-
 /**
  * Measured extraction events, detected from a shot's own datapoints.
  *
@@ -9,7 +6,22 @@ import { type PairedSample, pairedSamples } from "./normalize";
  * model has `get_dial_in_guidance` in context to interpret it. "Possible
  * channeling" is a judgement; "pressure fell 2.3 bar in 0.6s while the target
  * held at 9.0 bar" is an observation. Only the second belongs here.
+ *
+ * The server and the chart both import this module
+ * (`@gaggiuino/shot-graph/collapse`). The server reports each event in its tool
+ * text, and the chart shades each one as a band. One detector means the band
+ * sits where the text says the fall was. `apps/server/src/analysis.test.ts`
+ * asserts the two agree.
+ *
+ * This module imports only `./pairing`, which imports only `./scaling`. The
+ * server's Docker image copies those three files out of the package, and
+ * anything else they imported would be missing there.
  */
+import {
+  type PairedSample,
+  pairedSamples,
+  type TargetedSeries,
+} from "./pairing";
 
 /**
  * How fast pressure must fall, sustained, to count as a collapse rather than
@@ -315,7 +327,7 @@ function measureFall(
 }
 
 export function detectPressureCollapses(
-  datapoints: ShotData["datapoints"],
+  datapoints: TargetedSeries,
 ): PressureCollapse[] {
   const samples = pairedSamples(datapoints, "pressure");
   const windows = mergeOverlapping(findFallingWindows(samples));

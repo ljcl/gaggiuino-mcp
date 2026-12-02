@@ -73,6 +73,33 @@ describe("describeChart", () => {
     expect(desc).toContain("Marked points: Peak 9.1 bar.");
   });
 
+  it("names each shaded collapse band, with its span and its target", () => {
+    const { desc } = describeChart({
+      collapses: [
+        { dropBar: 3, endSec: 11.8, startSec: 11.1, targetBar: 9 },
+        { dropBar: 2.4, endSec: 20.5, startSec: 19.9, targetBar: 8.6 },
+      ],
+      data: DATA,
+      primary: PRIMARY,
+    });
+    expect(desc).toContain(
+      "Shaded bands where pressure fell while its target held: " +
+        "3 bar from 11.1 to 11.8 seconds, against 9 bar; " +
+        "2.4 bar from 19.9 to 20.5 seconds, against 8.6 bar.",
+    );
+  });
+
+  it("says band, not bands, for one, and nothing when none is drawn", () => {
+    const one = describeChart({
+      collapses: [{ dropBar: 3, endSec: 11.8, startSec: 11.1, targetBar: 9 }],
+      data: DATA,
+      primary: PRIMARY,
+    });
+    expect(one.desc).toContain("Shaded band where pressure fell");
+    const none = describeChart({ collapses: [], data: DATA, primary: PRIMARY });
+    expect(none.desc).not.toContain("Shaded");
+  });
+
   // The comparison is the reason someone opens this chart twice; a description
   // that renders the overlay but never says which shot won is not much use.
   it("states the direction of the comparison, not just both numbers", () => {

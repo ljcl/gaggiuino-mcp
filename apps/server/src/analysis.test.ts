@@ -1,9 +1,12 @@
+import { describePressureCollapse } from "@gaggiuino/shot-graph/collapse";
 import {
+  collapseShot,
   londiniumShot32,
   londiniumShot33,
 } from "@gaggiuino/shot-graph/fixtures";
 import {
   extractAnnotations,
+  extractCollapses,
   extractMeta,
 } from "@gaggiuino/shot-graph/normalize";
 import { derivePhaseRegions } from "@gaggiuino/shot-graph/phases";
@@ -21,6 +24,7 @@ import {
   formatShotLine,
   formatShotSummary,
   generateShotSummary,
+  shotEvents,
 } from "./analysis";
 import { type ShotData, ShotDataSchema } from "./client";
 
@@ -641,7 +645,7 @@ describe("phase segmentation agrees with the chart", () => {
     expect(all).toHaveLength(1);
     expect(summary.phases[1]?.events).toEqual(all);
     // Exact, not a pattern: a pattern of digits passes a wrong number. The
-    // numbers are the measured fall; events.test.ts says how they are formed.
+    // numbers are the measured fall; collapse.test.ts says how they are formed.
     expect(all[0]).toBe(
       "pressure fell 3.0 bar in 0.7s from 11.4s while the target held at 9.0 bar",
     );
@@ -659,6 +663,88 @@ describe("phase segmentation agrees with the chart", () => {
     expect(formatShotSummary(summary)).toContain(
       "Not available: this shot's profile does not name any phases.",
     );
+  });
+});
+
+/**
+ * Two falls, one in each phase of a two-phase profile. Raw x10 units, at the
+ * machine's ~0.15 s cadence. The flow target switches off at sample 16, between
+ * the falls, so that is the only phase boundary.
+ */
+const twoPhaseFalls = (() => {
+  const pressure = [
+    ...Array<number>(8).fill(9),
+    ...[8.4, 7.6, 6.8, 6.2],
+    ...Array<number>(8).fill(6),
+    ...[5.4, 4.6, 3.8, 3.2],
+    ...Array<number>(8).fill(3),
+  ];
+  return {
+    id: "45",
+    duration: Math.round((10 + (pressure.length - 1) * 0.15) * 10),
+    datapoints: {
+      timeInShot: pressure.map((_, i) => Math.round((10 + i * 0.15) * 10)),
+      pressure: pressure.map((v) => Math.round(v * 10)),
+      targetPressure: pressure.map(() => 90),
+      targetPumpFlow: pressure.map((_, i) => (i < 16 ? 20 : 0)),
+      pumpFlow: pressure.map(() => 20),
+      shotWeight: pressure.map((_, i) => i * 10),
+    },
+    profile: {
+      name: "Two falls",
+      phases: [{ type: "FLOW" }, { type: "PRESSURE" }],
+    },
+  };
+})();
+
+/**
+ * The chart shades a band over each pressure fall, and the server reports each
+ * fall in its tool text. Both sides run `@gaggiuino/shot-graph/collapse`, but
+ * each side decides which falls it shows. The server reports a fall under the
+ * phase it began in. The chart draws none for a profile that names no phases.
+ * These tests fail when either side changes that rule alone, or measures a fall
+ * some other way: the band and the event must read as the same sentence.
+ */
+describe("collapse bands agree with the chart", () => {
+  const shots = [
+    ...capturedShots,
+    ["a synthetic collapse", collapseShot],
+    ["a fall in each phase", twoPhaseFalls],
+    [
+      "a collapse on a profile that names no phases",
+      { ...collapseShot, profile: { name: "Manual" } },
+    ],
+  ] as const;
+
+  for (const [name, shot] of shots) {
+    it(`${name}: one band for each event the server reports`, () => {
+      const { phases } = generateShotSummary(ShotDataSchema.parse(shot));
+
+      expect(extractCollapses(shot).map(describePressureCollapse)).toEqual(
+        phases.flatMap((phase) => phase.events),
+      );
+    });
+  }
+
+  it("draws the synthetic collapse at the times the server reports", () => {
+    const summary = generateShotSummary(ShotDataSchema.parse(collapseShot));
+
+    expect(shotEvents(summary)).toEqual([
+      "Phase 2 (PRESSURE): pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar",
+    ]);
+    // The band's edges, exactly: 11.1 s, and 0.7 s later.
+    expect(
+      extractCollapses(collapseShot).map(({ endSec, startSec }) => [
+        startSec,
+        endSec,
+      ]),
+    ).toEqual([[11.1, 11.8]]);
+  });
+
+  it("reports a fall in each phase, so a phase filter on either side shows", () => {
+    const summary = generateShotSummary(ShotDataSchema.parse(twoPhaseFalls));
+
+    expect(summary.phases.map((phase) => phase.events.length)).toEqual([1, 1]);
   });
 });
 

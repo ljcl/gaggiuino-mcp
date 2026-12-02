@@ -9,8 +9,12 @@ import {
 } from "@gaggiuino/ui/fake-app";
 import { type Meta, type StoryObj } from "@storybook/react";
 import { expect, userEvent, waitFor, within } from "storybook/test";
-import { londiniumShot32, londiniumShot33 } from "./__fixtures__/chart-data";
-import { requireSeries } from "./constants";
+import {
+  collapseShot,
+  londiniumShot32,
+  londiniumShot33,
+} from "./__fixtures__/chart-data";
+import { COLLAPSE_BAND_CLASS, requireSeries } from "./constants";
 import { ShotGraphApp } from "./ShotGraphApp";
 import { type ShotData } from "./types";
 
@@ -855,5 +859,37 @@ export const MobileLegendHidesBothShots: Story = {
     );
     await expect(isDrawn(canvasElement, "pressure")).toBe(false);
     await expect(isDrawn(canvasElement, "pumpFlow")).toBe(true);
+  },
+};
+
+/**
+ * A shot whose pressure collapsed. The app shades the fall on the time chart
+ * and tells the model which band it drew, in the sentence the tool text uses.
+ * The pressure-against-flow view draws no band, so its summary names none.
+ */
+export const CollapseBandInApp: Story = {
+  ...hosted({
+    toolInput: { shot_id: "44" },
+    tools: { get_shot_raw_json: () => jsonResult(collapseShot) },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    const band = `.${COLLAPSE_BAND_CLASS} .recharts-reference-area-rect`;
+
+    await waitFor(() =>
+      expect(canvasElement.querySelectorAll(band)).toHaveLength(1),
+    );
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1));
+    await expect(contextUpdates(fake)[0]).toContain(
+      "Shaded on the chart for shot #44: pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar.",
+    );
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Show pressure against flow" }),
+    );
+    await waitFor(() => expect(contextUpdates(fake)).toHaveLength(2));
+    await expect(contextUpdates(fake)[1]).not.toContain("Shaded");
+    await expect(canvasElement.querySelectorAll(band)).toHaveLength(0);
   },
 };

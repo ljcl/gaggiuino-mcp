@@ -1,10 +1,10 @@
+import { collapseShot } from "@gaggiuino/shot-graph/fixtures";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   FAKE_SHOT_ID_BASE,
   routeFakeMachine,
 } from "./__fixtures__/fakeMachine";
-import { mockShotWithCollapse } from "./__fixtures__/pressureSeries";
 import { getMachineUrl, resetClient } from "./client";
 import { handleToolCall, TOOLS } from "./server";
 import { mockServer } from "./test-setup";
@@ -164,10 +164,10 @@ interface Scenario {
 function serveCollapseShot(): void {
   mockServer.use(
     http.get(`${getMachineUrl()}/api/shots/latest`, () =>
-      HttpResponse.json([{ lastShotId: mockShotWithCollapse.id }]),
+      HttpResponse.json([{ lastShotId: collapseShot.id }]),
     ),
-    http.get(`${getMachineUrl()}/api/shots/${mockShotWithCollapse.id}`, () =>
-      HttpResponse.json([mockShotWithCollapse]),
+    http.get(`${getMachineUrl()}/api/shots/${collapseShot.id}`, () =>
+      HttpResponse.json([collapseShot]),
     ),
   );
 }
@@ -187,7 +187,7 @@ const SCENARIOS: Record<string, Scenario[]> = {
   get_shot_data: [
     { args: { shot_id: String(FAKE_SHOT_ID_BASE + 33) } },
     {
-      args: { shot_id: mockShotWithCollapse.id },
+      args: { shot_id: collapseShot.id },
       mount: serveCollapseShot,
     },
   ],

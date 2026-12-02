@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pairedSamples } from "./normalize";
+import { pairedSamples } from "./pairing";
 
 describe("pairedSamples", () => {
   it("pairs a reading with its target, in real units", () => {

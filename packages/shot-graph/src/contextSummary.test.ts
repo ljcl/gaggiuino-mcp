@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { londiniumShot33 } from "./__fixtures__/chart-data";
+import { collapseShot, londiniumShot33 } from "./__fixtures__/chart-data";
 import { buildShotContextSummary } from "./contextSummary";
-import { extractAnnotations, extractMeta } from "./normalize";
+import { extractAnnotations, extractCollapses, extractMeta } from "./normalize";
 import { type Annotation, type ShotMeta } from "./types";
 
 const primary: ShotMeta = {
@@ -132,6 +132,30 @@ describe("buildShotContextSummary", () => {
     expect(summary).toContain("The user has hidden every series.");
     expect(summary).not.toContain("Hidden by the user");
   });
+
+  it("names each shaded fall in the sentence the tool text uses", () => {
+    // The model has read this sentence in the view_shot_graph text, so the
+    // same words let it match the band on screen to the event.
+    const summary = buildShotContextSummary({
+      annotations: extractAnnotations(collapseShot),
+      collapses: extractCollapses(collapseShot),
+      hidden: NONE_HIDDEN,
+      primary: extractMeta(collapseShot),
+    });
+    expect(summary).toContain(
+      "Shaded on the chart for shot #44: pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar.",
+    );
+  });
+
+  it("says nothing about shading when no fall is drawn", () => {
+    const summary = buildShotContextSummary({
+      annotations,
+      collapses: [],
+      hidden: NONE_HIDDEN,
+      primary,
+    });
+    expect(summary).not.toContain("Shaded");
+  });
 });
 
 /**
@@ -161,6 +185,17 @@ describe("buildShotContextSummary on the pressure-against-flow plot", () => {
     });
     expect(summary).not.toContain("Series currently plotted");
     expect(summary).not.toContain("Hidden by the user");
+  });
+
+  it("names no shaded fall, because this view draws no bands", () => {
+    const summary = buildShotContextSummary({
+      annotations,
+      collapses: extractCollapses(collapseShot),
+      hidden: new Set(),
+      primary,
+      view: "pressureFlow",
+    });
+    expect(summary).not.toContain("Shaded");
   });
 
   it("still reports the shot, and the comparison overlaid on it", () => {

@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { londiniumShot32, londiniumShot33 } from "./__fixtures__/chart-data";
-import { extractAnnotations, extractMeta, toChartData } from "./normalize";
+import {
+  collapseShot,
+  londiniumShot32,
+  londiniumShot33,
+} from "./__fixtures__/chart-data";
+import { detectPressureCollapses } from "./collapse";
+import {
+  extractAnnotations,
+  extractCollapses,
+  extractMeta,
+  toChartData,
+} from "./normalize";
 import { type ShotData, type ShotDatapoints } from "./types";
 
 /**
@@ -328,5 +338,41 @@ describe("extractAnnotations", () => {
       "firstDrip",
       "peakPressure",
     ]);
+  });
+});
+
+describe("extractCollapses", () => {
+  it("bands each fall the detector measures", () => {
+    // The band runs from where the fall began to its lowest reading, the span
+    // the server's sentence gives as "in 0.7s from 11.1s".
+    expect(extractCollapses(collapseShot)).toEqual([
+      { dropBar: 3, endSec: 11.8, startSec: 11.1, targetBar: 9 },
+    ]);
+  });
+
+  it("bands nothing on a profile that names no phases", () => {
+    // The detector still finds the fall. The server reports events phase by
+    // phase, so it reports none here, and the chart must not draw one either.
+    const manual = { ...collapseShot, profile: { name: "Manual" } };
+    expect(detectPressureCollapses(manual.datapoints)).toHaveLength(1);
+    expect(extractCollapses(manual)).toEqual([]);
+    expect(extractCollapses({ ...manual, profile: { phases: [] } })).toEqual(
+      [],
+    );
+  });
+
+  it("bands nothing on the real captures", () => {
+    expect(extractCollapses(londiniumShot33)).toEqual([]);
+    expect(extractCollapses(londiniumShot32)).toEqual([]);
+  });
+
+  it("puts each band edge on a sample the chart plots", () => {
+    // The time axis is categorical, so a band edge that is not one of the
+    // chart's own times has no position and the band is dropped.
+    const times = toChartData(collapseShot).map((point) => point.time);
+    for (const { endSec, startSec } of extractCollapses(collapseShot)) {
+      expect(times).toContain(startSec);
+      expect(times).toContain(endSec);
+    }
   });
 });

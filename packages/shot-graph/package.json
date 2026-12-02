@@ -6,9 +6,11 @@
   "exports": {
     "./global.css": "./src/global.css",
     "./app.html": "./dist/app.html",
+    "./collapse": "./src/collapse.ts",
     "./firstDrip": "./src/firstDrip.ts",
     "./fixtures": "./src/__fixtures__/chart-data.ts",
     "./normalize": "./src/normalize.ts",
+    "./pairing": "./src/pairing.ts",
     "./phases": "./src/phases.ts",
     "./scaling": "./src/scaling.ts"
   },

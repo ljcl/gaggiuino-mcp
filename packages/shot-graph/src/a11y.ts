@@ -1,3 +1,4 @@
+import { type PressureCollapse } from "./collapse";
 import { METRICS } from "./constants";
 import {
   type Annotation,
@@ -27,6 +28,8 @@ export interface ChartDescriptionInput {
   hidden?: ReadonlySet<string>;
   /** Profile phases, so the narration can say where the shot changed gear. */
   phases?: PhaseRegion[];
+  /** The pressure falls the chart shades, so the narration names each band. */
+  collapses?: readonly PressureCollapse[];
 }
 
 export interface ChartDescription {
@@ -62,6 +65,7 @@ function joinPhrase(parts: string[]): string {
 
 export function describeChart({
   annotations,
+  collapses,
   comparison,
   data,
   hidden,
@@ -95,6 +99,19 @@ export function describeChart({
             `${p.label.toLowerCase()} from ${round(p.start, 0)} to ${round(p.end, 0)} seconds`,
         )
         .join("; ")}.`,
+    );
+  }
+
+  if (collapses && collapses.length > 0) {
+    sentences.push(
+      `Shaded ${collapses.length === 1 ? "band" : "bands"} where pressure ` +
+        `fell while its target held: ${collapses
+          .map(
+            (c) =>
+              `${round(c.dropBar)} bar from ${round(c.startSec)} to ` +
+              `${round(c.endSec)} seconds, against ${round(c.targetBar)} bar`,
+          )
+          .join("; ")}.`,
     );
   }
 
@@ -157,9 +174,8 @@ function describeDelta(delta: number, unit: string): string {
  * Deliberately **not** a claim about the loop doubling back. That is the reading
  * a sighted viewer is most likely to draw from the shape, and it is not one this
  * function measures — a "the trace doubles back" sentence would need a threshold
- * on what counts, which is the kind of unearned judgement `apps/server`'s
- * `events.ts` exists to keep out of this codebase: report what was measured,
- * never what it means.
+ * on what counts, which is the kind of unearned judgement `./collapse` exists
+ * to keep out of this codebase: report what was measured, never what it means.
  */
 export function describePressureFlowPlot({
   comparison,

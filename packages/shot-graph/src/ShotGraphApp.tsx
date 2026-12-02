@@ -23,11 +23,17 @@ import {
 import { type App as McpApp } from "@modelcontextprotocol/ext-apps";
 import { type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { useCallback, useMemo, useState } from "react";
+import { type PressureCollapse } from "./collapse";
 import { DEFAULT_HIDDEN_SERIES } from "./constants";
 import { buildShotContextSummary } from "./contextSummary";
 import { shotCsv, shotCsvFilename } from "./csv";
 import { HANDSHAKE } from "./handshake";
-import { extractAnnotations, extractMeta, toChartData } from "./normalize";
+import {
+  extractAnnotations,
+  extractCollapses,
+  extractMeta,
+  toChartData,
+} from "./normalize";
 import { PressureFlowPlot } from "./PressureFlowPlot";
 import { derivePhaseRegions } from "./phases";
 import { ShotGraph } from "./ShotGraph";
@@ -53,6 +59,7 @@ type ViewMode = "timeline" | "pressureFlow";
 /** The parts of the view that the model is told about. */
 interface SummarizedView {
   annotations: readonly Annotation[];
+  collapses: readonly PressureCollapse[];
   comparisonAnnotations?: readonly Annotation[];
   comparisonMeta?: ShotMeta;
   primaryMeta: ShotMeta;
@@ -70,6 +77,7 @@ function summarizeView(
 ): string {
   return buildShotContextSummary({
     annotations: view.annotations,
+    collapses: view.collapses,
     comparison: view.comparisonMeta,
     comparisonAnnotations: view.comparisonAnnotations,
     hidden,
@@ -138,6 +146,7 @@ function AppContent({
     return {
       annotations: extractAnnotations(primaryShot),
       chartData: toChartData(primaryShot, comparisonShot ?? undefined),
+      collapses: extractCollapses(primaryShot),
       comparisonAnnotations: comparisonShot
         ? extractAnnotations(comparisonShot)
         : undefined,
@@ -345,6 +354,7 @@ function AppContent({
       ) : (
         <ShotGraph
           annotations={view.annotations}
+          collapses={view.collapses}
           comparisonAnnotations={view.comparisonAnnotations}
           comparisonMeta={view.comparisonMeta}
           compareLoading={compareLoading}

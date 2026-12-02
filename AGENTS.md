@@ -394,10 +394,12 @@ names it as the caller sent it. Ids stay opaque: nothing checks for a number.
 
 ### An event is a measurement, and its threshold is measured too
 
-`events.ts` fills the `events` array `get_shot_data` has always advertised and
-always returned empty. It detects one thing so far — pressure falling faster
-than the profile asked for — and everything about how it is written follows from
-two rules.
+`packages/shot-graph/src/collapse.ts` (`@gaggiuino/shot-graph/collapse`) fills
+the `events` array `get_shot_data` has always advertised and always returned
+empty. It detects one thing so far — pressure falling faster than the profile
+asked for — and everything about how it is written follows from two rules. The
+chart imports the same module and shades each event as a band (see "The
+collapse bands").
 
 **Report what was measured, never what it means.** An event reads
 `pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar`. It
@@ -465,7 +467,7 @@ than the one after it, which finds where a slow fall left the plateau. It stops
 at a flat step, at a reading that did not track its target, at a target that
 moved, and at the previous event's window, so two events never share a sample.
 Nothing after the merged window's end counts, so the release as the shot ends
-is never part of an event. `events.test.ts` has a case for each limit, and each
+is never part of an event. `collapse.test.ts` has a case for each limit, and each
 case fails without its limit.
 
 **Three tools print the events, and all three read them off the phase
@@ -473,18 +475,18 @@ breakdown.** `get_shot_data` lists each event under its phase.
 `get_latest_shot_id` and `list_recent_shots` print the same sentence with its
 phase, through `shotEvents` in `analysis.ts`. `get_latest_shot_id` says it is
 the only call needed for "how was my last shot", so a collapse has to reach
-its answer. Nothing runs the detector outside the breakdown. So a profile
+its answer. No tool runs the detector outside the breakdown. So a profile
 that names no phases reports no events on any tool, and no tool sends the model
-to a breakdown that cannot show the event it named. The events are in the text
+to a breakdown that cannot show the event it named. The chart follows the same
+rule and draws no band for such a profile. The events are in the text
 only. A structured `events` field would change the output schema of both
 tools and re-key their permission grants.
 
 `SCALE_BY_10` and `normalizeValue` live in `@gaggiuino/shot-graph/scaling`,
 which the chart imports too (see "Data Format").
 
-`pairedSamples` lives in `apps/server/src/normalize.ts`, a module of its own
-because `events.ts` needs it and cannot import `analysis.ts` without a cycle.
-It stays in the server because only the server pairs series. It pairs a
+`pairedSamples` lives in `@gaggiuino/shot-graph/pairing`, beside the detector,
+because the detector needs it and the chart runs the detector too. It pairs a
 measured series with its target series, and both this detector and the deviation metrics below
 read a shot through it, so the two cannot disagree about what a sample is. An
 instant is a sample only when its time, reading and target all exist. A target
@@ -515,7 +517,7 @@ deviation from the machine's own target series. Both are `null` when no target
 was commanded, never `0`: "asked for nothing" and "was perfect" are different
 answers.
 
-Two rules carried over from `events.ts`, for the same reasons:
+Two rules carried over from `collapse.ts`, for the same reasons:
 
 - **A target of `0` means the profile sets no target there**, not that it
   asked for zero. Londinium's soak is there — 4.9 s to 14.7 s, 65 of its 191
@@ -1245,6 +1247,37 @@ when it *is* shown the chart's negative right margin has to give way — rechart
 it outboard of the weight axis, and at `-30` its tick labels lay out past the right edge
 of the SVG and get clipped, leaving an axis that reserves width and shows nothing.
 
+### The collapse bands
+
+The time chart shades a band over each pressure collapse the server reports.
+`view_shot_graph`'s text names each event, and the model tells the user about
+it, so the chart has to show the same fall. `extractCollapses` in `normalize.ts`
+runs the server's own detector, `@gaggiuino/shot-graph/collapse`. A second copy
+of its four gates would drift, the way the first-drip rule did. Four things are
+load-bearing:
+
+- **The band is the measured fall.** It runs from `startSec` to `endSec`, the
+  span the sentence gives as "in 0.7s from 11.1s". Both are sample times, which
+  matters because the time axis is categorical: an edge that is not one of the
+  chart's own times has no position, and recharts drops the band.
+- **A profile that names no phases gets no band.** The server reports events
+  phase by phase, so it reports none for such a shot. A band the text never
+  mentions is a fall the model cannot explain.
+- **A fill, never a stroke.** The band is a `ReferenceArea` in the pressure
+  colour at low opacity. The Chart accessibility story has no new stroke to
+  measure. The bundle gains only the detector and its pairing, about 2.4 kB.
+- **Only the primary shot is banded.** One band colour for two shots could not
+  say which shot fell. Like the phases, a band marks a span of the shot, so it
+  stays when the user hides a series.
+
+The accessible description names each band in seconds. The model context names
+each one in the tool text's own sentence, on the time view only, so the model
+can match a band on screen to an event it has read. "Collapse bands agree with
+the chart" in `analysis.test.ts` requires the chart's bands and the server's
+events to read as the same sentences, over the captures, a synthetic collapse,
+a fall in each phase, and a profile with no phases. The `CollapseBand` story
+finds the band's edges on the pressure line at 11.1 s and 11.8 s.
+
 ### The second view: pressure against flow
 
 `PressureFlowPlot.tsx` plots the shot as a parametric loop — pressure on y, flow on
@@ -1859,9 +1892,9 @@ Package boundaries are enforced via `turbo boundaries`. Five tags: `app`,
 `mcp-app`, `shared-ui`, `design-system`, `config`. Apps cannot cross-import,
 mcp-apps cannot cross-import, `design-system` sits at the bottom. There is no
 `shared-data` tag. Code that the server and the chart share lives in
-`packages/shot-graph` and is a package export: `./scaling` and `./firstDrip`
-at runtime, and `./phases`, `./normalize` and `./fixtures` for the server's
-agreement tests.
+`packages/shot-graph` and is a package export: `./scaling`, `./firstDrip`,
+`./pairing` and `./collapse` at runtime, and `./phases`, `./normalize` and
+`./fixtures` for the server's agreement tests.
 
 Do NOT change root `lint` to `turbo run lint` (infinite loop).
 
@@ -1877,11 +1910,11 @@ The server resolves the MCP App at runtime via
 must declare an `./app.html` export and a `dist/` build output, and the runner
 stage must `COPY` that `dist/` explicitly.
 
-The server also imports `@gaggiuino/shot-graph/scaling` and
-`@gaggiuino/shot-graph/firstDrip` at runtime. The runner copies those two files,
-`src/scaling.ts` and `src/firstDrip.ts`, and not the rest of the package's
-`src/`, which is the app's React code. So `scaling.ts` must import nothing, and
-`firstDrip.ts` only `scaling.ts`. A new runtime import from the package needs
+The server also imports `@gaggiuino/shot-graph/scaling`, `/firstDrip`,
+`/pairing` and `/collapse` at runtime. The runner copies those four files out of
+`src/`, and not the rest of it, which is the app's React code. So `scaling.ts`
+must import nothing, `firstDrip.ts` and `pairing.ts` only `scaling.ts`, and
+`collapse.ts` only `pairing.ts`. A new runtime import from the package needs
 its own `COPY`. Without it the server cannot start, and
 `scripts/image-smoke.sh` fails the build leg.
 
