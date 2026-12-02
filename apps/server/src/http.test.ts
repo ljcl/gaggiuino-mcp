@@ -3,6 +3,7 @@ import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getClient, resetClient } from "./client";
 import {
+  BUN_BODY_LIMIT_BYTES,
   createFetchHandler,
   type FetchHandler,
   MAX_REQUEST_BODY_BYTES,
@@ -15,6 +16,7 @@ import {
   TEST_OAUTH_CONFIG,
   TEST_PASSPHRASE_HASH,
 } from "./oauth/__fixtures__";
+import { MAX_FORM_BYTES } from "./oauth/authServer";
 import { ALL_SCOPES_HEADER } from "./oauth/scopes";
 import { signToken } from "./oauth/tokens";
 import { mockServer } from "./test-setup";
@@ -382,7 +384,8 @@ describe("/mcp body size", () => {
     }
     expect(response.status).toBe(413);
     const body = (await response.json()) as { error: { code: number } };
-    expect(body.error.code).toBe(-32600);
+    // The SDK's code for the same refusal.
+    expect(body.error.code).toBe(-32000);
     // Reading stopped at the chunk that crossed the cap.
     expect(state.pulls).toBeLessThan(21);
     expect(records.find((r) => r.event === "mcp.body_too_large")).toMatchObject(
@@ -409,6 +412,16 @@ describe("/mcp body size", () => {
     const { request, state } = oversized({});
     expect((await handler.fetch(request)).status).toBe(401);
     expect(state.pulls).toBe(0);
+  });
+
+  it("leaves Bun's limit above every route's own cap", () => {
+    // Bun answers a body over its limit with a bare 413, before the gate and
+    // with no log record. At the /mcp cap, that was the answer every
+    // oversized /mcp body got, and the refusals above never ran in
+    // production. `index.ts` is outside the coverage set, so the invariant is
+    // pinned on the constant it passes.
+    expect(BUN_BODY_LIMIT_BYTES).toBeGreaterThan(MAX_REQUEST_BODY_BYTES);
+    expect(BUN_BODY_LIMIT_BYTES).toBeGreaterThan(MAX_FORM_BYTES);
   });
 });
 

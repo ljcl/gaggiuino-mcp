@@ -11,6 +11,7 @@ import {
   handleMetadataRequest,
   type OAuthConfig,
 } from "./metadata";
+import { createPassphraseQueue } from "./passphraseQueue";
 import { createRateLimiter } from "./rateLimit";
 import { handleToken } from "./token";
 
@@ -18,10 +19,10 @@ import { handleToken } from "./token";
  * Everything served on this server's own OAuth surface, in one router.
  *
  * A factory rather than module-level state, so the authorization codes, the
- * failed-attempt counters and the refresh generations belong to a handler
- * instead of a process. That is what lets a test build two servers without one
- * seeing the other's codes — and it costs nothing in production, where there is
- * exactly one handler.
+ * failed-attempt counters, the passphrase queue and the refresh generations
+ * belong to a handler instead of a process. That is what lets a test build two
+ * servers without one seeing the other's codes — and it costs nothing in
+ * production, where there is exactly one handler.
  */
 
 export interface OAuthRouter {
@@ -60,6 +61,7 @@ export function createOAuthRouter({
 }: OAuthRouterOptions): OAuthRouter {
   const codes = createCodeStore();
   const limiter = createRateLimiter();
+  const passphrases = createPassphraseQueue();
   const generations = new Map<string, number>();
   const authServer = asAuthServer(config);
 
@@ -84,6 +86,7 @@ export function createOAuthRouter({
           codes,
           config: authServer,
           limiter,
+          passphrases,
           resolve,
         });
       }

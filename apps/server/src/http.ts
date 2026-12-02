@@ -40,12 +40,11 @@ import { createServer } from "./server";
  */
 
 /**
- * The largest request body this server reads, on any route.
+ * The largest body `/mcp` reads.
  *
- * `index.ts` gives it to `Bun.serve` as `maxRequestBodySize`, so Bun answers
- * a larger body 413 before any handler runs. Bun's default is 128 MiB (#253).
- * `/mcp` also holds its own body to it, which is the bound a test can reach.
- * The OAuth routes hold theirs to the much smaller `MAX_FORM_BYTES`.
+ * A larger one gets 413 with `-32000`, the code and the wording the SDK uses
+ * for the same refusal, and an `mcp.body_too_large` log record. The OAuth
+ * routes hold their bodies to the much smaller `MAX_FORM_BYTES`.
  *
  * The largest real request is an `upload_profile` call, which carries a whole
  * profile definition. The input schema allows at most twenty phases and names
@@ -54,6 +53,20 @@ import { createServer } from "./server";
  * for a client that sends large capabilities in its envelope.
  */
 export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+
+/**
+ * The largest body Bun accepts on any route. `index.ts` gives it to
+ * `Bun.serve` as `maxRequestBodySize`. Bun's default is 128 MiB (#253).
+ *
+ * Twice `MAX_REQUEST_BODY_BYTES`, never equal to it. Bun answers a body over
+ * its own limit with a bare 413: no JSON-RPC error, no log record, and before
+ * the gate. At the same value as the `/mcp` cap, that was the answer every
+ * oversized `/mcp` body got, and the handler's logged refusal never ran. Above
+ * it, a body up to twice the cap reaches the handler, and the handler reads at
+ * most the cap of any body, chunked ones included. Bun answers first only for
+ * a body that declares more than this.
+ */
+export const BUN_BODY_LIMIT_BYTES = 2 * MAX_REQUEST_BODY_BYTES;
 
 export interface FetchHandlerOptions {
   /** Test seam for CIMD resolution, so no test reaches claude.ai. */
@@ -197,8 +210,8 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
         });
         return jsonRpcError(
           413,
-          -32600,
-          `Request body is larger than ${MAX_REQUEST_BODY_BYTES} bytes`,
+          -32000,
+          `Payload Too Large: Request body must not exceed ${MAX_REQUEST_BODY_BYTES} bytes`,
         );
       }
       body = JSON.parse(read.text);

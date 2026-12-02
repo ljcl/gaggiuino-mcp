@@ -65,17 +65,24 @@ function toolNameOf(message: unknown): string | undefined {
 }
 
 /**
- * The protected tools this body invokes, in order.
+ * The protected tools this body invokes, each named once, in the order they
+ * first appear.
  *
  * Arrays are handled as well as single messages: a JSON-RPC batch that slipped
  * one write in among reads must not pass because the first entry was harmless.
+ *
+ * Named once because the list goes into the 403's message and into the
+ * `security.insufficient_scope` log record, and the caller chooses the batch.
+ * With every repeat kept, a 1 MiB batch of one write made a log line of about
+ * 240 KB. The logger clips long strings, not long lists.
  */
 export function protectedToolsIn(
   body: unknown,
   tools: ReadonlySet<string> = PROTECTED_TOOLS,
 ): string[] {
   const messages = Array.isArray(body) ? body : [body];
-  return messages
+  const names = messages
     .map(toolNameOf)
     .filter((name): name is string => name !== undefined && tools.has(name));
+  return [...new Set(names)];
 }

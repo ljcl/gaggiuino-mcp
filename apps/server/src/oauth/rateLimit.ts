@@ -2,15 +2,16 @@
  * Failed-attempt counting for the consent form.
  *
  * `/oauth/authorize` is the one endpoint that accepts a human-chosen secret, so
- * it is the one place where guessing is worth anything. Verifying a passphrase
- * costs ~100 ms of scrypt by design, which already rate-limits an attacker to
- * roughly ten attempts a second per core — this bounds it to something far
- * below that, and bounds the CPU an unauthenticated caller can spend.
+ * it is the one place where guessing is worth anything. After ten wrong
+ * passphrases in fifteen minutes, a caller is refused without running scrypt.
+ * For that caller, this bounds the guessing and the CPU spent on it.
  *
  * Only for a caller it can tell apart. `callerKey` in `authorize.ts` gives no
  * key to a request without `x-forwarded-for`, and such a request is never
  * counted or refused here. A bucket that every caller shares is one a stranger
- * can fill to lock the owner out (#252).
+ * can fill to lock the owner out (#252). For an unnamed caller, and for one who
+ * rotates the header, `PassphraseQueue` is the bound instead: one check at a
+ * time, off the event loop.
  *
  * Bounded and clock-injected: the window reclaims entries on its own, and
  * maxTracked stops a caller who rotates source addresses from turning this

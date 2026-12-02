@@ -59,6 +59,10 @@ export const LOG_FIELD_MAX_CHARS = 4096;
  * so a new event cannot forget it. A clipped value keeps its start and says
  * how long it was. The length is the evidence an operator needs; the rest is
  * not.
+ *
+ * Only top-level strings. A list or an object is written as it is, so a field
+ * that holds a list the caller sizes must bound the list itself.
+ * `protectedToolsIn` names each tool once for this reason.
  */
 function clipStrings(fields: LogFields): LogFields {
   return Object.fromEntries(

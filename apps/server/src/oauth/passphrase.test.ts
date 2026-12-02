@@ -21,12 +21,12 @@ import {
 const SALT = TEST_PASSPHRASE_HASH.split("$")[4] as string;
 
 describe("hashPassphrase", () => {
-  it("produces a hash the same passphrase verifies against", () => {
+  it("produces a hash the same passphrase verifies against", async () => {
     const stored = hashPassphrase("kitchen-passphrase");
-    expect(verifyPassphrase("kitchen-passphrase", stored)).toBe(true);
+    expect(await verifyPassphrase("kitchen-passphrase", stored)).toBe(true);
   });
 
-  it("salts every hash, so one passphrase has many encodings", () => {
+  it("salts every hash, so one passphrase has many encodings", async () => {
     const first = hashPassphrase(TEST_PASSPHRASE);
     const second = hashPassphrase(TEST_PASSPHRASE);
 
@@ -34,26 +34,28 @@ describe("hashPassphrase", () => {
     // The work factor is the security claim: an N quietly reduced to something
     // cheap still round-trips, so nothing else in this file would notice.
     expect(first.startsWith("scrypt$16384$8$1$")).toBe(true);
-    expect(verifyPassphrase(TEST_PASSPHRASE, first)).toBe(true);
-    expect(verifyPassphrase(TEST_PASSPHRASE, second)).toBe(true);
+    expect(await verifyPassphrase(TEST_PASSPHRASE, first)).toBe(true);
+    expect(await verifyPassphrase(TEST_PASSPHRASE, second)).toBe(true);
   });
 });
 
 describe("verifyPassphrase", () => {
-  it("verifies the passphrase the pinned fixture hash was made from", () => {
+  it("verifies the passphrase the pinned fixture hash was made from", async () => {
     // A failure here is the fixture being wrong, not this module: every other
     // OAuth suite logs in with TEST_PASSPHRASE against TEST_PASSPHRASE_HASH,
     // and a stale pin breaks them all somewhere far less obvious than here.
-    expect(verifyPassphrase(TEST_PASSPHRASE, TEST_PASSPHRASE_HASH)).toBe(true);
-  });
-
-  it("rejects a passphrase that is not the one that was hashed", () => {
-    expect(verifyPassphrase("not-the-passphrase", TEST_PASSPHRASE_HASH)).toBe(
-      false,
+    expect(await verifyPassphrase(TEST_PASSPHRASE, TEST_PASSPHRASE_HASH)).toBe(
+      true,
     );
   });
 
-  it("accepts either unicode form of the same passphrase", () => {
+  it("rejects a passphrase that is not the one that was hashed", async () => {
+    expect(
+      await verifyPassphrase("not-the-passphrase", TEST_PASSPHRASE_HASH),
+    ).toBe(false);
+  });
+
+  it("accepts either unicode form of the same passphrase", async () => {
     // A precomposed é and an e followed by a combining acute are one
     // passphrase to the owner typing it; which one arrives is decided by their
     // keyboard and browser, not by them. Hence the NFKC pass in `derive`.
@@ -62,62 +64,82 @@ describe("verifyPassphrase", () => {
     expect(composed).not.toBe(decomposed);
 
     const stored = hashPassphrase(decomposed);
-    expect(verifyPassphrase(composed, stored)).toBe(true);
-    expect(verifyPassphrase(decomposed, stored)).toBe(true);
+    expect(await verifyPassphrase(composed, stored)).toBe(true);
+    expect(await verifyPassphrase(decomposed, stored)).toBe(true);
   });
 
-  it("folds compatibility characters the way NFKC and not NFC does", () => {
+  it("folds compatibility characters the way NFKC and not NFC does", async () => {
     // NFC would satisfy the composed/decomposed case above just as well, so
     // this is the assertion pinning the normalisation `derive` declares.
     const stored = hashPassphrase("\uFB01rst-crack");
-    expect(verifyPassphrase("first-crack", stored)).toBe(true);
+    expect(await verifyPassphrase("first-crack", stored)).toBe(true);
   });
 
-  it("refuses a stored value that is not in the scheme's shape", () => {
+  it("refuses a stored value that is not in the scheme's shape", async () => {
     // The stored hash is environment input and the login path is reachable by
     // anyone who can load the consent page, so a misconfiguration has to be a
     // refusal rather than an exception out of the consent POST.
-    expect(verifyPassphrase(TEST_PASSPHRASE, "")).toBe(false);
-    expect(verifyPassphrase(TEST_PASSPHRASE, TEST_PASSPHRASE)).toBe(false);
-    expect(verifyPassphrase(TEST_PASSPHRASE, `scrypt$16384$8$1$${SALT}`)).toBe(
+    expect(await verifyPassphrase(TEST_PASSPHRASE, "")).toBe(false);
+    expect(await verifyPassphrase(TEST_PASSPHRASE, TEST_PASSPHRASE)).toBe(
       false,
     );
     expect(
-      verifyPassphrase(TEST_PASSPHRASE, `${TEST_PASSPHRASE_HASH}$extra`),
+      await verifyPassphrase(TEST_PASSPHRASE, `scrypt$16384$8$1$${SALT}`),
     ).toBe(false);
     expect(
-      verifyPassphrase(
+      await verifyPassphrase(TEST_PASSPHRASE, `${TEST_PASSPHRASE_HASH}$extra`),
+    ).toBe(false);
+    expect(
+      await verifyPassphrase(
         TEST_PASSPHRASE,
         TEST_PASSPHRASE_HASH.replace("scrypt$", "argon2id$"),
       ),
     ).toBe(false);
   });
 
-  it("refuses a stored hash whose parameters are not integers", () => {
+  it("refuses a stored hash whose parameters are not integers", async () => {
     for (const stored of [
       TEST_PASSPHRASE_HASH.replace("$16384$", "$sixteen-k$"),
       TEST_PASSPHRASE_HASH.replace("$8$1$", "$eight$1$"),
       TEST_PASSPHRASE_HASH.replace("$8$1$", "$8$one$"),
     ]) {
-      expect(verifyPassphrase(TEST_PASSPHRASE, stored)).toBe(false);
+      expect(await verifyPassphrase(TEST_PASSPHRASE, stored)).toBe(false);
     }
   });
 
-  it("refuses a stored hash with no key to compare against", () => {
+  it("refuses a stored hash with no key to compare against", async () => {
     // `secretsMatch` reports two empty strings equal, so an empty key segment
     // is the one malformed hash that could otherwise verify a passphrase.
-    expect(verifyPassphrase("", `scrypt$16384$8$1$${SALT}$`)).toBe(false);
+    expect(await verifyPassphrase("", `scrypt$16384$8$1$${SALT}$`)).toBe(false);
   });
 
-  it("refuses parameters scrypt itself would throw on", () => {
-    // An N past the stated 64 MiB cap makes `scryptSync` throw rather than
+  it("refuses parameters scrypt itself would throw on", async () => {
+    // An N past the stated 64 MiB cap makes `scrypt` throw rather than
     // return, and a login attempt is not the place to discover that.
     expect(
-      verifyPassphrase(
+      await verifyPassphrase(
         TEST_PASSPHRASE,
         TEST_PASSPHRASE_HASH.replace("$16384$", `$${2 ** 30}$`),
       ),
     ).toBe(false);
+  });
+
+  it("derives off the event loop", async () => {
+    // The consent POST is public, and the server pays ~36 ms for every check.
+    // `scryptSync` held the event loop for all of it, so a crowd of wrong
+    // passphrases stalled every other request, `/health` included (#252).
+    // An immediate queued after the call runs before the check settles only
+    // if the derive left the loop free.
+    let loopRan = false;
+    const verdict = verifyPassphrase(
+      "not-the-passphrase",
+      TEST_PASSPHRASE_HASH,
+    );
+    setImmediate(() => {
+      loopRan = true;
+    });
+    expect(await verdict).toBe(false);
+    expect(loopRan).toBe(true);
   });
 });
 
@@ -146,16 +168,18 @@ describe("isWellFormedHash agrees with verifyPassphrase", () => {
     ["a truncated key", `scrypt$${n}$${r}$${p}$${salt}$${key.slice(0, 20)}`],
   ] as const;
 
-  it("rejects at startup everything the verifier cannot use", () => {
+  it("rejects at startup everything the verifier cannot use", async () => {
     for (const [label, stored] of MISTYPED) {
       expect(isWellFormedHash(stored), label).toBe(false);
-      expect(verifyPassphrase(TEST_PASSPHRASE, stored), label).toBe(false);
+      expect(await verifyPassphrase(TEST_PASSPHRASE, stored), label).toBe(
+        false,
+      );
     }
   });
 
-  it("still accepts the real thing", () => {
+  it("still accepts the real thing", async () => {
     expect(isWellFormedHash(REAL)).toBe(true);
-    expect(verifyPassphrase(TEST_PASSPHRASE, REAL)).toBe(true);
+    expect(await verifyPassphrase(TEST_PASSPHRASE, REAL)).toBe(true);
   });
 });
 

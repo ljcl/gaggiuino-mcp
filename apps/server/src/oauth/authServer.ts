@@ -26,9 +26,24 @@ export const TOKEN_PATH = "/oauth/token";
  * 1 KiB: measured, a consent POST is about 650 bytes and a refresh about 600.
  * The cap leaves room above that, because the consent form carries a signed
  * copy of the authorization request, and that includes the client's own
- * `state`, which this server does not bound.
+ * `state`. `MAX_CONSENT_TOKEN_CHARS` keeps that copy inside the cap.
  */
 export const MAX_FORM_BYTES = 16 * 1024;
+
+/**
+ * The longest `request_token` a consent page may carry.
+ *
+ * The token is a signed copy of the authorization request, so its length
+ * follows the client's `state`, `resource` and the rest. The consent POST sends
+ * it back in a form held to `MAX_FORM_BYTES`. So `GET /oauth/authorize`
+ * refuses a request whose token would be longer than this, and half the form
+ * stays free for the passphrase. Before this bound, a client with a 12 KiB
+ * `state` got a consent page whose every submission was a 413.
+ *
+ * The token is base64url, which a form leaves as it is, so its characters are
+ * its bytes in the body.
+ */
+export const MAX_CONSENT_TOKEN_CHARS = MAX_FORM_BYTES / 2;
 
 /**
  * Requesting a refresh token is what `offline_access` buys, and Claude appends

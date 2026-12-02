@@ -1,5 +1,5 @@
 import { ConfigError, loadServerConfig } from "./config";
-import { createFetchHandler, MAX_REQUEST_BODY_BYTES } from "./http";
+import { BUN_BODY_LIMIT_BYTES, createFetchHandler } from "./http";
 import { loadProfiles, loadPrompts } from "./loader";
 import { logger } from "./logging";
 import { describeSecurity, loadSecurityConfig } from "./mcpAuth";
@@ -48,8 +48,8 @@ for (const report of describeSecurity(security)) {
 const server = Bun.serve({
   fetch: handler.fetch,
   hostname: config.host,
-  // Bun's default is 128 MiB, on every route. See `MAX_REQUEST_BODY_BYTES`.
-  maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
+  // Bun's default is 128 MiB, on every route. See `BUN_BODY_LIMIT_BYTES`.
+  maxRequestBodySize: BUN_BODY_LIMIT_BYTES,
   port: config.port,
 });
 

@@ -11,7 +11,7 @@ import {
   TEST_PASSPHRASE,
   TEST_RESOURCE,
 } from "./__fixtures__";
-import { MAX_FORM_BYTES } from "./authServer";
+import { MAX_CONSENT_TOKEN_CHARS, MAX_FORM_BYTES } from "./authServer";
 import { type ClientMetadata } from "./clients";
 import { signToken } from "./tokens";
 
@@ -427,6 +427,55 @@ describe("/oauth/authorize", () => {
     );
     expect(response.status).toBe(200);
   });
+
+  /** A consent page for the hosted client, with the given `state`. */
+  function withState(state: string): Promise<Response> {
+    return handler.fetch(
+      new Request(
+        authorizeUrl({ ...authorizeParams(pkce().challenge), state }),
+      ),
+    );
+  }
+
+  it("refuses a request too large for its consent page to be submitted", async () => {
+    // The consent token is a signed copy of the request, `state` included,
+    // and the POST that carries it back is held to MAX_FORM_BYTES. A 12 KiB
+    // state used to render a page whose every submission was a 413, the
+    // correct passphrase included.
+    const state = "s".repeat(12 * 1024);
+    const response = await withState(state);
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get("Location") ?? "");
+    expect(location.origin + location.pathname).toBe(REDIRECT_URI);
+    expect(location.searchParams.get("error")).toBe("invalid_request");
+    expect(location.searchParams.get("state")).toBe(state);
+  });
+
+  it("renders only consent pages whose form can be submitted", async () => {
+    // Find the longest state the GET accepts, then submit that page with the
+    // right passphrase. If the token bound and the form cap ever disagree,
+    // this is the page that breaks.
+    let accepted = 0;
+    let refused = MAX_FORM_BYTES;
+    while (refused - accepted > 1) {
+      const length = Math.floor((accepted + refused) / 2);
+      const status = (await withState("s".repeat(length))).status;
+      if (status === 200) accepted = length;
+      else refused = length;
+    }
+    expect(accepted).toBeGreaterThan(1024);
+
+    const page = await withState("s".repeat(accepted));
+    const requestToken = requestTokenFrom(await page.text());
+    expect(requestToken.length).toBeLessThanOrEqual(MAX_CONSENT_TOKEN_CHARS);
+    const response = await handler.fetch(
+      consentPost(requestToken, TEST_PASSPHRASE),
+    );
+    expect(response.status).toBe(302);
+    expect(
+      new URL(response.headers.get("Location") ?? "").searchParams.get("code"),
+    ).toBeTruthy();
+  });
 });
 
 describe("consent", () => {
@@ -634,6 +683,32 @@ describe("consent", () => {
     expect(
       (await submitConsent("wrong", { "x-forwarded-for": "unknown" })).status,
     ).toBe(429);
+    expect((await submitConsent(TEST_PASSPHRASE)).status).toBe(302);
+  });
+
+  it("keeps the event loop free while unnamed callers guess", async () => {
+    // An unnamed caller is never refused, so scrypt runs for every attempt
+    // and the server pays for it. `scryptSync` held the event loop for each
+    // one: 200 wrong passphrases at once stalled /health for seven seconds
+    // (#252). One request token is enough, because it is reusable.
+    const page = await handler.fetch(
+      new Request(authorizeUrl(authorizeParams(pkce().challenge))),
+    );
+    const requestToken = requestTokenFrom(await page.text());
+
+    const attempts = Array.from({ length: 8 }, () =>
+      handler.fetch(consentPost(requestToken, "wrong")),
+    );
+    const startedAt = performance.now();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const timerDelay = performance.now() - startedAt;
+    // Eight checks at ~36 ms each held the loop for about 300 ms.
+    expect(timerDelay).toBeLessThan(100);
+
+    const statuses = await Promise.all(
+      attempts.map(async (attempt) => (await attempt).status),
+    );
+    expect(statuses).toEqual(Array.from({ length: 8 }, () => 401));
     expect((await submitConsent(TEST_PASSPHRASE)).status).toBe(302);
   });
 

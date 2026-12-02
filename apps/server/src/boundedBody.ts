@@ -51,8 +51,13 @@ export async function readCappedText(
  * false `content-length` is held to the same cap.
  *
  * `Bun.serve`'s `maxRequestBodySize` is a second bound on every route, set in
- * `index.ts` from `MAX_REQUEST_BODY_BYTES`. This one is the bound a route
- * chooses for itself, and the one a test can reach.
+ * `index.ts` from `BUN_BODY_LIMIT_BYTES`. That one is set above every route's
+ * own cap, so the route's answer is the one a client gets. Bun answers only a
+ * body that declares more than its limit.
+ *
+ * The SDK exports `readRequestBody`, which reads the same way. This one is
+ * kept because it reports the byte count, which the log records carry, and
+ * because it shares its loop with `fetchBoundedJson`.
  */
 export async function readRequestText(
   req: Pick<Request, "body" | "headers">,

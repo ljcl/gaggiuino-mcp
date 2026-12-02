@@ -2262,19 +2262,31 @@ exactly this shape before the v2 migration removed them entirely.
 **Every request body is read with a byte cap (#253).** Bun's default
 `maxRequestBodySize` is 128 MiB, and the routes used to read whatever arrived:
 a 100 MiB `client_id` on the public `/oauth/token` was read whole and then
-logged whole. Three bounds now hold, each with a test except the last:
+logged whole. Three bounds now hold:
 
 - `/oauth/authorize` and `/oauth/token` read at most `MAX_FORM_BYTES` (16 KiB,
   in `oauth/authServer.ts`). A real body is under 1 KiB. A larger one gets a
-  413 page or a 413 `invalid_request`.
+  413 page or a 413 `invalid_request`. The consent form carries a signed copy
+  of the authorization request, the client's `state` included, so
+  `GET /oauth/authorize` refuses a request whose token would be longer than
+  `MAX_CONSENT_TOKEN_CHARS` (half the cap). Without that, a client with a long
+  `state` got a consent page whose every submission was a 413.
 - `/mcp` reads at most `MAX_REQUEST_BODY_BYTES` (1 MiB, in `http.ts`) and
-  answers a larger one 413 with `-32600`. The largest real request is an
+  answers a larger one 413 with `-32000`, the SDK's code for the same refusal,
+  plus an `mcp.body_too_large` record. The largest real request is an
   `upload_profile` call, and `http.test.ts` builds the largest one the schema
   allows: about 26 KiB pretty-printed. The cap applies after the gate, so on
-  a gated server a caller with no token gets its 401 before a byte is read.
-- `index.ts` gives `MAX_REQUEST_BODY_BYTES` to `Bun.serve`, so Bun refuses a
-  larger body on any route before a handler runs. That file is outside the
-  coverage set, which is why the handlers hold their own caps too.
+  a gated server a caller with no token gets its 401 before a byte is read,
+  for any body Bun lets through.
+- `index.ts` gives `BUN_BODY_LIMIT_BYTES` to `Bun.serve`. It is twice the
+  `/mcp` cap, and **it must stay above every route's own cap.** Bun answers a
+  body over its limit with a bare 413: no JSON-RPC error, no log record, and
+  ahead of the gate. When the two were equal, that was the answer every
+  oversized `/mcp` body got, and the handler's refusal never ran in
+  production. Now Bun answers first only for a body that declares more than
+  2 MiB. A chunked body always reaches the handler, which stops reading at
+  its cap. `index.ts` is outside the coverage set, so `http.test.ts` pins the
+  constant instead.
 
 `readRequestText` in `boundedBody.ts` does the reading. It refuses a declared
 `content-length` over the cap before it reads a byte, and it counts the bytes
@@ -2472,8 +2484,9 @@ and the hosted surfaces rely on the header.
 
 `/oauth/authorize`, `/oauth/token` and
 `/.well-known/oauth-authorization-server`, mounted by `oauth/router.ts` — a
-factory, so codes, failed-attempt counters and refresh generations belong to a
-handler rather than a process and two tests cannot see each other's state.
+factory, so codes, failed-attempt counters, the passphrase queue and refresh
+generations belong to a handler rather than a process and two tests cannot see
+each other's state.
 
 `codes.ts` holds authorization codes and nothing else. Filling it requires the
 passphrase, which is what makes its cap survivable — see the consent-token entry
@@ -2641,15 +2654,31 @@ Things worth not re-breaking:
   than spreading the payload — a spread passes along whatever extra fields the
   payload happens to carry under a signature that promises otherwise, which is
   exactly how the store this replaced leaked its own `expiresAt`.
-- **A caller with no `x-forwarded-for` is never rate-limited.** Behind
-  Tailscale Funnel no request carries the header, so the owner and a stranger
-  look the same. They used to share one bucket, keyed `"unknown"`, and ten
-  wrong passphrases from anyone then got the owner's correct one a 429 without
-  a check (#252). The rule is that a bucket a stranger can fill must never
-  refuse the correct passphrase. So `callerKey` returns `undefined`, not a
-  sentinel string a caller could also send, and the limiter counts only named
-  callers. The cost is in the docblock: for an unnamed caller, scrypt is the
-  only bound on guessing and on CPU. Do not turn this back into a global cap.
+- **A caller with no `x-forwarded-for` is never rate-limited, and scrypt
+  never runs on the event loop.** Behind Tailscale Funnel no request carries
+  the header, so the owner and a stranger look the same. They used to share
+  one bucket, keyed `"unknown"`, and ten wrong passphrases from anyone then got
+  the owner's correct one a 429 without a check (#252). The rule is that a
+  bucket a stranger can fill must never refuse the correct passphrase. So
+  `callerKey` returns `undefined`, not a sentinel string a caller could also
+  send, and the limiter counts only named callers. Do not turn this back into
+  a global counter.
+
+  That removed the only cheap refusal in front of scrypt, and it has two
+  costs. Each check costs the server ~36 ms and the caller nothing. While
+  `verifyPassphrase` used `scryptSync`, 200 wrong passphrases at once stalled
+  `/health` and every `/mcp` call for seven seconds. And where the proxy
+  strips the header, as Funnel does, nothing counts guesses. So the check is
+  async `scrypt`, on a worker thread, and `passphraseQueue.ts` runs one check
+  at a time for every caller and holds at most 32. That bounds the CPU to one
+  core and the guessing rate to about 25 a second. The length of the owner's
+  passphrase is still what stops guessing. A check past the cap gets a 503
+  with the form again, and nothing is counted. So the queue is also a bucket
+  a stranger can fill. The difference is what it takes: the queue keeps no
+  memory and empties as checks finish, so it refuses the owner only while a
+  stranger sends checks faster than scrypt finishes them. The lock needed one
+  request every 90 seconds. `passphrase.test.ts` and `flow.test.ts` each
+  assert that a check leaves the event loop free.
 - **An unrecognised scope is dropped, not refused.** Claude appends
   `offline_access`; refusing the whole request over a scope this server does not
   model would break the flow it exists for.
@@ -2747,7 +2776,11 @@ Many fields are read off a request, and a caller chooses how long they are. The
 clip is in `createLogger`, the one place every record passes, so a new event
 cannot forget it (#253). The cap is sized for a stack trace, the longest field
 this server writes on purpose. A clipped value keeps its start and ends with
-its original length, which is the evidence an operator needs.
+its original length, which is the evidence an operator needs. Lists and
+objects are not clipped, so a field that holds a list the caller sizes must
+bound it at the source. `protectedToolsIn` names each tool once for that
+reason: with every repeat kept, a 1 MiB batch made a 240 KB
+`security.insufficient_scope` line.
 
 Every tool call is one record with `tool`, `durationMs`, `outcome`, and the
 calling host as `client` / `clientVersion`. On an expected failure it also

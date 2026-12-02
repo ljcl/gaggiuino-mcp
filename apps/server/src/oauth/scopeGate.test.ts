@@ -80,6 +80,18 @@ describe("protectedToolsIn", () => {
     ).toEqual(["upload_profile"]);
   });
 
+  it("names each tool once, however often the batch repeats it", () => {
+    // The list goes into the 403 and its log record, and the caller chooses
+    // the batch. A 1 MiB batch of one write used to log about 240 KB.
+    const batch = Array.from({ length: 1000 }, (_, index) =>
+      toolCall(index % 2 === 0 ? "delete_profile" : "select_profile"),
+    );
+    expect(protectedToolsIn(batch)).toEqual([
+      "delete_profile",
+      "select_profile",
+    ]);
+  });
+
   it("survives anything that is not a well-formed message", () => {
     // The body reaches this before the SDK has validated it, so every shape a
     // caller can POST has to return rather than throw.
