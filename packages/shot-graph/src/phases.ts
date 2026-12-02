@@ -1,3 +1,4 @@
+import { normalizeValue } from "./scaling";
 import { type PhaseRegion, type ShotData } from "./types";
 
 /**
@@ -97,10 +98,10 @@ export function derivePhaseRegions(shot: ShotData): PhaseRegion[] {
     const nextStart = startIndexes[i + 1];
     const endIndex = nextStart === undefined ? times.length - 1 : nextStart;
     return {
-      end: (times[endIndex] ?? last) / 10,
+      end: normalizeValue(times[endIndex] ?? last, "timeInShot"),
       index: i,
       label: labelFor(phases[i]?.type, i),
-      start: (times[startIndex] ?? first) / 10,
+      start: normalizeValue(times[startIndex] ?? first, "timeInShot"),
     };
   });
 }

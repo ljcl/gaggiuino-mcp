@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { londiniumShot33 } from "./__fixtures__/chart-data";
 import { buildShotContextSummary } from "./contextSummary";
+import { extractAnnotations, extractMeta } from "./normalize";
 import { type Annotation, type ShotMeta } from "./types";
 
 const primary: ShotMeta = {
@@ -47,6 +49,19 @@ describe("buildShotContextSummary", () => {
     expect(summary).toContain("Shot #33 (Londinium): 36.2g in 32.4s");
     expect(summary).toContain("peak pressure 9.3 bar");
     expect(summary).toContain("first drip at 7.1s");
+  });
+
+  it("describes a real capture in real units", () => {
+    // The whole path from the wire, so a conversion that drifts shows up in
+    // the sentence the model reads.
+    const summary = buildShotContextSummary({
+      annotations: extractAnnotations(londiniumShot33),
+      hidden: NONE_HIDDEN,
+      primary: extractMeta(londiniumShot33),
+    });
+    expect(summary).toContain(
+      "Shot #33 (Londinium): 37.6g in 29.2s, peak pressure 9.3 bar, first drip at 2.5s",
+    );
   });
 
   it("omits metrics the shot has no annotation for", () => {

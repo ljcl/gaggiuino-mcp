@@ -1,4 +1,5 @@
 import { londiniumShot33 } from "@gaggiuino/shot-graph/fixtures";
+import { extractMeta, toChartData } from "@gaggiuino/shot-graph/normalize";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -486,6 +487,41 @@ describe("tool dispatch", () => {
         shot_id: "1706547894",
       });
       expect(result.text).toContain("customField: [1,2,3,4]");
+    });
+
+    it("prints every series the chart draws in the units the chart draws it", async () => {
+      // Both consumers convert through `@gaggiuino/shot-graph/scaling`. A
+      // series one of them scales and the other does not is ten times off in
+      // one place, and this is where the two are read side by side.
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/shots/33", () =>
+          HttpResponse.json([londiniumShot33]),
+        ),
+      );
+      const result = await handleToolCall("get_shot_raw_data", {
+        shot_id: "33",
+      });
+
+      const printed = new Map(
+        [...result.text.matchAll(/^ {2}(\w+): (\[.*\])$/gm)].map(
+          ([, field, values]) => [field, JSON.parse(values ?? "[]")],
+        ),
+      );
+      const rows = toChartData(londiniumShot33);
+      const charted = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+
+      expect(charted).toEqual(
+        expect.arrayContaining(["pressure", "shotWeight", "temperature"]),
+      );
+      for (const field of charted) {
+        const printedField = field === "time" ? "timeInShot" : field;
+        expect(printed.get(printedField), field).toEqual(
+          rows.map((row) => row[field as keyof typeof row]),
+        );
+      }
+      expect(result.text).toContain(
+        `Duration: ${extractMeta(londiniumShot33).duration.toFixed(1)}s`,
+      );
     });
   });
 

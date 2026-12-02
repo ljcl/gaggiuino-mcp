@@ -7,7 +7,9 @@
     "./global.css": "./src/global.css",
     "./app.html": "./dist/app.html",
     "./fixtures": "./src/__fixtures__/chart-data.ts",
-    "./phases": "./src/phases.ts"
+    "./normalize": "./src/normalize.ts",
+    "./phases": "./src/phases.ts",
+    "./scaling": "./src/scaling.ts"
   },
   "scripts": {
     "build": "INPUT=app.html vite build",

@@ -1,3 +1,4 @@
+import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
 import { z } from "zod";
 import { type ShotData } from "./client";
 import {
@@ -5,7 +6,7 @@ import {
   detectPressureCollapses,
   type PressureCollapse,
 } from "./events";
-import { normalizeValue, type PairedSample, pairedSamples } from "./normalize";
+import { type PairedSample, pairedSamples } from "./normalize";
 
 function getLastNormalized(values: number[], fieldName: string): number {
   const last = values.at(-1);
@@ -190,17 +191,16 @@ export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
   const temperatures = datapoints.temperature ?? [];
 
   // Find time to first drip: the first sample where the scale rose above 0.5g
-  // (5 in API units) — rose, not merely read. The scale can open a shot already
-  // above the threshold (residual water on the drip tray, a tare still
-  // settling), so a sample counts only once the scale has been seen at or below
-  // it; a scale that never settles reports null rather than a time describing
-  // the tare.
+  // — rose, not merely read. The scale can open a shot already above the
+  // threshold (residual water on the drip tray, a tare still settling), so a
+  // sample counts only once the scale has been seen at or below it; a scale
+  // that never settles reports null rather than a time describing the tare.
   let timeToFirstDripSec: number | null = null;
   let scaleSettled = false;
   for (let i = 0; i < shotWeights.length; i += 1) {
     const weight = shotWeights[i];
     const time = times[i];
-    if (weight !== undefined && weight <= 5) {
+    if (weight !== undefined && normalizeValue(weight, "shotWeight") <= 0.5) {
       scaleSettled = true;
     } else if (scaleSettled && weight !== undefined && time !== undefined) {
       timeToFirstDripSec = normalizeValue(time, "timeInShot");
@@ -225,7 +225,7 @@ export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
   return {
     shotId: shotData.id,
     profileName: profile.name ?? "Unknown",
-    totalDurationSec: shotData.duration / 10,
+    totalDurationSec: normalizeValue(shotData.duration, "duration"),
     finalWeightG: getLastNormalized(shotWeights, "shotWeight"),
     peakPressureBar: getMaxNormalized(pressures, "pressure"),
     waterPumpedMl: getLastNormalized(waterPumped, "waterPumped"),

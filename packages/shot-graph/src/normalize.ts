@@ -1,3 +1,10 @@
+/**
+ * A raw shot in real units, for the chart, its header and its annotations.
+ *
+ * Every conversion goes through `normalizeValue` from `./scaling`, the function
+ * the server uses too. This module divides nothing by itself.
+ */
+import { normalizeValue, type ScaledField } from "./scaling";
 import {
   type Annotation,
   type ChartDataPoint,
@@ -6,15 +13,23 @@ import {
   type ShotMeta,
 } from "./types";
 
-const SCALE = 10;
+/**
+ * A series the chart reads. Only a field the machine scales can be one, so a
+ * series cannot reach the chart in raw tenths.
+ */
+type ChartedField = ScaledField & keyof ChartDataPoint;
 
-function norm(value: number): number {
-  return value / SCALE;
-}
-
-function normAt(arr: number[] | undefined, i: number): number | undefined {
-  const v = arr?.[i];
-  return v !== undefined ? norm(v) : undefined;
+/**
+ * One sample of a series, in real units. A hole in the series stays
+ * `undefined`, so the chart leaves a gap rather than plotting zero.
+ */
+function seriesAt(
+  dp: ShotDatapoints,
+  field: ChartedField,
+  i: number,
+): number | undefined {
+  const v = dp[field]?.[i];
+  return v !== undefined ? normalizeValue(v, field) : undefined;
 }
 
 export function extractMeta(shot: ShotData): ShotMeta {
@@ -23,8 +38,8 @@ export function extractMeta(shot: ShotData): ShotMeta {
   return {
     id: shot.id,
     profileName: shot.profile.name ?? "Unknown",
-    duration: shot.duration / SCALE,
-    weight: last !== undefined ? norm(last) : 0,
+    duration: normalizeValue(shot.duration, "duration"),
+    weight: last !== undefined ? normalizeValue(last, "shotWeight") : 0,
   };
 }
 
@@ -42,13 +57,13 @@ function extractSeries(
   | "temperature"
 > {
   return {
-    pressure: normAt(dp.pressure, i),
-    targetPressure: normAt(dp.targetPressure, i),
-    pumpFlow: normAt(dp.pumpFlow, i),
-    targetPumpFlow: normAt(dp.targetPumpFlow, i),
-    weightFlow: normAt(dp.weightFlow, i),
-    shotWeight: normAt(dp.shotWeight, i),
-    temperature: normAt(dp.temperature, i),
+    pressure: seriesAt(dp, "pressure", i),
+    targetPressure: seriesAt(dp, "targetPressure", i),
+    pumpFlow: seriesAt(dp, "pumpFlow", i),
+    targetPumpFlow: seriesAt(dp, "targetPumpFlow", i),
+    weightFlow: seriesAt(dp, "weightFlow", i),
+    shotWeight: seriesAt(dp, "shotWeight", i),
+    temperature: seriesAt(dp, "temperature", i),
   };
 }
 
@@ -63,7 +78,7 @@ export function toChartData(
   for (let i = 0; i < times.length; i++) {
     const raw = times[i];
     if (raw === undefined) continue;
-    const time = norm(raw);
+    const time = normalizeValue(raw, "timeInShot");
     points.set(time, { time, ...extractSeries(dp, i) });
   }
 
@@ -73,15 +88,15 @@ export function toChartData(
     for (let i = 0; i < ctimes.length; i++) {
       const raw = ctimes[i];
       if (raw === undefined) continue;
-      const time = norm(raw);
+      const time = normalizeValue(raw, "timeInShot");
       const existing = points.get(time) ?? { time };
-      existing.pressureCmp = normAt(cdp.pressure, i);
-      existing.targetPressureCmp = normAt(cdp.targetPressure, i);
-      existing.pumpFlowCmp = normAt(cdp.pumpFlow, i);
-      existing.targetPumpFlowCmp = normAt(cdp.targetPumpFlow, i);
-      existing.weightFlowCmp = normAt(cdp.weightFlow, i);
-      existing.shotWeightCmp = normAt(cdp.shotWeight, i);
-      existing.temperatureCmp = normAt(cdp.temperature, i);
+      existing.pressureCmp = seriesAt(cdp, "pressure", i);
+      existing.targetPressureCmp = seriesAt(cdp, "targetPressure", i);
+      existing.pumpFlowCmp = seriesAt(cdp, "pumpFlow", i);
+      existing.targetPumpFlowCmp = seriesAt(cdp, "targetPumpFlow", i);
+      existing.weightFlowCmp = seriesAt(cdp, "weightFlow", i);
+      existing.shotWeightCmp = seriesAt(cdp, "shotWeight", i);
+      existing.temperatureCmp = seriesAt(cdp, "temperature", i);
       points.set(time, existing);
     }
   }
@@ -93,9 +108,11 @@ export function extractAnnotations(shot: ShotData): Annotation[] {
   const annotations: Annotation[] = [];
   const { shotWeight, pressure, timeInShot } = shot.datapoints;
 
-  // First drip: first index where shotWeight > 5 (raw units, = 0.5g)
+  // First drip: the first sample where the scale reads more than 0.5 g.
   if (shotWeight && timeInShot) {
-    const firstDripIdx = shotWeight.findIndex((w) => w > 5);
+    const firstDripIdx = shotWeight.findIndex(
+      (w) => normalizeValue(w, "shotWeight") > 0.5,
+    );
     const firstDripWeight = shotWeight[firstDripIdx];
     const firstDripTime = timeInShot[firstDripIdx];
     if (
@@ -104,8 +121,8 @@ export function extractAnnotations(shot: ShotData): Annotation[] {
       firstDripTime !== undefined
     ) {
       annotations.push({
-        time: norm(firstDripTime),
-        value: norm(firstDripWeight),
+        time: normalizeValue(firstDripTime, "timeInShot"),
+        value: normalizeValue(firstDripWeight, "shotWeight"),
         yAxisId: "right",
         label: "First drip",
         color: "var(--chart-weight)",
@@ -130,9 +147,9 @@ export function extractAnnotations(shot: ShotData): Annotation[] {
     }
     const maxTime = maxIdx >= 0 ? timeInShot[maxIdx] : undefined;
     if (maxTime !== undefined) {
-      const normalizedPressure = norm(maxVal);
+      const normalizedPressure = normalizeValue(maxVal, "pressure");
       annotations.push({
-        time: norm(maxTime),
+        time: normalizeValue(maxTime, "timeInShot"),
         value: normalizedPressure,
         yAxisId: "left",
         label: `${normalizedPressure.toFixed(1)} bar`,

@@ -2,7 +2,12 @@ import {
   londiniumShot32,
   londiniumShot33,
 } from "@gaggiuino/shot-graph/fixtures";
+import {
+  extractAnnotations,
+  extractMeta,
+} from "@gaggiuino/shot-graph/normalize";
 import { derivePhaseRegions } from "@gaggiuino/shot-graph/phases";
+import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
 import { describe, expect, it } from "vitest";
 import {
   mockShotData,
@@ -18,33 +23,6 @@ import {
   generateShotSummary,
 } from "./analysis";
 import { type ShotData, ShotDataSchema } from "./client";
-import { normalizeValue } from "./normalize";
-
-describe("normalizeValue", () => {
-  it("divides pressure by 10", () => {
-    expect(normalizeValue(91, "pressure")).toBe(9.1);
-  });
-
-  it("divides temperature by 10", () => {
-    expect(normalizeValue(910, "temperature")).toBe(91.0);
-  });
-
-  it("divides pumpFlow by 10", () => {
-    expect(normalizeValue(25, "pumpFlow")).toBe(2.5);
-  });
-
-  it("divides shotWeight by 10", () => {
-    expect(normalizeValue(381, "shotWeight")).toBe(38.1);
-  });
-
-  it("divides timeInShot by 10", () => {
-    expect(normalizeValue(340, "timeInShot")).toBe(34.0);
-  });
-
-  it("returns value unchanged for unknown fields", () => {
-    expect(normalizeValue(5, "someOtherField")).toBe(5);
-  });
-});
 
 describe("extractOutcomeMetrics", () => {
   it("extracts shot ID", () => {
@@ -449,21 +427,21 @@ describe("generateShotSummary edge cases", () => {
   });
 });
 
+/** Real captures, which both the server and the chart read. */
+const capturedShots = [
+  ["londiniumShot33", londiniumShot33],
+  ["londiniumShot32", londiniumShot32],
+] as const;
+
 /**
- * The chart and `get_shot_data` are two implementations of one rule, in two
- * packages that cannot share a module (there is no `shared-data` tag — see
- * AGENTS.md, "Turborepo"). These assertions are what keeps them one rule.
+ * The chart and `get_shot_data` are two implementations of one rule, one in
+ * each package. These assertions are what keeps them one rule.
  *
  * They run against `londiniumShot33`/`32` — ~190 and ~170 samples captured off a
  * real machine — rather than `mockShotData`'s five points at ten-second spacing,
  * because the divergence they pin was invisible at that resolution.
  */
 describe("phase segmentation agrees with the chart", () => {
-  const capturedShots = [
-    ["londiniumShot33", londiniumShot33],
-    ["londiniumShot32", londiniumShot32],
-  ] as const;
-
   for (const [name, shot] of capturedShots) {
     // Through the client's own boundary schema, not straight into the analysis
     // functions. It is what the machine's payload has to survive in production,
@@ -667,4 +645,31 @@ describe("phase segmentation agrees with the chart", () => {
       "Not available: this shot's profile does not name any phases.",
     );
   });
+});
+
+/**
+ * The server and the chart both convert a raw shot through
+ * `@gaggiuino/shot-graph/scaling`. These tests run both over the same captures
+ * and require the same numbers, so a consumer that divides for itself again
+ * fails here. `tools.test.ts` does the same for every series the chart draws.
+ */
+describe("unit conversion agrees with the chart", () => {
+  for (const [name, shot] of capturedShots) {
+    const metrics = extractOutcomeMetrics(ShotDataSchema.parse(shot));
+
+    it(`${name}: same duration and final weight as the chart header`, () => {
+      const meta = extractMeta(shot);
+
+      expect(meta.duration).toBe(metrics.totalDurationSec);
+      expect(meta.weight).toBe(metrics.finalWeightG);
+    });
+
+    it(`${name}: same peak pressure as the chart's annotation`, () => {
+      const peak = extractAnnotations(shot).find(
+        (annotation) => annotation.metric === "peakPressure",
+      );
+
+      expect(peak?.value).toBe(metrics.peakPressureBar);
+    });
+  }
 });

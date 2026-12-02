@@ -456,12 +456,13 @@ to a breakdown that cannot show the event it named. The events are in the text
 only. A structured `events` field would change the output schema of both
 tools and re-key their permission grants.
 
-`normalize.ts` holds `SCALE_BY_10` and `normalizeValue` in a module of their
-own because `events.ts` needs them and cannot import `analysis.ts` for them
-without a cycle.
+`SCALE_BY_10` and `normalizeValue` live in `@gaggiuino/shot-graph/scaling`,
+which the chart imports too (see "Data Format").
 
-`pairedSamples` lives there for the same reason. It pairs a measured series
-with its target series, and both this detector and the deviation metrics below
+`pairedSamples` lives in `apps/server/src/normalize.ts`, a module of its own
+because `events.ts` needs it and cannot import `analysis.ts` without a cycle.
+It stays in the server because only the server pairs series. It pairs a
+measured series with its target series, and both this detector and the deviation metrics below
 read a shot through it, so the two cannot disagree about what a sample is. An
 instant is a sample only when its time, reading and target all exist. A target
 of `0` or less comes back as `null`. Each sample keeps its wire `index`, so a
@@ -1475,9 +1476,22 @@ and a viewer who cannot separate two series by hue has no way to read the chart.
 
 ## Data Format
 
-Gaggiuino API returns values scaled by 10 (e.g., pressure 91 = 9.1 bar). The `normalize.ts` module handles conversion:
-- `SCALE_BY_10`: pressure, pumpFlow, targetPressure, targetPumpFlow, weightFlow, temperature, shotWeight
-- Time is in 10ths of seconds (350 = 35.0s)
+Gaggiuino API returns values scaled by 10 (e.g., pressure 91 = 9.1 bar). One module undoes it:
+`packages/shot-graph/src/scaling.ts`, exported as `@gaggiuino/shot-graph/scaling`.
+- `SCALE_BY_10`: duration, pressure, targetPressure, temperature, targetTemperature, pumpFlow, weightFlow, targetPumpFlow, shotWeight, waterPumped, timeInShot
+- Time is in 10ths of seconds (350 = 35.0s), and so is the shot's `duration`
+
+The server and the chart both convert through `normalizeValue`, and neither
+divides by itself. Before, the chart divided its own seven series and the
+server kept a longer list, so a scaled field that reached the chart from the
+longer list would have been drawn ten times too large. Now a field added to the
+set reaches both. The chart's `seriesAt` takes only a field name in the set, so
+a series the set does not scale does not compile. `analysis.test.ts` and
+`tools.test.ts` run both consumers over the real captures and require the same
+numbers.
+
+The module imports nothing, because the server image copies this one file out
+of the package (see "Docker").
 
 ## Test coverage
 
@@ -1784,7 +1798,9 @@ bust unrelated build caches.
 Package boundaries are enforced via `turbo boundaries`. Five tags: `app`,
 `mcp-app`, `shared-ui`, `design-system`, `config`. Apps cannot cross-import,
 mcp-apps cannot cross-import, `design-system` sits at the bottom. There is no
-`shared-data` tag — `normalize.ts` lives in `apps/server`, not a shared package.
+`shared-data` tag. Code that the server and the chart share lives in
+`packages/shot-graph` and is a package export: `./scaling` at runtime, and
+`./phases`, `./normalize` and `./fixtures` for the server's agreement tests.
 
 Do NOT change root `lint` to `turbo run lint` (infinite loop).
 
@@ -1799,6 +1815,12 @@ The server resolves the MCP App at runtime via
 `createRequire(...).resolve("@gaggiuino/shot-graph/app.html")`, so the package
 must declare an `./app.html` export and a `dist/` build output, and the runner
 stage must `COPY` that `dist/` explicitly.
+
+The server also imports `@gaggiuino/shot-graph/scaling` at runtime. The runner
+copies that one file, `src/scaling.ts`, and not the rest of the package's
+`src/`, which is the app's React code. So `scaling.ts` must import nothing. A
+new runtime import from the package needs its own `COPY`. Without it the server
+cannot start, and `scripts/image-smoke.sh` fails the build leg.
 
 **The image installs the server's runtime closure and nothing else** — four npm
 packages (`@modelcontextprotocol/server`, `@modelcontextprotocol/core`, `zod`,

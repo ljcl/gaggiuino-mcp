@@ -1,3 +1,4 @@
+import { normalizeValue, SCALE_BY_10 } from "@gaggiuino/shot-graph/scaling";
 import {
   type InputRequiredResult,
   type ToolAnnotations,
@@ -33,7 +34,6 @@ import { MISSING_GUIDANCE_TEXT, renderDialInGuidance } from "./guidance";
 import { MAX_RECENT_SHOTS, walkShotsBack } from "./history";
 import { extractServiceHistory, formatMaintenance } from "./maintenance";
 import { loadSecurityConfig } from "./mcpAuth";
-import { normalizeValue, SCALE_BY_10 } from "./normalize";
 import {
   type CatalogEntry,
   type CatalogLookup,
@@ -317,7 +317,7 @@ const ProfileListOutput = z.object({
  * `additionalProperties: false` so the rule is advertised as well as enforced.
  *
  * **Units are the profile's own and are NOT the x10 wire format.** `SCALE_BY_10`
- * describes shot *datapoints*; a profile's times are milliseconds and its
+ * describes a shot record; a profile's times are milliseconds and its
  * temperatures real degrees. The `.max()` bounds are there mostly to catch that
  * confusion in the direction it actually happens: a model that has just read a
  * shot has `pressure: 91` and `temperature: 910` in front of it, and `.max(20)`
@@ -735,7 +735,7 @@ function formatRawShotData(shot: Record<string, unknown>): string {
   const duration = (shot.duration as number) ?? 0;
   const lines = [
     `Shot #${shot.id ?? "N/A"} Raw Data`,
-    `Duration: ${(duration / 10).toFixed(1)}s`,
+    `Duration: ${normalizeValue(duration, "duration").toFixed(1)}s`,
     "",
     "Profile:",
     `  Name: ${profile.name ?? "Unknown"}`,
