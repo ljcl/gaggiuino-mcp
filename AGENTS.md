@@ -378,6 +378,20 @@ Anything that is *not* a 404 propagates. A partial list that quietly dropped the
 shots a broken machine could not serve would be indistinguishable from a
 complete one.
 
+**An id is one path segment.** Every id the client puts into a path goes
+through `idSegment` in `client.ts`, which encodes it, so `/`, `?` and `#` stay in
+the segment. Shot ids used to go in as they came, so `get_shot_data` with
+`../settings` asked the machine for `/api/settings`. The shot tools are
+read-only, and a host runs them without a prompt. That body failed the shot
+schema, so nothing leaked, but the schema was the only thing between the caller
+and the MQTT password and service tokens in it. Encoding leaves `.` as it is,
+and a URL resolves `.` and `..` segments. So `idSegment` also refuses `.`, `..`,
+an empty id, and a string it cannot encode. It refuses before any request, with
+an `UnusableIdError`, which `describeUpstreamError` turns into a result. Profile
+ids go through it too, although they come from the machine's own list: a `..`
+there would send a DELETE to `/api/`. `shotIdFromPath` decodes the id, so a 404
+names it as the caller sent it. Ids stay opaque: nothing checks for a number.
+
 ### An event is a measurement, and its threshold is measured too
 
 `events.ts` fills the `events` array `get_shot_data` has always advertised and

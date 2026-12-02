@@ -22,6 +22,7 @@ import {
 import {
   MalformedUpstreamError,
   ReadAbortedError,
+  UnusableIdError,
   UpstreamHttpError,
   UpstreamUnreachableError,
 } from "./errors";
@@ -181,6 +182,55 @@ describe("client", () => {
 
       expect(shot.id).toBe("1706547890");
       expect(shot.profile.name).toBe("LMD 9-8 v1.5 (milk)");
+    });
+
+    it("keeps the id inside one path segment", async () => {
+      // Sent as it came, this id asked the machine for /api/settings, whose
+      // system section carries the MQTT password and two service tokens.
+      let settingsRequests = 0;
+      const shotPaths: string[] = [];
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/settings", () => {
+          settingsRequests += 1;
+          return HttpResponse.json({});
+        }),
+        http.get("http://gaggiuino.local/api/shots/*", ({ request }) => {
+          shotPaths.push(new URL(request.url).pathname);
+          return HttpResponse.json({ error: "no" }, { status: 404 });
+        }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      await expect(client.getShotData("../settings")).rejects.toMatchObject({
+        path: "/api/shots/..%2Fsettings",
+        status: 404,
+      });
+      expect(shotPaths).toEqual(["/api/shots/..%2Fsettings"]);
+      expect(settingsRequests).toBe(0);
+    });
+
+    it.each([
+      ["..", "a URL resolves it to /api/"],
+      [".", "a URL resolves it to /api/shots/"],
+      ["", "it names the collection"],
+      ["\uD800", "it cannot be encoded"],
+    ])("refuses the id %j before any request: %s", async (id) => {
+      resetClient();
+      let requests = 0;
+      mockServer.use(
+        http.all("http://gaggiuino.local/*", () => {
+          requests += 1;
+          return HttpResponse.json({ error: "no" }, { status: 404 });
+        }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      const refusal = client.getShotData(id);
+      await expect(refusal).rejects.toThrow(UnusableIdError);
+      await expect(refusal).rejects.toMatchObject({ id, kind: "shot" });
+      expect(requests).toBe(0);
+      // A refused id says nothing about whether the machine is up.
+      expect(getUpstreamHealth()).toEqual({ state: "unknown" });
     });
   });
 
@@ -936,6 +986,29 @@ describe("client", () => {
       await expect(
         client.getProfileDefinition("my profile"),
       ).resolves.toMatchObject({ name: "18g Double" });
+    });
+
+    it("refuses a dot-segment profile id before any request, on every call that takes one", async () => {
+      // Profile ids come from the machine's own list. Encoded, `..` is still
+      // `..`, and the delete would go to /api/.
+      let requests = 0;
+      mockServer.use(
+        http.all("http://gaggiuino.local/*", () => {
+          requests += 1;
+          return HttpResponse.json({ error: "no" }, { status: 404 });
+        }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      await expect(client.getProfileDefinition("..")).rejects.toMatchObject({
+        id: "..",
+        kind: "profile",
+      });
+      await expect(client.selectProfile("..")).rejects.toThrow(UnusableIdError);
+      await expect(client.deleteProfileFromMachine("..")).rejects.toThrow(
+        UnusableIdError,
+      );
+      expect(requests).toBe(0);
     });
 
     it("rejects a body that is not a profile object", async () => {

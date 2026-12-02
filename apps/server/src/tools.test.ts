@@ -2547,6 +2547,43 @@ describe("tool dispatch", () => {
       expect(result.text).toContain("get_latest_shot_id");
     });
 
+    it("asks for the shot the caller named, never another endpoint, and names the id back", async () => {
+      // Sent as it came, this id asked the machine for its settings, which a
+      // read-only tool must not reach.
+      let settingsRequests = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/settings", () => {
+          settingsRequests += 1;
+          return HttpResponse.json(mockMachineSettingsFromDocs);
+        }),
+        http.get("http://gaggiuino.local/api/shots/*", () =>
+          HttpResponse.json({ error: "no" }, { status: 404 }),
+        ),
+      );
+      const result = await handleToolCall("get_shot_data", {
+        shot_id: "../settings",
+      });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("No shot with id '../settings'");
+      expect(settingsRequests).toBe(0);
+    });
+
+    it("refuses a dot-segment shot id as a result, with no request", async () => {
+      let requests = 0;
+      mockServer.use(
+        http.all("http://gaggiuino.local/*", () => {
+          requests += 1;
+          return HttpResponse.json({ error: "no" }, { status: 404 });
+        }),
+      );
+      const result = await handleToolCall("get_shot_raw_json", {
+        shot_id: "..",
+      });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("'..' cannot be a shot id");
+      expect(requests).toBe(0);
+    });
+
     it("maps an empty upstream payload to a malformed-response result", async () => {
       mockServer.use(
         http.get("http://gaggiuino.local/api/shots/1706547890", () =>

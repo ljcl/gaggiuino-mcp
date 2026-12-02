@@ -31,10 +31,11 @@
  * | `DELETE /api/profile-select/*` | §2 L41-44 | none; **never retried** |
  * | `POST /api/profile` | §2 L77-96 | none; body, and **never retried** |
  *
- * The reference spells ids as a wildcard `*` rather than `{id}`. A GET with a
- * TTL is also shared: concurrent callers wait for one request (`inFlight`).
- * Every GET takes its caller's abort signal and stops when the caller stops
- * waiting. The writes take none.
+ * The reference spells ids as a wildcard `*` rather than `{id}`. Each id goes
+ * into its path through `idSegment`, which encodes it and refuses `.` and `..`
+ * before any request. A GET with a TTL is also shared: concurrent callers wait
+ * for one request (`inFlight`). Every GET takes its caller's abort signal and
+ * stops when the caller stops waiting. The writes take none.
  *
  * ### What this client deliberately does not call
  *
@@ -120,6 +121,7 @@ import { loadMachineUrl } from "./config";
 import {
   MalformedUpstreamError,
   ReadAbortedError,
+  UnusableIdError,
   UpstreamHttpError,
   UpstreamUnreachableError,
 } from "./errors";
@@ -226,6 +228,35 @@ type HttpMethod = "DELETE" | "GET" | "POST";
  */
 export function cacheKey(method: HttpMethod, path: string): string {
   return `${method}:${path}`;
+}
+
+/**
+ * One id as one path segment, or an `UnusableIdError` before any request.
+ *
+ * `encodeURIComponent` keeps `/`, `?` and `#` inside the segment. Without it, a
+ * shot id of `../settings` asked the machine for `/api/settings`. Its `system`
+ * section carries the MQTT password and two service tokens (rest-api.md
+ * L112-122, L178-197). The shot tools are read-only, so a host runs them
+ * without a prompt, and only the shot schema stood between that body and the
+ * caller.
+ *
+ * Encoding leaves `.` as it is, and a URL resolves a `.` or `..` segment. So
+ * those two are refused. An empty id is refused too, because it names the
+ * collection. `encodeURIComponent` throws on a string that is not well-formed
+ * Unicode, and that is refused the same way.
+ *
+ * Profile ids come from the machine's own list, and they go through here too.
+ * A profile id of `..` would send a DELETE to `/api/`.
+ */
+function idSegment(kind: "profile" | "shot", id: string): string {
+  if (id === "" || id === "." || id === "..") {
+    throw new UnusableIdError(kind, id);
+  }
+  try {
+    return encodeURIComponent(id);
+  } catch {
+    throw new UnusableIdError(kind, id);
+  }
 }
 
 /**
@@ -1239,10 +1270,14 @@ export function createClient(config: ClientConfig) {
     },
 
     async getShotData(shotId: string, signal?: AbortSignal): Promise<ShotData> {
-      return request(`/api/shots/${shotId}`, ShotDataSchema, {
-        signal,
-        ttlMs: SHOT_TTL_MS,
-      });
+      return request(
+        `/api/shots/${idSegment("shot", shotId)}`,
+        ShotDataSchema,
+        {
+          signal,
+          ttlMs: SHOT_TTL_MS,
+        },
+      );
     },
 
     async getMachineProfiles(signal?: AbortSignal): Promise<MachineProfile[]> {
@@ -1269,7 +1304,7 @@ export function createClient(config: ClientConfig) {
       signal?: AbortSignal,
     ): Promise<MachineProfileDefinition> {
       return request(
-        `/api/profile/${encodeURIComponent(machineProfileId)}`,
+        `/api/profile/${idSegment("profile", machineProfileId)}`,
         MachineProfileDefinitionSchema,
         { signal, ttlMs: MACHINE_CONFIG_TTL_MS },
       );
@@ -1319,7 +1354,7 @@ export function createClient(config: ClientConfig) {
      */
     async selectProfile(machineProfileId: string): Promise<void> {
       await perform(
-        `/api/profile-select/${encodeURIComponent(machineProfileId)}`,
+        `/api/profile-select/${idSegment("profile", machineProfileId)}`,
         statusReader,
         { method: "POST" },
       );
@@ -1399,7 +1434,7 @@ export function createClient(config: ClientConfig) {
      * somebody establishes that ids are stable.
      */
     async deleteProfileFromMachine(machineProfileId: string): Promise<void> {
-      const id = encodeURIComponent(machineProfileId);
+      const id = idSegment("profile", machineProfileId);
       try {
         await perform(`/api/profile-select/${id}`, statusReader, {
           maxAttempts: 1,

@@ -4,9 +4,10 @@
  * Most of it is the failure classes raised at the upstream (Gaggiuino machine)
  * boundary: the tool dispatcher turns each of these into an `isError` tool
  * result whose text tells the model what to do next, rather than letting an
- * opaque message escape to the host. `ReadAbortedError` is raised at the same
- * boundary but is about the caller, not the machine. Anything not in this file
- * is treated as a programmer error and surfaces as a generic failure.
+ * opaque message escape to the host. `ReadAbortedError` and `UnusableIdError`
+ * are raised at the same boundary but are about the caller, not the machine.
+ * Anything not in this file is treated as a programmer error and surfaces as a
+ * generic failure.
  *
  * `formatFieldIssues` is the other kind — a caller sent bad arguments rather
  * than the machine misbehaving — and lives here because it answers the same
@@ -125,6 +126,30 @@ export class ReadAbortedError extends Error {
 }
 
 /**
+ * An id the client will not put into a request path. No request was sent.
+ *
+ * The client encodes every id it puts into a path, so `/`, `?` and `#` stay
+ * inside one segment. Encoding leaves `.` as it is, and a URL resolves the dot
+ * segments `.` and `..`: `/api/shots/..` is a request for `/api/`. An empty id
+ * names the collection, not one member of it. And `encodeURIComponent` cannot
+ * encode a string that is not well-formed Unicode. So the client refuses all
+ * of these before any request, with this error.
+ *
+ * It says nothing about whether the machine is up, so it does not touch
+ * `/health` or the fail-fast window. Ids stay opaque otherwise: the client does
+ * not check that an id is a number.
+ */
+export class UnusableIdError extends Error {
+  constructor(
+    readonly kind: "profile" | "shot",
+    readonly id: string,
+  ) {
+    super(`'${id}' cannot be a ${kind} id in a request path`);
+    this.name = "UnusableIdError";
+  }
+}
+
+/**
  * The text for a call whose read was aborted.
  *
  * A client that went away never reads it. A client whose call was cut short
@@ -136,11 +161,16 @@ export function describeAborted(error: ReadAbortedError): string {
   return `The call stopped before the machine answered: ${error.reason}. Nothing was changed on the machine. If the answer is still needed, call the tool again in a moment.`;
 }
 
-/** Pull the shot id back out of a `/api/shots/<id>` path, if that is what it is. */
+/**
+ * Pull the shot id back out of a `/api/shots/<id>` path, if that is what it is.
+ *
+ * The client encodes the id into the path, so this decodes it. The text then
+ * names the id as the caller sent it: `../settings`, not `..%2Fsettings`.
+ */
 function shotIdFromPath(path: string): string | undefined {
   const match = path.match(/^\/api\/shots\/([^/]+)$/);
-  const id = match?.[1];
-  return id === "latest" ? undefined : id;
+  if (match?.[1] === undefined || match[1] === "latest") return undefined;
+  return decodeURIComponent(match[1]);
 }
 
 /**
@@ -210,6 +240,9 @@ export function unreachableLogFields(
  * A `ReadAbortedError` gets `null` on purpose. It says nothing about the
  * machine, so a tool must not turn it into an answer about the machine. It
  * throws it on, and the dispatcher answers it.
+ *
+ * An `UnusableIdError` gets text. It is not about the machine either, but it
+ * has an answer: the id cannot be sent, and nothing was.
  */
 export function describeUpstreamError(
   error: unknown,
@@ -246,6 +279,14 @@ export function describeUpstreamError(
       return `Something at ${machineUrl} answered ${error.path}, but not with JSON: ${error.detail}. The Gaggiuino answers in JSON, so this is probably a different device or web page on that address, such as a router page, a captive portal, or another device that now has the machine's IP address. Ask the user to check that GAGGIUINO_URL is the Gaggiuino's own address. If it is, the machine may be mid-reboot, and retrying may help.`;
     }
     return `The Gaggiuino machine returned a response for ${error.path} that this server could not understand: ${error.detail}. The machine may be mid-reboot, or running firmware this server does not support. Retrying may help; if it does not, this is a bug worth reporting.`;
+  }
+
+  if (error instanceof UnusableIdError) {
+    const advice =
+      error.kind === "shot"
+        ? "Call get_latest_shot_id for the id of the most recent shot, or list_recent_shots for older ones."
+        : "Profile ids come from the machine's own list. Call list_profiles to see them.";
+    return `'${error.id}' cannot be a ${error.kind} id. In a request to the machine it would name a different endpoint, or no endpoint, so no request was sent and nothing changed on the machine. ${advice}`;
   }
 
   return null;

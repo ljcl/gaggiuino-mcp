@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   describeUpstreamError,
   MalformedUpstreamError,
+  UnusableIdError,
   UpstreamHttpError,
   UpstreamUnreachableError,
   unreachableLogFields,
@@ -145,6 +146,50 @@ describe("describeUpstreamError", () => {
       expect(text).toBe(
         "The Gaggiuino machine does not support /api/maintenance (HTTP 501), so it did nothing. Retrying will not help.",
       );
+    });
+  });
+
+  describe("a shot id", () => {
+    it("names a missing shot by the id the caller sent, not its encoded form", () => {
+      const text = describeUpstreamError(
+        new UpstreamHttpError(404, "Not Found", "/api/shots/..%2Fsettings"),
+        "http://192.168.1.20",
+      );
+
+      expect(text).toContain("No shot with id '../settings' exists");
+    });
+
+    it("does not read a 404 on the latest-shot endpoint as a missing shot", () => {
+      const text = describeUpstreamError(
+        new UpstreamHttpError(404, "Not Found", "/api/shots/latest"),
+        "http://192.168.1.20",
+      );
+
+      expect(text).toContain("has no endpoint at /api/shots/latest");
+    });
+  });
+
+  describe("an id the client refused to send", () => {
+    it("says no request was sent, and where a usable shot id comes from", () => {
+      const text = describeUpstreamError(
+        new UnusableIdError("shot", ".."),
+        "http://192.168.1.20",
+      );
+
+      expect(text).toContain("'..' cannot be a shot id");
+      expect(text).toContain("no request was sent");
+      expect(text).toContain("get_latest_shot_id");
+    });
+
+    it("sends a caller to list_profiles for a profile id", () => {
+      const text = describeUpstreamError(
+        new UnusableIdError("profile", "."),
+        "http://192.168.1.20",
+      );
+
+      expect(text).toContain("'.' cannot be a profile id");
+      expect(text).toContain("nothing changed on the machine");
+      expect(text).toContain("list_profiles");
     });
   });
 });
