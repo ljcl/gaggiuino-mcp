@@ -81,6 +81,12 @@ jobs:
           bun run turbo run test typecheck build knip
           bun run turbo boundaries
 
+      # The root dev scripts run as processes under their own small suite.
+      # It is not a turbo task, so it runs in full on every event. It needs
+      # Playwright's package, not its browser.
+      - name: Script tests
+        run: bun run test:scripts
+
       # Coverage is computed on every run. `check` publishes it in its job
       # summary, so test-depth regressions are visible at review time.
       - name: Coverage

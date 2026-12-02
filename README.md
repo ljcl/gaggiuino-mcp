@@ -502,7 +502,7 @@ bun install          # Install all dependencies
 bun run build        # Build all packages (Turborepo)
 bun run test         # Run all tests
 bun run lint         # Lint all packages
-bun run check        # lint + test + typecheck + build + knip + boundaries + size
+bun run check        # lint + test + typecheck + build + knip + boundaries + size + script tests
 
 # Server
 cd apps/server

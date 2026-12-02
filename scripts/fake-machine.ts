@@ -14,7 +14,8 @@
  * Everything worth checking — the payloads and the routing — lives in
  * `apps/server/src/__fixtures__/fakeMachine.ts`, which is type-checked, inside
  * the coverage set, and driven by `fakeMachine.test.ts` through the real client.
- * What is left here is a port and a listener.
+ * What is left here is a port and a listener. `scripts/fake-machine.test.ts`
+ * runs this file as a process to check how it refuses a port it cannot use.
  *
  * The split is also what keeps the fake out of the published image. This file is
  * at the repo root, and `apps/server/Dockerfile` copies only
@@ -57,17 +58,31 @@ function parsePort(argv: string[]): number {
   return value;
 }
 
-const port = parsePort(process.argv.slice(2));
+/** Bind the port, or exit with a message that names the fix. `Bun.serve`
+ *  throws when the port is taken. Uncaught, that prints a source excerpt and a
+ *  stack trace around the one useful fact. Any other bind failure is not a
+ *  mistake this script can name, so it propagates as it came. */
+function listen(port: number): ReturnType<typeof Bun.serve> {
+  try {
+    return Bun.serve({
+      fetch(request) {
+        const { pathname } = new URL(request.url);
+        const { body, status } = routeFakeMachine(request.method, pathname);
+        console.error(`${status} ${request.method} ${pathname}`);
+        return Response.json(body, { status });
+      },
+      port,
+    });
+  } catch (error) {
+    if ((error as { code?: unknown }).code !== "EADDRINUSE") throw error;
+    console.error(
+      `Port ${port} is already in use. Stop what is listening there, or pass another port: bun run fake-machine --port N`,
+    );
+    process.exit(1);
+  }
+}
 
-const server = Bun.serve({
-  fetch(request) {
-    const { pathname } = new URL(request.url);
-    const { body, status } = routeFakeMachine(request.method, pathname);
-    console.error(`${status} ${request.method} ${pathname}`);
-    return Response.json(body, { status });
-  },
-  port,
-});
+const server = listen(parsePort(process.argv.slice(2)));
 
 console.error(
   [

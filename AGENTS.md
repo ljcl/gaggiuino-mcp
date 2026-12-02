@@ -1474,6 +1474,15 @@ Where an assertion lives depends on what it needs, not on which package it is in
   `@gaggiuino/design-system/color` — would pick the package by what is convenient
   rather than by what the assertion needs, which is the one thing this section says not to do.
 
+- **What a root dev script prints at the terminal** is tested on a real `bun` process, with
+  `bun run test:scripts` (`vitest.scripts.config.ts`, `scripts/*.test.ts`). A stack trace and
+  an exit status exist only at the process boundary, and root `scripts/` is in no workspace.
+  The suite is not a turbo task. The scripts import fixtures from two packages, and a cached
+  pass would need an input list for them, kept in step by hand. So `check` and CI's `test`
+  job run it in full. Each refused `bun run shots` run also passes `--list --url` at a closed
+  port. A script that wrongly accepts its flags then fails on a refused fetch, not on a
+  Storybook build or a browser.
+
 None of them has a `test:coverage` script, so none produces a `coverage/` directory and the
 unthresholded rule above still holds. What does *not* belong anywhere is a jsdom harness for
 components: if it renders, it belongs in a story.
@@ -1565,7 +1574,7 @@ pushes, so PR job summaries show deltas vs `main`.
 Run this gate before declaring a task complete or opening a PR.
 
 ```bash
-bun run check              # lint + test + typecheck + build + knip + boundaries + size (Turborepo)
+bun run check              # lint + test + typecheck + build + knip + boundaries + size + script tests
 bun run check:affected     # same, package tasks scoped to the diff; lint and knip whole-repo
 bun run knip               # Dead code / unused export analysis
 bun run test:stories       # Every story renders in headless Chromium (needs Playwright browsers)
@@ -1584,12 +1593,13 @@ bun run coverage:summary  # Aggregate coverage-summary.json reports into a markd
 bun run size              # Assert the MCP App bundle size budget (--strict to require the artifact)
 bun run test:stories      # Run every Storybook story as a Vitest browser-mode smoke test
 bun run test:stories:coverage # Same, plus render-path coverage into coverage-stories/
+bun run test:scripts      # Run the root dev scripts (fake-machine, shots) as processes
 bun run typecheck         # TS across every workspace package
 bun run typecheck:affected # Typecheck only packages affected by the diff
 bun run lint               # Biome, repo-wide (NOT `turbo run lint` — infinite loop)
 bun run lint:fix           # Biome, applying fixes
 bun run boundaries         # turbo boundaries (tag-based layering check)
-bun run check              # lint + test + typecheck + build + knip + boundaries + size
+bun run check              # lint + test + typecheck + build + knip + boundaries + size + script tests
 bun run check:affected     # same, package tasks scoped to the diff; lint and knip whole-repo
 bun run dev                # Dev mode (via Turborepo)
 bun run storybook          # Storybook on port 6006 (via Turborepo)
@@ -1798,9 +1808,9 @@ a weekly schedule. `test` and `stories` run side by side, and `check` reports bo
   land inline on the PR diff — a turbo task-name prefix would stop GitHub parsing them. PRs then
   run `turbo run test typecheck build --affected` against the PR's base commit
   (`TURBO_SCM_BASE`), then knip unscoped, plus `turbo boundaries`; pushes to `main` run the same
-  tasks unscoped (full check). Both continue with `turbo run test:coverage`, an upload of the
-  coverage reports, the bundle size budget, and an informational knip JSON summary into the
-  job summary.
+  tasks unscoped (full check). Both continue with `bun run test:scripts`,
+  `turbo run test:coverage`, an upload of the coverage reports, the bundle size budget, and an
+  informational knip JSON summary into the job summary.
 - **`stories`** — the setup action, Playwright Chromium setup, `turbo run test:stories:coverage`,
   and an upload of its coverage report.
 - **`check`** — needs both. It downloads the two coverage uploads, restores the cached `main`

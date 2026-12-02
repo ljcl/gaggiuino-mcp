@@ -48,6 +48,42 @@ interface Options {
   rebuild: boolean;
 }
 
+const USAGE =
+  "Usage: bun run shots [--list] [--width N] [--height N] [--dark] [--globals NAME:VALUE] [--hover SELECTOR] [--hover-at X,Y] [--wait MS] [--out DIR] [--url ORIGIN] [--rebuild] <story-id>…";
+
+/** A mistake on the command line. `main` prints its message and the usage
+ *  line, with no stack trace, and exits 1. */
+class UsageError extends Error {}
+
+/** A whole number of at least `min`. A bare `Number(...)` turned `abc` into
+ *  `NaN`, which failed much later inside Playwright, and an empty value into 0. */
+function wholeNumber(flag: string, raw: string, min: number, unit: string) {
+  const value = Number(raw);
+  if (raw.trim() === "" || !Number.isSafeInteger(value) || value < min) {
+    throw new UsageError(
+      `${flag} takes a whole number of ${unit}, ${min} or more. Got "${raw}".`,
+    );
+  }
+  return value;
+}
+
+/** `X,Y`: two fractions of the hovered element's box, each from 0 to 1. The
+ *  old parse was silent: a missing half fell back to 0.5, an empty one became
+ *  0, and a word became `NaN`. */
+function fractionPair(flag: string, raw: string): { x: number; y: number } {
+  const fraction = (value: number | undefined): value is number =>
+    value !== undefined && Number.isFinite(value) && value >= 0 && value <= 1;
+  const [x, y, extra] = raw
+    .split(",")
+    .map((part) => (part.trim() === "" ? Number.NaN : Number(part)));
+  if (!fraction(x) || !fraction(y) || extra !== undefined) {
+    throw new UsageError(
+      `${flag} takes two fractions from 0 to 1 as X,Y, for example 0.5,0.5. Got "${raw}".`,
+    );
+  }
+  return { x, y };
+}
+
 function parseArgs(argv: string[]): Options {
   const options: Options = {
     storyIds: [],
@@ -65,7 +101,7 @@ function parseArgs(argv: string[]): Options {
     const arg = argv[i]!;
     const next = () => {
       const value = argv[i + 1];
-      if (value === undefined) throw new Error(`${arg} needs a value`);
+      if (value === undefined) throw new UsageError(`${arg} needs a value.`);
       i += 1;
       return value;
     };
@@ -74,10 +110,10 @@ function parseArgs(argv: string[]): Options {
         options.list = true;
         break;
       case "--width":
-        options.width = Number(next());
+        options.width = wholeNumber(arg, next(), 1, "pixels");
         break;
       case "--height":
-        options.height = Number(next());
+        options.height = wholeNumber(arg, next(), 1, "pixels");
         break;
       case "--out":
         options.outDir = path.resolve(repoRoot, next());
@@ -94,19 +130,17 @@ function parseArgs(argv: string[]): Options {
       case "--hover":
         options.hover = next();
         break;
-      case "--hover-at": {
-        const [x, y] = next().split(",").map(Number);
-        options.hoverAt = { x: x ?? 0.5, y: y ?? 0.5 };
+      case "--hover-at":
+        options.hoverAt = fractionPair(arg, next());
         break;
-      }
       case "--wait":
-        options.waitMs = Number(next());
+        options.waitMs = wholeNumber(arg, next(), 0, "milliseconds");
         break;
       case "--rebuild":
         options.rebuild = true;
         break;
       default:
-        if (arg.startsWith("--")) throw new Error(`Unknown flag: ${arg}`);
+        if (arg.startsWith("--")) throw new UsageError(`Unknown flag: ${arg}.`);
         options.storyIds.push(arg);
     }
   }
@@ -165,12 +199,27 @@ async function fetchStoryIds(origin: string): Promise<string[]> {
     .map((entry) => `${entry.id}\t${entry.title} › ${entry.name}`);
 }
 
-async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2));
+/** The options, or `undefined` after printing why there are none. Nothing is
+ *  built or launched before this returns, so a typo costs no Storybook build. */
+function readOptions(argv: string[]): Options | undefined {
+  let options: Options;
+  try {
+    options = parseArgs(argv);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(`${error.message}\n${USAGE}`);
+    return undefined;
+  }
   if (!options.list && options.storyIds.length === 0) {
-    console.error(
-      "Usage: bun run shots [--list] [--width N] [--height N] [--dark] [--hover SELECTOR] [--url ORIGIN] <story-id>…",
-    );
+    console.error(USAGE);
+    return undefined;
+  }
+  return options;
+}
+
+async function main(): Promise<void> {
+  const options = readOptions(process.argv.slice(2));
+  if (!options) {
     process.exitCode = 1;
     return;
   }
