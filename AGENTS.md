@@ -1208,8 +1208,8 @@ Three rules the shell exists to enforce:
   offers in the `capabilities` it passes to `useHostRoot`, which `ui/initialize`
   sends as `appCapabilities`. The spec lets a host decline a mode the app did
   not declare, and then the fullscreen button would do nothing. The shot graph
-  declares its modes in `handshake.ts`, and `handshake.test.ts` checks the
-  list, because no test renders `main.tsx`.
+  declares its modes in `handshake.ts`, which `ShotGraphApp.tsx` passes to
+  `useHostRoot`, and `handshake.test.ts` checks the list.
 - **Components stay presentational.** `AppShell`, `ErrorState`, and
   `ToolbarButton` take props, not an `App`, so Storybook renders every state
   and the hooks stay the only thing that touches the host. That includes the

@@ -404,7 +404,7 @@ export const Interactive: Story = {
 };
 
 /**
- * Renders the story inside the same shell `main.tsx` mounts in the MCP app,
+ * Renders the story inside the same shell `ShotGraphApp.tsx` uses in the MCP app,
  * so mobile previews reflect what ships to hosts.
  */
 function MobileCardShell({ children }: { children: React.ReactNode }) {
@@ -551,7 +551,7 @@ export const InAppShell: Story = {
 
 /**
  * The same composition in fullscreen, at a 1280×720 window, with the toolbar
- * `main.tsx` shows there.
+ * `ShotGraphApp.tsx` shows there.
  *
  * The chart shrinks to the height the toolbar and the header leave, so the
  * time axis and the legend, the only series toggles, stay on screen. Sized

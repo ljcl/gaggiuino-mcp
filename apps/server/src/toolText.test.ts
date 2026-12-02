@@ -5,7 +5,7 @@ import {
   routeFakeMachine,
 } from "./__fixtures__/fakeMachine";
 import { mockShotWithCollapse } from "./__fixtures__/pressureSeries";
-import { MACHINE_URL, resetClient } from "./client";
+import { getMachineUrl, resetClient } from "./client";
 import { handleToolCall, TOOLS } from "./server";
 import { mockServer } from "./test-setup";
 
@@ -163,10 +163,10 @@ interface Scenario {
 /** The synthetic shot: a pressure collapse, and a commanded brew temperature. */
 function serveCollapseShot(): void {
   mockServer.use(
-    http.get(`${MACHINE_URL}/api/shots/latest`, () =>
+    http.get(`${getMachineUrl()}/api/shots/latest`, () =>
       HttpResponse.json([{ lastShotId: mockShotWithCollapse.id }]),
     ),
-    http.get(`${MACHINE_URL}/api/shots/${mockShotWithCollapse.id}`, () =>
+    http.get(`${getMachineUrl()}/api/shots/${mockShotWithCollapse.id}`, () =>
       HttpResponse.json([mockShotWithCollapse]),
     ),
   );
@@ -263,7 +263,7 @@ beforeEach(() => {
   resetClient({ initialDelayMs: 1 });
   // The fake machine's route table, as fakeMachine.test.ts mounts it.
   mockServer.use(
-    http.all(`${MACHINE_URL}/*`, ({ request }) => {
+    http.all(`${getMachineUrl()}/*`, ({ request }) => {
       const { pathname } = new URL(request.url);
       const { body, status } = routeFakeMachine(request.method, pathname);
       return new HttpResponse(JSON.stringify(body), {

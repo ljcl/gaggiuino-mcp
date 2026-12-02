@@ -350,7 +350,7 @@ export const DarkTheme: Story = {
   },
 };
 
-/** The shell `main.tsx` mounts in, so the mobile preview is what ships. */
+/** The shell `ShotGraphApp.tsx` renders in, so the mobile preview is what ships. */
 function MobileCardShell({ children }: { children: React.ReactNode }) {
   return <AppShell mode="mobile">{children}</AppShell>;
 }
@@ -404,7 +404,8 @@ export const MobileComparison: Story = {
 };
 
 /**
- * Fullscreen at a 1280×720 window, with the toolbar `main.tsx` shows there.
+ * Fullscreen at a 1280×720 window, with the toolbar `ShotGraphApp.tsx` shows
+ * there.
  *
  * The plot shrinks to the height the toolbar and the header leave, so the flow
  * axis and its label stay on screen. Sized from its width alone, the plot ran
