@@ -1573,6 +1573,9 @@ pushes, so PR job summaries show deltas vs `main`.
 
 Run this gate before declaring a task complete or opening a PR.
 
+`CONTRIBUTING.md` is the short version for people. It links to this section and four others
+by heading anchor, so a renamed or moved heading needs its link changed there too.
+
 ```bash
 bun run check              # lint + test + typecheck + build + knip + boundaries + size + script tests
 bun run check:affected     # same, package tasks scoped to the diff; lint and knip whole-repo

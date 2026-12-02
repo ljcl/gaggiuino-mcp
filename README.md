@@ -493,6 +493,9 @@ meter or block by tool name without parsing the JSON body — for example, block
 
 ## Development
 
+Before you open a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md). It
+lists the checks to run and the rules that catch people out.
+
 ```bash
 git clone https://github.com/ljcl/gaggiuino-mcp.git
 cd gaggiuino-mcp
