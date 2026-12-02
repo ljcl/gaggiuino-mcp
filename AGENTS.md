@@ -400,7 +400,7 @@ than the profile asked for — and everything about how it is written follows fr
 two rules.
 
 **Report what was measured, never what it means.** An event reads
-`pressure fell 2.8 bar in 1.1s from 11.5s while the target held at 9.0 bar`. It
+`pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar`. It
 does not say "channeling". The model calling this tool has
 `get_dial_in_guidance` in context and is the thing qualified to draw that
 conclusion; a threshold in a server is not, and a diagnostic that names a cause
@@ -444,6 +444,20 @@ met, not the puck failing.
 Overlapping windows **merge into one event**. A fall lasting a second trips
 every window along the way, and a model handed nine events describes nine
 problems.
+
+**The windows detect the event. The samples measure it.** A window's edges sit
+half a second apart wherever the samples fall, so the first window starts on
+the plateau before the fall and the last one ends on the floor after it. A
+window's own drop covers only half a second of the fall. The event used to
+report those numbers, and they were wrong in two ways. A 5.0 bar fall read as
+2.0 bar, the largest drop in any one window. A fall from 11.1 s to 11.8 s read
+as 10.9 s to 12.0 s. So `measureFall` reads the merged window's samples
+instead. The fall ends at the lowest reading, the first one if several tie. It
+begins at the highest reading before that which still tracked its target, the
+last one if several tie. That is the same tracking test the detector puts on a
+window's start, so an event never begins at a reading the detector would
+refuse. Detection did not change: the same windows fire, and only the reported
+numbers moved.
 
 **Three tools print the events, and all three read them off the phase
 breakdown.** `get_shot_data` lists each event under its phase.

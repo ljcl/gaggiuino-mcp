@@ -26,13 +26,13 @@ export function flat(value: number, count: number): number[] {
   return Array.from({ length: count }, () => value);
 }
 
-/** 9.0 bar held, then 3 bar lost over about a second: 3.3 bar/s. */
+/** 9.0 bar held, then 3 bar lost in 0.7s: about 4.3 bar/s. */
 const collapsePressure = [...flat(9, 8), 8.4, 7.6, 6.8, 6.2, ...flat(6, 8)];
 const sampleCount = collapsePressure.length;
 
 /**
  * A whole shot record around the sustained fall `events.test.ts` pins. The
- * detector reports it as "pressure fell 2.8 bar in 1.1s from 10.9s while the
+ * detector reports it as "pressure fell 3.0 bar in 0.7s from 11.1s while the
  * target held at 9.0 bar".
  *
  * The profile names two phases. The flow target switches off at sample 5

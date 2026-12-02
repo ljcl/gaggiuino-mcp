@@ -58,15 +58,46 @@ const TARGET_HELD_TOLERANCE_BAR = 0.15;
  */
 const TRACKING_MARGIN_BAR = 1;
 
+/**
+ * One collapse, as the samples measured it. `measureFall` says which samples
+ * these numbers come from.
+ */
 export interface PressureCollapse {
   /** Seconds into the shot where the fall began. */
   startSec: number;
-  /** Seconds into the shot where it stopped falling. */
+  /** Seconds into the shot where pressure reached its lowest reading. */
   endSec: number;
-  /** How far pressure fell, in bar. */
+  /** How far pressure fell, in bar: the reading at `startSec` less `endSec`'s. */
   dropBar: number;
-  /** The target the profile was holding while it fell, in bar. */
+  /** The target the profile was holding when the fall began, in bar. */
   targetBar: number;
+}
+
+/** A sample whose profile commanded a target at that instant. */
+type CommandedSample = PairedSample & { target: number };
+
+/**
+ * A window that passed every gate below: the sample it starts at and the
+ * sample it ends at. Detection works in windows. An event reports a fall.
+ */
+interface FallingWindow {
+  start: CommandedSample;
+  end: PairedSample;
+}
+
+/**
+ * Whether a sample's pressure was tracking its commanded target: at or below
+ * it, or above it by no more than `TRACKING_MARGIN_BAR`.
+ *
+ * The detector asks this of a window's start, and `measureFall` asks it of the
+ * sample a reported fall begins at. One test for both means an event never
+ * says a fall began at a reading the detector would refuse as a start.
+ */
+function tracksTarget(sample: PairedSample): sample is CommandedSample {
+  return (
+    sample.target !== null &&
+    sample.measured <= sample.target + TRACKING_MARGIN_BAR
+  );
 }
 
 /**
@@ -118,8 +149,8 @@ function windowEnd(
  * target. Removing either on that basis would leave the moving-target cases
  * uncovered, which is why they are still here.
  */
-function findFallingWindows(samples: PairedSample[]): PressureCollapse[] {
-  const raw: PressureCollapse[] = [];
+function findFallingWindows(samples: PairedSample[]): FallingWindow[] {
+  const raw: FallingWindow[] = [];
 
   for (const start of samples) {
     const end = windowEnd(samples, start);
@@ -136,7 +167,7 @@ function findFallingWindows(samples: PairedSample[]): PressureCollapse[] {
     // well above the new target for the whole descent, and the descent can
     // undershoot below it before settling. That undershoot clears the
     // "ended below target" gate below, so this is the check that catches it.
-    if (start.measured > start.target + TRACKING_MARGIN_BAR) continue;
+    if (!tracksTarget(start)) continue;
 
     // No divide-by-zero guard: `windowEnd` only ever returns a sample at least
     // `MIN_WINDOW_SEC` later, so this is >= 0.5 by construction.
@@ -153,12 +184,7 @@ function findFallingWindows(samples: PairedSample[]): PressureCollapse[] {
     const dropBar = start.measured - end.measured;
     if (dropBar / elapsed < COLLAPSE_BAR_PER_SEC) continue;
 
-    raw.push({
-      startSec: start.time,
-      endSec: end.time,
-      dropBar,
-      targetBar: start.target,
-    });
+    raw.push({ start, end });
   }
 
   return raw;
@@ -168,17 +194,18 @@ function findFallingWindows(samples: PairedSample[]): PressureCollapse[] {
  * One event per collapse, not one per window that noticed it.
  *
  * A fall lasting a second trips every overlapping window along the way, and a
- * model handed nine events for one collapse will describe nine problems. Merged
- * windows report the full span and the total drop across it.
+ * model handed nine events for one collapse will describe nine problems. A
+ * window that starts before the previous one ends joins it, and the merged
+ * window runs from the first start to the last end. `measureFall` then reads
+ * the fall out of the samples inside it.
  */
-function mergeOverlapping(windows: PressureCollapse[]): PressureCollapse[] {
-  const merged: PressureCollapse[] = [];
+function mergeOverlapping(windows: FallingWindow[]): FallingWindow[] {
+  const merged: FallingWindow[] = [];
 
   for (const window of windows) {
     const previous = merged.at(-1);
-    if (previous !== undefined && window.startSec <= previous.endSec) {
-      previous.endSec = Math.max(previous.endSec, window.endSec);
-      previous.dropBar = Math.max(previous.dropBar, window.dropBar);
+    if (previous !== undefined && window.start.time <= previous.end.time) {
+      if (window.end.time > previous.end.time) previous.end = window.end;
       continue;
     }
     merged.push({ ...window });
@@ -187,11 +214,65 @@ function mergeOverlapping(windows: PressureCollapse[]): PressureCollapse[] {
   return merged;
 }
 
+/**
+ * The fall inside one merged window, read from its samples.
+ *
+ * The windows decide *whether* pressure collapsed. They are poor evidence of
+ * *how far* or *when*. A window's edges sit on whichever samples are half a
+ * second apart, so the first window starts on the plateau before the fall and
+ * the last one ends on the floor after it. A window's own drop covers only
+ * half a second of a longer fall. So the event reports the samples instead:
+ *
+ * - **It ends at the lowest reading** in the merged window. When several tie,
+ *   the first of them, because that is where pressure stopped falling.
+ * - **It begins at the highest reading before that** which was still tracking
+ *   its target. When several tie, the last of them, because that is where
+ *   pressure started to fall. A reading above the tracking margin is skipped:
+ *   the detector refuses such a reading as a start, so an event must not
+ *   start there either.
+ *
+ * The first window's start seeds both searches. It is the first sample inside,
+ * so a tie for the lowest reading still goes to the earliest one. It always
+ * qualifies as the beginning, because the tracking gate let it through, so
+ * neither search can come back empty.
+ *
+ * Both readings lie inside the merged window. Pressure that drifts lower after
+ * the last window, too slowly to trip another one, is not part of the event.
+ */
+function measureFall(
+  samples: PairedSample[],
+  window: FallingWindow,
+): PressureCollapse {
+  const inside = samples.filter(
+    (sample) =>
+      sample.time >= window.start.time && sample.time <= window.end.time,
+  );
+  const lowest: PairedSample = inside.reduce(
+    (low, sample) => (sample.measured < low.measured ? sample : low),
+    window.start,
+  );
+  const began = inside
+    .filter((sample) => sample.time <= lowest.time)
+    .filter(tracksTarget)
+    .reduce(
+      (high, sample) => (sample.measured >= high.measured ? sample : high),
+      window.start,
+    );
+
+  return {
+    startSec: began.time,
+    endSec: lowest.time,
+    dropBar: began.measured - lowest.measured,
+    targetBar: began.target,
+  };
+}
+
 export function detectPressureCollapses(
   datapoints: ShotData["datapoints"],
 ): PressureCollapse[] {
-  return mergeOverlapping(
-    findFallingWindows(pairedSamples(datapoints, "pressure")),
+  const samples = pairedSamples(datapoints, "pressure");
+  return mergeOverlapping(findFallingWindows(samples)).map((window) =>
+    measureFall(samples, window),
   );
 }
 

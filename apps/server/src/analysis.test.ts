@@ -596,7 +596,7 @@ describe("phase segmentation agrees with the chart", () => {
   });
 
   it("attributes a collapse to the phase it started in, exactly once", () => {
-    // 9 bar held through a two-phase profile, then 3 bar lost in ~0.9s well
+    // 9 bar held through a two-phase profile, then 3 bar lost in 0.7s well
     // inside the second phase.
     const pressure = [
       9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 8.4, 7.6, 6.8, 6.2, 6, 6, 6, 6,
@@ -626,9 +626,9 @@ describe("phase segmentation agrees with the chart", () => {
     expect(all).toHaveLength(1);
     expect(summary.phases[1]?.events).toEqual(all);
     // Exact, not a pattern: a pattern of digits passes a wrong number. The
-    // numbers are window numbers; events.test.ts says how they are formed.
+    // numbers are the measured fall; events.test.ts says how they are formed.
     expect(all[0]).toBe(
-      "pressure fell 2.8 bar in 1.1s from 11.2s while the target held at 9.0 bar",
+      "pressure fell 3.0 bar in 0.7s from 11.4s while the target held at 9.0 bar",
     );
     // The prose block renders it under its phase.
     const text = formatShotSummary(summary);

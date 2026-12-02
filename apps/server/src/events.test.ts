@@ -29,7 +29,7 @@ describe("detectPressureCollapses", () => {
   });
 
   it("finds a sustained fall the profile did not command", () => {
-    // 9.0 bar held, then 3 bar lost over ~0.9s: 3.3 bar/s.
+    // 9.0 bar held, then 3 bar lost in 0.7s: about 4.3 bar/s.
     const pressure = [
       ...flat(9, 8),
       8.4,
@@ -52,17 +52,16 @@ describe("detectPressureCollapses", () => {
     expect(collapses).toHaveLength(1);
     const [collapse] = collapses;
     // The numbers are pinned exactly, because the model repeats them to the
-    // user as measurements. They are window numbers, not the fall itself. The
-    // span runs from the first qualifying window's start (10.9s) to the last
-    // one's end (12.0s). The drop is the largest fall inside one window (9.0
-    // bar at 11.1s to 6.2 bar at 11.7s), not the 3.0 bar lost in total. #190
-    // decides what a merged event reports; a change there must change this.
-    expect(collapse?.startSec).toBeCloseTo(10.9);
-    expect(collapse?.endSec).toBeCloseTo(12);
-    expect(collapse?.dropBar).toBeCloseTo(2.8);
+    // user as measurements. They are the fall itself, not the windows that
+    // detected it. The first window starts on the plateau at 10.9s and the
+    // last one ends on the floor at 12.0s. The fall begins at the last 9.0 bar
+    // reading (11.1s) and stops at the first 6.0 bar reading (11.8s).
+    expect(collapse?.startSec).toBeCloseTo(11.1);
+    expect(collapse?.endSec).toBeCloseTo(11.8);
+    expect(collapse?.dropBar).toBeCloseTo(3);
     expect(collapse?.targetBar).toBe(9);
     expect(collapses.map(describePressureCollapse)).toEqual([
-      "pressure fell 2.8 bar in 1.1s from 10.9s while the target held at 9.0 bar",
+      "pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar",
     ]);
   });
 
@@ -88,15 +87,81 @@ describe("detectPressureCollapses", () => {
 
     expect(collapses).toHaveLength(1);
     const [collapse] = collapses;
-    // Pressure falls 5.0 bar here, 9.0 to 4.0, and the event says 2.0: the
-    // merge keeps the largest single-window drop, not the total across the
-    // span. Pinned as it is today so that #190 changes it on purpose.
+    // Pressure falls 5.0 bar, from 9.0 at 10.8s to 4.0 at 12.3s. Any one
+    // window sees only 2.0 bar of that, so an event that kept the largest
+    // window's drop would understate the fall by more than half.
     expect(collapse?.startSec).toBeCloseTo(10.8);
     expect(collapse?.endSec).toBeCloseTo(12.3);
-    expect(collapse?.dropBar).toBeCloseTo(2);
+    expect(collapse?.dropBar).toBeCloseTo(5);
     expect(collapse?.targetBar).toBe(9);
     expect(collapses.map(describePressureCollapse)).toEqual([
-      "pressure fell 2.0 bar in 1.5s from 10.8s while the target held at 9.0 bar",
+      "pressure fell 5.0 bar in 1.5s from 10.8s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("measures a fall that pauses part way as one fall", () => {
+    // Pressure falls to 6.0, recovers to 6.4, then falls on to 3.6. The
+    // windows overlap across the pause, so this is one event. It reports the
+    // whole fall, from the last 9.0 reading to the first 3.6 reading.
+    const pressure = [
+      ...flat(9, 6),
+      8.2,
+      7.4,
+      6.6,
+      6,
+      6.4,
+      5.6,
+      4.8,
+      4,
+      3.6,
+      ...flat(3.6, 6),
+    ];
+    const collapses = detectPressureCollapses(
+      series(pressure, flat(9, pressure.length)),
+    );
+
+    expect(collapses.map(describePressureCollapse)).toEqual([
+      "pressure fell 5.4 bar in 1.3s from 10.8s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("starts the fall at a reading that tracked its target", () => {
+    // The detector refuses a window that starts above the tracking margin, or
+    // where no target was commanded. The reported fall must not start at such
+    // a reading either, even when it is the highest one before the fall. Both
+    // cases start at the 9.0 bar reading at 10.8s instead.
+    const spike = [...flat(9, 6), 10.4, 8.8, 8, 7.2, 6.4, ...flat(6, 7)];
+    const uncommanded = [...flat(9, 6), 9.4, 8.8, 8, 7.2, 6.4, ...flat(6, 7)];
+    const target = flat(9, spike.length);
+    const noTargetAt6 = target.map((bar, i) => (i === 6 ? 0 : bar));
+    const expected = [
+      "pressure fell 3.0 bar in 0.9s from 10.8s while the target held at 9.0 bar",
+    ];
+
+    expect(
+      detectPressureCollapses(series(spike, target)).map(
+        describePressureCollapse,
+      ),
+    ).toEqual(expected);
+    expect(
+      detectPressureCollapses(series(uncommanded, noTargetAt6)).map(
+        describePressureCollapse,
+      ),
+    ).toEqual(expected);
+  });
+
+  it("starts the fall before its lowest reading, however high a rebound goes", () => {
+    // Pressure falls to 5.0 at 11.4s, rebounds to 9.6 for one sample, and
+    // falls again. The windows overlap across the rebound, so this is one
+    // event. A fall cannot begin after it ends, so the rebound is not its
+    // start.
+    const pressure = [...flat(9, 6), 8, 7, 6, 5, 9.6, 5.2, ...flat(5.6, 7)];
+    const collapses = detectPressureCollapses(
+      series(pressure, flat(9, pressure.length)),
+    );
+
+    expect(collapses.map(describePressureCollapse)).toEqual([
+      "pressure fell 4.0 bar in 0.6s from 10.8s while the target held at 9.0 bar",
     ]);
   });
 

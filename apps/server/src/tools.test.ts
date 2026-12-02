@@ -167,7 +167,7 @@ describe("tool dispatch", () => {
     describe("pressure-collapse events", () => {
       /** The sentence events.test.ts pins for this fall. */
       const COLLAPSE =
-        "pressure fell 2.8 bar in 1.1s from 10.9s while the target held at 9.0 bar";
+        "pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar";
 
       /** A machine whose latest shot is `shot`, counting each request. */
       function latestShotIs(shot: { id: string }) {
@@ -350,7 +350,7 @@ describe("tool dispatch", () => {
 
       expect(row).toMatch(/^#44 \| Collapse \| /);
       expect(event).toBe(
-        "  Phase 2 (PRESSURE): pressure fell 2.8 bar in 1.1s from 10.9s while the target held at 9.0 bar",
+        "  Phase 2 (PRESSURE): pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar",
       );
     });
 
