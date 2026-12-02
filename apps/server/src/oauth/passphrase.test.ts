@@ -212,7 +212,7 @@ describe("isWellFormedHash", () => {
 const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 describe("scripts/hash-passphrase.ts", () => {
-  it("prints the hash line alone on stdout, and the hash verifies", () => {
+  it("prints the hash line alone on stdout, and the hash verifies", async () => {
     // The script enters through passphrase.ts, so it loads the modules in a
     // different order from the server. A module-level read across the
     // passphrase.ts/mcpAuth.ts import cycle passes every other test here and
@@ -231,7 +231,7 @@ describe("scripts/hash-passphrase.ts", () => {
     expect(lines).toHaveLength(1);
     const match = /^MCP_OAUTH_PASSPHRASE_HASH='([^']+)'$/.exec(lines[0] ?? "");
     expect(match?.[1]).toBeDefined();
-    expect(verifyPassphrase(passphrase, match?.[1] ?? "")).toBe(true);
+    expect(await verifyPassphrase(passphrase, match?.[1] ?? "")).toBe(true);
   }, 30_000);
 });
 
