@@ -1,7 +1,8 @@
 # Organising the design system and stories in Storybook — Research
 
 **Date:** 2026-08-10
-**Status:** Research complete. Recommendations ranked; nothing implemented yet.
+**Status:** Research complete. Recommendations 1–3 adopted in #261 (2026-12-02); the rest stand
+as ranked.
 
 ## The question
 
@@ -241,6 +242,11 @@ scrolling — not before.
   load-bearing for the a11y gate (AGENTS.md records the 1.05:1 contrast
   failure mode). New docs pages render under the same decorator; a docs page
   that fights the painted background will fail axe, correctly.
+
+  *Correction, 2026-12-02 (#261):* this holds for CSF stories and not for MDX
+  pages. `@storybook/addon-vitest` excludes `*.mdx` from `test:stories`, and
+  addon-a11y leaves `#storybook-docs` out of its axe context, so no MDX page
+  gets an axe check in CI. The review page was checked by hand instead.
 - **`Introduction.mdx` lives in the unprefixed glob on purpose** — moving it
   into a prefixed glob relocates it in the sidebar (see §3).
 

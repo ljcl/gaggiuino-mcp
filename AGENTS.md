@@ -2263,6 +2263,43 @@ public and Pages builds from Actions, so a red run there is a real regression to
 `packages/design-system/stories`. `main.ts` registers `@storybook/addon-mcp`,
 `@storybook/addon-vitest`, `@storybook/addon-a11y`, and `@storybook/addon-docs`.
 
+### Sidebar order and story titles
+
+`preview.tsx` sets `options.storySort.order` to
+`["Introduction", "Design System", "UI", "Shot Graph"]`. The review page comes first, then one
+root per package from the bottom layer up, in the order `turbo boundaries` enforces. The list
+names roots only, so a new story in an existing package needs no edit. A root that the list does
+not name sorts after the named ones. Storybook reads `storySort` from the source text of
+`preview.tsx` when it builds the index, so the value must stay an inline literal. A `const` in its
+place stops the build.
+
+The title convention:
+
+- **A component story takes its title from its file.** Its glob's `titlePrefix` in `main.ts`
+  gives the root, so `packages/ui/src/Legend.stories.tsx` is `UI/Legend`. Do not set `title`
+  in these files without a reason.
+- **`titlePrefix` applies to an explicit title too.** `ChartAccessibility.stories.tsx` sets
+  `title: "Chart accessibility"` and lands at `Shot Graph/Chart accessibility`. A title that
+  repeats the prefix lands at `Shot Graph/Shot Graph/...`.
+- **A curated docs story sets its full title**, for example `Design System/Token Reference`.
+  The `packages/design-system/stories` glob has no `titlePrefix` because `Introduction.mdx` lives
+  in it, and a prefix would move the review page to `Design System/Introduction`.
+- **A title rename is a breaking change.** Storybook makes a story's id from its title and its
+  export name. The id is the story's URL on Pages, its `bun run shots` argument, and part of its
+  `test:stories` test name. Rename a title or a story export only on purpose, and say so in the PR.
+
+`Introduction.mdx` is the review page for a person who reviews UI work on Pages: what each
+toolbar control simulates, the viewport presets, which stories are CI gates and what each one
+enforces, and what only a person can check. Add a new gate story to its list.
+
+`apps/storybook/sidebar.test.ts` checks the order and the page. It builds the index with the
+`StoryIndexGenerator` that `storybook build` uses, and asserts that `introduction--docs` comes
+first and that the roots are the four above. A new root fails it on purpose: add the root to
+`storySort.order` and to the test together. It also asserts that every `?path=` link on the review
+page names an entry that exists. CI does not build Storybook, so without the test a broken sort or
+link shows first on Pages. It is `apps/storybook`'s turbo `test` task, and it runs in Node, not in
+a browser. Like the packages' plain vitest runs, it has no `test:coverage` script.
+
 ### Story smoke tests
 
 Every story also runs as a Vitest browser-mode smoke test: `bun run test:stories` locally, cached
@@ -2324,6 +2361,13 @@ Two rules the gate enforces are worth not re-breaking:
   hides those buttons from assistive tech and trips axe's `nested-interactive` rule. The chart is
   interactive (`accessibilityLayer` gives the plot keyboard traversal), so `group` is also the
   honest description.
+
+**The gate does not cover MDX pages.** `@storybook/addon-vitest` excludes `*.mdx` from the run, and
+addon-a11y leaves `#storybook-docs` out of its axe context. So `Introduction.mdx` and the autodocs
+pages get no axe check in CI. The review page uses plain Markdown in Storybook's light docs theme.
+The preview decorator does not run on an MDX page, so the Backgrounds and Host Theme toolbars do not
+change it. When it was written, axe-core 4.12 found no violations on a static build at 360 and
+1280 px. Check it again by hand if the page gains its own components or styles.
 
 There is intentionally **no pixel-level visual-regression gate**.
 

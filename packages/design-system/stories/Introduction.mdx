@@ -2,15 +2,133 @@ import { Meta } from "@storybook/addon-docs/blocks";
 
 <Meta title="Introduction" />
 
-# Gaggiuino MCP design system
+# Gaggiuino MCP Storybook
 
-Shared tokens, host-theme presets, and presentational components used by the
-Shot Graph MCP App.
+This Storybook shows the Shot Graph MCP App and the packages it is built from.
+An AI agent writes most of this UI, and a person reviews it. This page tells
+the reviewer what CI already checks, and what only a person can check.
 
-- **Design System**: color, typography, spacing tokens, and the host-theme
-  presets that mirror what `useHostStyles` applies in production.
-- **UI**: presentational React components (Legend, Skeleton, Tooltip).
-- **Shot Graph**: the MCP App itself.
+## What is here
 
-Use the **Host Theme** toolbar to preview a story as Claude or ChatGPT renders
-it, and the viewport toolbar (`Claude iOS Card`) to check mobile layout.
+The sidebar has one root for each package, from the bottom layer up.
+
+- **Design System** (`packages/design-system`): the colour, typography and
+  spacing tokens, and the host-theme presets.
+- **UI** (`packages/ui`): the app shell and the presentational components in
+  it. They take props and do not talk to the host, so every state can render
+  here.
+- **Shot Graph** (`packages/shot-graph`): the MCP App itself. This is the time
+  chart, the pressure-against-flow plot, the chart tooltip and the chart's
+  accessibility contract.
+
+Each component also has a **Docs** page. Storybook makes it from the
+component's stories and prop types.
+
+## See a story the way a host shows it
+
+A host draws the app inside its own page, with its own theme. Three toolbar
+controls simulate that. Open a story to use them.
+
+- **Backgrounds** selects light or dark. The preview then sets `data-theme`
+  and `color-scheme` on the document root. `useHostStyles` does the same with
+  the theme a host sends, so dark mode here works the same way as dark mode in
+  a host.
+- **Host Theme** applies the CSS variables a host overrides: _Default (no
+  host)_, _Claude_ or _ChatGPT_. In production, `useHostStyles` sets the
+  host's variables on the same root element.
+  [Design System / Host Themes](?path=/story/design-system-host-themes--default)
+  shows each preset.
+- **Viewport** sets the size of the frame:
+  - _Claude iOS Card_, 360 × 780: the card the Claude iOS app gives the app.
+    Check the mobile layout, the legend and the tap targets here.
+  - _iPhone 16 Pro_, 402 × 874: a phone at full screen width.
+  - _Narrowest desktop_, 640 × 800: the narrowest window that gets the desktop
+    layout. A narrower window gets the mobile layout.
+  - _Desktop 1280×720_: a laptop window. The fullscreen stories use it, and
+    the chart must fit the window height.
+
+A colour that works on the default palette can fail on a host's palette. So
+look at a change in light and in dark, and under each host theme.
+
+## What CI checks
+
+`bun run test:stories` renders every story in headless Chromium on every pull
+request. A story fails the run when:
+
+- it throws while it renders.
+- axe-core finds an accessibility violation in it, for example a control with
+  no name, or text with too little contrast. `a11y: { test: "error" }` in
+  `preview.tsx` makes a violation fail the run.
+- its `play` function fails.
+
+The run checks stories only. Docs pages, this one included, are not stories,
+so the run does not render them or check them with axe.
+
+Some stories exist mainly for their `play` function. These are the gates:
+
+- [Design System / Colors](?path=/story/design-system-colors--light): in light
+  and in dark, the browser resolves every token to the value that `tokens.css`
+  declares. This catches a dark palette that is keyed on a selector no host
+  sets.
+- [Design System / Token Reference](?path=/story/design-system-token-reference--all-tokens):
+  the two copies of the dark palette in `tokens.css` agree, every dark
+  override also has a light value, and the table lists every token.
+- [Shot Graph / Chart accessibility](?path=/story/shot-graph-chart-accessibility--light):
+  every chart line has at least 3:1 contrast against the background. Lines for
+  two different metrics differ in colour under protan and deutan simulation,
+  or else in dash pattern.
+- Shot Graph / ShotGraph /
+  [MobileSingle](?path=/story/shot-graph-shotgraph--mobile-single),
+  [MobileComparison](?path=/story/shot-graph-shotgraph--mobile-comparison),
+  [NarrowDesktopComparison](?path=/story/shot-graph-shotgraph--narrow-desktop-comparison),
+  [InAppShellFullscreen](?path=/story/shot-graph-shotgraph--in-app-shell-fullscreen),
+  and Shot Graph / PressureFlowPlot /
+  [InAppShellFullscreen](?path=/story/shot-graph-pressureflowplot--in-app-shell-fullscreen):
+  each story runs at the viewport it names. The legend stays inside the chart,
+  and in fullscreen the chart fits the window.
+- UI / [Legend / Touch](?path=/story/ui-legend--touch),
+  [ToolbarButton / Touch](?path=/story/ui-toolbarbutton--touch),
+  [ErrorState / MobileBanner](?path=/story/ui-errorstate--mobile-banner) and
+  [AppShell / MobileWithActions](?path=/story/ui-appshell--mobile-with-actions):
+  each touch control is at least 44 px high.
+- Shot Graph / PressureFlowPlot /
+  [SingleShot](?path=/story/shot-graph-pressureflowplot--single-shot),
+  [TokensResolve](?path=/story/shot-graph-pressureflowplot--tokens-resolve),
+  [Comparison](?path=/story/shot-graph-pressureflowplot--comparison) and
+  [IncompleteSamples](?path=/story/shot-graph-pressureflowplot--incomplete-samples):
+  the plot draws no line that the Chart accessibility story does not measure,
+  every colour token it uses resolves, it plots the comparison against the
+  comparison's own flow, and it breaks the line where a sample has no flow.
+- Behaviour stories, for example UI /
+  [ErrorState / RetrySucceeds](?path=/story/ui-errorstate--retry-succeeds) and
+  Shot Graph /
+  [ShotGraph / ControlledVisibility](?path=/story/shot-graph-shotgraph--controlled-visibility):
+  a control does what it says.
+
+Under a story, the **Interactions** panel shows its `play` steps, and the
+**Accessibility** panel shows its axe result.
+
+## What a person still checks
+
+The gates check numbers and rules. They do not check that the chart tells the
+truth, and no screenshot comparison runs in CI. Before you approve a UI
+change, open each story that it touches and check these points:
+
+- **The chart reads correctly.** The axes, units and labels match the data. A
+  comparison pairs the correct shots. Nothing suggests a measurement that the
+  server did not make.
+- **Nothing is clipped and nothing overlaps**, at _Claude iOS Card_ and in
+  fullscreen at _Desktop 1280×720_.
+- **Dark mode and each host theme look intended**, not only readable.
+- **Keyboard focus is visible**, and Tab moves through the controls in a
+  sensible order.
+- **Each new state has a story**, for example loading, error, empty or mobile.
+  A state with behaviour also needs a `play` function.
+- **Colours come from tokens.** A component uses `var(--…)` tokens. A literal
+  colour ignores the host theme and escapes the contrast checks.
+- **No story was renamed by accident.** Storybook makes a story's id from its
+  title and its export name. A rename breaks the story's published URL and
+  its `bun run shots` id.
+
+To see a story without a browser, `bun run shots <story-id>` saves a
+screenshot of it. `bun run shots --list` prints every story id.

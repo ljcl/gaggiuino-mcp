@@ -64,6 +64,19 @@ export default definePreview({
      */
     a11y: { test: "error" },
     layout: "padded",
+    /*
+     * The review page first, then one root per package from the bottom layer
+     * up, the order `turbo boundaries` enforces. A root that is not listed
+     * sorts after these. Storybook reads this block from the source text when
+     * it builds the index, so it must stay an inline literal: a `const` here
+     * stops the build. The order changes no story id. `sidebar.test.ts`
+     * checks it.
+     */
+    options: {
+      storySort: {
+        order: ["Introduction", "Design System", "UI", "Shot Graph"],
+      },
+    },
     viewport: {
       options: {
         iphone16pro: {
