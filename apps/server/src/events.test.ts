@@ -165,6 +165,181 @@ describe("detectPressureCollapses", () => {
     ]);
   });
 
+  it("ends the fall inside the merged window, not at the release when the shot ends", () => {
+    // After the collapse, pressure holds at 6.0, drifts to 5.5 too slowly to
+    // trip a window, and then releases to 0.6 as the shot ends. Neither the
+    // drift nor the release is part of the event.
+    const pressure = [
+      ...flat(9, 8),
+      8.4,
+      7.6,
+      6.8,
+      6.2,
+      ...flat(6, 30),
+      5.8,
+      5.5,
+      0.6,
+    ];
+    const collapses = detectPressureCollapses(
+      series(pressure, flat(9, pressure.length)),
+    );
+
+    expect(collapses.map(describePressureCollapse)).toEqual([
+      "pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("does not reach back to an earlier, higher plateau", () => {
+    // The profile holds 9.6 bar, steps down to 9.0, holds that, and then the
+    // puck gives way. The 9.6 bar readings tracked their own target, and they
+    // are higher than anything in the fall. They are still not where it began.
+    const pressure = [
+      ...flat(9.6, 4),
+      9.3,
+      9.1,
+      ...flat(9, 6),
+      8.4,
+      7.6,
+      6.8,
+      6.2,
+      ...flat(6, 8),
+    ];
+    const target = [...flat(9.6, 4), ...flat(9, pressure.length - 4)];
+
+    expect(
+      detectPressureCollapses(series(pressure, target)).map(
+        describePressureCollapse,
+      ),
+    ).toEqual([
+      "pressure fell 3.0 bar in 0.7s from 11.7s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("reports the target where the fall began, on a tapering profile", () => {
+    // The target tapers from 9.0 to 8.9 one sample before the fall. The first
+    // window starts on the plateau at 10.9s, where the target is still 9.0.
+    // The fall begins at 11.1s, where it is already 8.9.
+    const pressure = [...flat(9, 8), 8.4, 7.6, 6.8, 6.2, ...flat(6, 8)];
+    const target = [...flat(9, 7), ...flat(8.9, pressure.length - 7)];
+    const collapses = detectPressureCollapses(series(pressure, target));
+
+    expect(collapses[0]?.targetBar).toBeCloseTo(8.9);
+    expect(collapses.map(describePressureCollapse)).toEqual([
+      "pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 8.9 bar",
+    ]);
+  });
+
+  it("starts a fall that builds up slowly where it left the plateau", () => {
+    // The first 0.3s of this fall is too slow to clear the rate on its own, so
+    // the first window starts part way down, at 8.7 bar at 11.1s. Pressure
+    // left 9.0 bar at 10.8s, and the event says so.
+    const pressure = [
+      ...flat(9, 6),
+      8.9,
+      8.7,
+      8.4,
+      8,
+      7.4,
+      6.6,
+      5.6,
+      5,
+      ...flat(5, 8),
+    ];
+
+    expect(
+      detectPressureCollapses(series(pressure, flat(9, pressure.length))).map(
+        describePressureCollapse,
+      ),
+    ).toEqual([
+      "pressure fell 4.0 bar in 1.2s from 10.8s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("does not walk back past a commanded step", () => {
+    // The profile steps its target from 9.6 to 9.0 and pressure falls straight
+    // on into a collapse. The fall from 9.6 to 9.4 is the machine obeying the
+    // step, so the event starts where the target began to hold.
+    const pressure = [
+      ...flat(9.6, 4),
+      9.4,
+      9.2,
+      8.9,
+      8.4,
+      7.6,
+      6.8,
+      6.2,
+      ...flat(6, 8),
+    ];
+    const target = [...flat(9.6, 4), ...flat(9, pressure.length - 4)];
+
+    expect(
+      detectPressureCollapses(series(pressure, target)).map(
+        describePressureCollapse,
+      ),
+    ).toEqual([
+      "pressure fell 3.4 bar in 1.1s from 10.6s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("does not walk back past a reading that was not tracking its target", () => {
+    // Pressure spikes to 10.4 bar against a 9.0 target and falls straight on
+    // into a collapse. The detector refuses the spike as a start, so the event
+    // starts at the next reading, 9.8 bar at 10.8s.
+    const pressure = [
+      ...flat(9, 4),
+      10.4,
+      9.8,
+      9.2,
+      8.4,
+      7.6,
+      6.8,
+      6.2,
+      ...flat(6, 8),
+    ];
+
+    expect(
+      detectPressureCollapses(series(pressure, flat(9, pressure.length))).map(
+        describePressureCollapse,
+      ),
+    ).toEqual([
+      "pressure fell 3.8 bar in 0.9s from 10.8s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("never lets two events report the same samples", () => {
+    // Two fast falls with a slow, steady fall between them: two events. The
+    // second walks back over the slow fall, but it stops where the first
+    // event's window ended. Without that stop, both events would start at
+    // 10.8s.
+    const pressure = [
+      ...flat(9, 6),
+      8,
+      7,
+      6.9,
+      6.8,
+      6.7,
+      6.6,
+      6.5,
+      6.4,
+      6.3,
+      6.2,
+      6.1,
+      5,
+      4,
+      3,
+      ...flat(3, 8),
+    ];
+
+    expect(
+      detectPressureCollapses(series(pressure, flat(9, pressure.length))).map(
+        describePressureCollapse,
+      ),
+    ).toEqual([
+      "pressure fell 2.2 bar in 0.6s from 10.8s while the target held at 9.0 bar",
+      "pressure fell 3.7 bar in 1.4s from 11.5s while the target held at 9.0 bar",
+    ]);
+  });
+
   it("ignores a commanded step down, however steep", () => {
     // Zer0 steps its target 6 bar -> 2.5 mid-shot and pressure follows.
     const pressure = [

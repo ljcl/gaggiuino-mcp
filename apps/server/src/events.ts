@@ -197,7 +197,7 @@ function findFallingWindows(samples: PairedSample[]): FallingWindow[] {
  * model handed nine events for one collapse will describe nine problems. A
  * window that starts before the previous one ends joins it, and the merged
  * window runs from the first start to the last end. `measureFall` then reads
- * the fall out of the samples inside it.
+ * the fall out of the samples, and says which ones.
  */
 function mergeOverlapping(windows: FallingWindow[]): FallingWindow[] {
   const merged: FallingWindow[] = [];
@@ -215,48 +215,95 @@ function mergeOverlapping(windows: FallingWindow[]): FallingWindow[] {
 }
 
 /**
- * The fall inside one merged window, read from its samples.
+ * Where a fall that built up slowly began, before the first window noticed it.
+ *
+ * The first window starts at the first sample whose next half second falls
+ * fast enough. On a sudden fall, that sample is on the plateau. On a fall that
+ * starts slowly and speeds up, it is already part way down, because the slow
+ * part does not clear the rate on its own. So this walks back from the first
+ * window's start, one reading at a time, while each earlier reading is higher
+ * than the one after it. It stops at the first reading that:
+ *
+ * - **is not higher than the reading after it.** That is where the fall
+ *   began. A flat step stops the walk too: a plateau can be long, and the
+ *   reading where the plateau began is not where the fall began.
+ * - **was not tracking its target.** The detector refuses such a reading as a
+ *   start, so an event must not start there either.
+ * - **had a target that differs from the first window's** by more than the
+ *   detector's tolerance. Pressure that falls because the profile stepped its
+ *   target down is the machine obeying, and the event says the target held.
+ * - **belongs to the previous event**, at or before its merged window's end.
+ *   Two events never report the same samples.
+ *
+ * With none of these, it returns the first window's start.
+ */
+function fallOnset(
+  samples: PairedSample[],
+  window: FallingWindow,
+  previousEnd: number,
+): CommandedSample {
+  const before = samples.filter(
+    (sample) => sample.time > previousEnd && sample.time < window.start.time,
+  );
+  let onset = window.start;
+  for (const sample of before.reverse()) {
+    if (sample.measured <= onset.measured) break;
+    if (!tracksTarget(sample)) break;
+    if (
+      Math.abs(sample.target - window.start.target) > TARGET_HELD_TOLERANCE_BAR
+    ) {
+      break;
+    }
+    onset = sample;
+  }
+  return onset;
+}
+
+/**
+ * The fall one merged window detected, read from its samples.
  *
  * The windows decide *whether* pressure collapsed. They are poor evidence of
  * *how far* or *when*. A window's edges sit on whichever samples are half a
- * second apart, so the first window starts on the plateau before the fall and
- * the last one ends on the floor after it. A window's own drop covers only
- * half a second of a longer fall. So the event reports the samples instead:
+ * second apart, so the first window can start on the plateau before the fall
+ * or part way down it, and the last one ends on the floor after it. A window's
+ * own drop covers only half a second of a longer fall. So the event reports
+ * the samples instead. They run from `fallOnset` to the merged window's end:
  *
- * - **It ends at the lowest reading** in the merged window. When several tie,
- *   the first of them, because that is where pressure stopped falling.
+ * - **It ends at the lowest reading** among them. When several tie, the first
+ *   of them, because that is where pressure stopped falling.
  * - **It begins at the highest reading before that** which was still tracking
  *   its target. When several tie, the last of them, because that is where
  *   pressure started to fall. A reading above the tracking margin is skipped:
  *   the detector refuses such a reading as a start, so an event must not
  *   start there either.
  *
- * The first window's start seeds both searches. It is the first sample inside,
- * so a tie for the lowest reading still goes to the earliest one. It always
- * qualifies as the beginning, because the tracking gate let it through, so
- * neither search can come back empty.
+ * The onset seeds both searches. It is the first sample of the run, so a tie
+ * for the lowest reading still goes to the earliest one. It always tracks its
+ * target, so neither search can come back empty.
  *
- * Both readings lie inside the merged window. Pressure that drifts lower after
- * the last window, too slowly to trip another one, is not part of the event.
+ * Neither reading lies after the merged window's end. Pressure that drifts
+ * lower after the last window, too slowly to trip another one, is not part of
+ * the event. Nor is the release when the shot ends.
  */
 function measureFall(
   samples: PairedSample[],
   window: FallingWindow,
+  previousEnd: number,
 ): PressureCollapse {
-  const inside = samples.filter(
-    (sample) =>
-      sample.time >= window.start.time && sample.time <= window.end.time,
+  const onset = fallOnset(samples, window, previousEnd);
+  const run = samples.filter(
+    (sample) => sample.time >= onset.time && sample.time <= window.end.time,
   );
-  const lowest: PairedSample = inside.reduce(
+  const lowest: PairedSample = run.reduce(
     (low, sample) => (sample.measured < low.measured ? sample : low),
-    window.start,
+    onset,
   );
-  const began = inside
+  const began = run
     .filter((sample) => sample.time <= lowest.time)
     .filter(tracksTarget)
     .reduce(
       (high, sample) => (sample.measured >= high.measured ? sample : high),
-      window.start,
+      onset,
     );
 
   return {
@@ -271,8 +318,13 @@ export function detectPressureCollapses(
   datapoints: ShotData["datapoints"],
 ): PressureCollapse[] {
   const samples = pairedSamples(datapoints, "pressure");
-  return mergeOverlapping(findFallingWindows(samples)).map((window) =>
-    measureFall(samples, window),
+  const windows = mergeOverlapping(findFallingWindows(samples));
+  return windows.map((window, i) =>
+    measureFall(
+      samples,
+      window,
+      windows[i - 1]?.end.time ?? Number.NEGATIVE_INFINITY,
+    ),
   );
 }
 

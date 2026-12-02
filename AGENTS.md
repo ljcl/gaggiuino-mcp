@@ -446,18 +446,27 @@ every window along the way, and a model handed nine events describes nine
 problems.
 
 **The windows detect the event. The samples measure it.** A window's edges sit
-half a second apart wherever the samples fall, so the first window starts on
-the plateau before the fall and the last one ends on the floor after it. A
-window's own drop covers only half a second of the fall. The event used to
-report those numbers, and they were wrong in two ways. A 5.0 bar fall read as
-2.0 bar, the largest drop in any one window. A fall from 11.1 s to 11.8 s read
-as 10.9 s to 12.0 s. So `measureFall` reads the merged window's samples
-instead. The fall ends at the lowest reading, the first one if several tie. It
-begins at the highest reading before that which still tracked its target, the
-last one if several tie. That is the same tracking test the detector puts on a
-window's start, so an event never begins at a reading the detector would
-refuse. Detection did not change: the same windows fire, and only the reported
-numbers moved.
+half a second apart wherever the samples fall. The first window starts on the
+plateau before a sudden fall, or part way down a fall that builds up slowly.
+The last one ends on the floor after it. A window's own drop covers only half
+a second of the fall. The event used to report those numbers, and they were
+wrong in two ways. A 5.0 bar fall read as 2.0 bar, the largest drop in any one
+window. A fall from 11.1 s to 11.8 s read as 10.9 s to 12.0 s. So
+`measureFall` reads the samples instead. The fall ends at the lowest reading,
+the first one if several tie. It begins at the highest reading before that
+which still tracked its target, the last one if several tie. That is the same
+tracking test the detector puts on a window's start, so an event never begins
+at a reading the detector would refuse. Detection did not change: the same
+windows fire, and only the reported numbers moved.
+
+The samples run from `fallOnset` to the merged window's end. `fallOnset`
+walks back from the first window's start while each earlier reading is higher
+than the one after it, which finds where a slow fall left the plateau. It stops
+at a flat step, at a reading that did not track its target, at a target that
+moved, and at the previous event's window, so two events never share a sample.
+Nothing after the merged window's end counts, so the release as the shot ends
+is never part of an event. `events.test.ts` has a case for each limit, and each
+case fails without its limit.
 
 **Three tools print the events, and all three read them off the phase
 breakdown.** `get_shot_data` lists each event under its phase.
@@ -1063,9 +1072,11 @@ Three details are load-bearing:
   to override.
 
 In `diagnose_last_shot` the policy sits above the closing ask, so the ask is the
-last thing the model reads. The ask says to name a hold or stop rule that fired
-instead of a change, so coming last does not let it overrule them.
-`prompts.test.ts` pins both.
+last thing the model reads. The policy has four rules that replace a change:
+hold, stop, a collapsed shot and a misread one. The last two both say to treat
+the shot as a round that did not happen. The ask names all four in those words,
+so coming last does not let it overrule them. `prompts.test.ts` pins both the
+order and the words.
 
 ### Which field to move, and the two levers that do nothing
 

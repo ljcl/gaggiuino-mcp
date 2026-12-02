@@ -121,16 +121,28 @@ describe("renderPrompt", () => {
 
   it("closes diagnose_last_shot on the ask, below the dial-in policy", () => {
     // The ask is what the model acts on, so it comes last. It must still
-    // leave room for the policy's hold and stop rules above it.
+    // leave room for every policy rule above it that replaces a change: hold,
+    // stop, and a collapsed or misread shot.
     const lines = renderPrompt("diagnose_last_shot", { taste: "sour" }).split(
       "\n",
     );
     const policy = lines.indexOf("## How far to move it, and when to stop");
-    const ask = lines.findIndex((line) => line.startsWith("Then tell me:"));
+    const ask = lines.findIndex((line) => line.startsWith("Tell me:"));
 
     expect(policy).toBeGreaterThan(-1);
     expect(ask).toBe(lines.length - 1);
-    expect(lines[ask]).toContain("if a rule above says to hold or stop");
+    expect(lines[ask]).toContain(
+      "if a rule above says to hold, to stop, or to treat this shot as a round that did not happen",
+    );
+
+    // The ask names those rules by the policy's own words. A collapsed shot
+    // and a misread one both end "a round that did not happen", so a reword
+    // of either rule fails here instead of leaving the ask naming nothing.
+    const policyText = lines.slice(policy, ask).join("\n");
+    expect(policyText.match(/a round that did not happen/gi)).toHaveLength(2);
+    expect(policyText).toContain('"pressure fell"');
+    expect(policyText).toContain("**Hold.**");
+    expect(policyText).toContain("**Stop**");
   });
 
   it("writes the dose unit once, whether or not the user typed it", () => {

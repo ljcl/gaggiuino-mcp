@@ -290,11 +290,13 @@ export const PROMPT_DEFINITIONS: PromptDefinition[] = [
         "6. Only if the numbers point at the machine rather than the coffee — flow that will not reach the profile's targets, or a brew temperature that will not hold, at a grind that used to work — call `get_maintenance_status`. Scale build-up reads as flow and temperature instability, not as a grind problem.",
         "7. If I have pulled several shots on this coffee, call `list_recent_shots` and say whether this one is a trend or a one-off.",
         // The policy goes above the ask, so the ask is the last thing the
-        // model reads. The ask names the policy's hold and stop rules, so it
-        // does not overrule them by coming last.
+        // model reads. The ask names every rule in the policy that replaces a
+        // change: hold, stop, and a shot to treat as a round that did not
+        // happen (a collapse or a sensor misread). So it does not overrule
+        // them by coming last.
         ...ADJUSTMENT_POLICY,
         "",
-        "Then tell me: the most likely cause, the ONE variable to change next, and which direction to move it — or, if a rule above says to hold or stop, say which one fired. If the data contradicts what I tasted, say so.",
+        "Tell me: the most likely cause, the ONE variable to change next, and which direction to move it — or, if a rule above says to hold, to stop, or to treat this shot as a round that did not happen, say which one applies. If the data contradicts what I tasted, say so.",
       ].join("\n"),
     title: "Diagnose the last shot",
   }),
