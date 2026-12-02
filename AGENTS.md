@@ -1518,6 +1518,49 @@ Four things are load-bearing:
   Reporting it as a bad document would send the reader to the server for a
   fault in the app.
 
+### Keyboard focus and narration keep up with the view
+
+The axe gate checks the markup. It does not check what a keyboard or screen
+reader user meets when the view changes. Four rules cover that. Stories pin
+each one with `userEvent.keyboard`: `KeyboardCompare`,
+`KeyboardCompareFailsThenRetry`, `KeyboardNoOlderShot`,
+`KeyboardRestoreHostComparison` and `HostComparisonLeavesFocusAlone` in
+`ShotGraphApp.stories.tsx`, and `KeyboardReadout` in `ShotGraph.stories.tsx`.
+
+- **Focus never falls to `<body>` in the compare flow.** Each step removes the
+  button the user pressed. `useFocusHandoff`
+  (`packages/ui/src/useFocusHandoff.ts`) moves focus to the control that
+  replaced it. That is "Dismiss comparison" when a comparison arrives, and the
+  compare button after a dismissal or a banner Retry. When the compare fails,
+  it is the banner's Retry, or the banner itself when the failure is final
+  (`ErrorState` takes `tabIndex={-1}` for this).
+  - While the shot loads, the compare button is `aria-disabled`, not
+    `disabled`, and ignores presses. A disabled button loses focus.
+  - The hook moves focus only when the focused element left the page and focus
+    is on `<body>`. So a comparison the host asked for cannot take focus from
+    the user. An `autoFocus` on "Dismiss comparison" fails
+    `HostComparisonLeavesFocusAlone`.
+  - The hook runs on every render of the chart's view, so a primary Retry also
+    lands on the compare button when the chart arrives.
+- **A comparison is said aloud.** A polite live region in `ShotGraphApp`
+  announces each comparison (`describeComparisonShown`). It stays mounted
+  across both views, so a view switch does not announce it again. A failure is
+  the banner's `role="alert"` to announce.
+- **The keyboard readout is spoken.** `accessibilityLayer` makes the plot a
+  focusable `role="application"`, and its arrow keys move the tooltip. The plot
+  has a name ("Shot readings"), and its description says what the keys do.
+  `ChartTooltip` reports its reading (`describeReading`) to a live region. The
+  region speaks only while the plot has focus. A pointer that moves over the
+  chart would otherwise fill it, and re-render the chart, on every sample.
+  `PointerLeavesReadoutEmpty` pins that. Recharts puts the legend before the
+  plot in the page, so Tab reaches the legend buttons first.
+- **The description names only the markers that are drawn.** `drawnMarkers`
+  (`markers.ts`) decides which markers the chart draws. A marker goes with its
+  series, and mobile drops "First drip". `ShotGraph` passes the one result to
+  `renderAnnotations` and to `describeChart`, so the two cannot disagree. The
+  description names each marker with its time, and names the compared shot's
+  markers too.
+
 ### Stories run the whole app against a fake host
 
 `ShotGraphApp.stories.tsx` renders `ShotGraphApp` with `createFakeApp` from
@@ -1734,7 +1777,7 @@ Where an assertion lives depends on what it needs, not on which package it is in
 - **Pure functions with no DOM** run under a plain `vitest run`. `packages/ui` and
   `packages/shot-graph` each have one, covering `layoutMode`, `toolResult`, `shape`, `download`,
   `describeRenderError`, `csv`, `shotData`, `contextSummary`, and `a11y` (the generated chart name
-  and description). This is not a second
+  and description, the markers it names, the comparison announcement and the keyboard readout). This is not a second
   test runner — it is the same vitest the story tests and `apps/server` already use, just without
   a browser it has no reason to boot.
 

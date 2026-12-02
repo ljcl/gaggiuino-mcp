@@ -24,6 +24,7 @@
 }
 
 .button[data-loading] {
+  cursor: default;
   opacity: 0.5;
 }
 

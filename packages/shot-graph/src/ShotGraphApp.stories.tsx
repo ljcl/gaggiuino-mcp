@@ -563,7 +563,9 @@ export const Slow: Story = {
 
     call.resolve(jsonResult(londiniumShot33));
     await expect(await canvas.findByText(SHOT_33)).toBeVisible();
-    await expect(canvas.queryByRole("status")).toBeNull();
+    await expect(
+      canvas.queryByText("Still waiting on the machine…"),
+    ).toBeNull();
   },
 };
 
@@ -687,7 +689,7 @@ async function compareWithPrevious(
   );
   await expect(
     canvas.getByRole("button", { name: "Loading..." }),
-  ).toBeDisabled();
+  ).toHaveAttribute("aria-disabled", "true");
 
   const previous = await fake.nextToolCall("get_previous_shot_json");
   // The server resolves "the shot before this one". Shot ids have gaps, so
@@ -1128,7 +1130,7 @@ export const HostComparisonLoading: Story = {
     await expect(await canvas.findByText(SHOT_33)).toBeVisible();
     await expect(
       canvas.getByRole("button", { name: "Loading..." }),
-    ).toBeDisabled();
+    ).toHaveAttribute("aria-disabled", "true");
   },
 };
 
@@ -1222,6 +1224,189 @@ export const HostComparisonFailsThenRetry: Story = {
     await expect(retry.arguments).toEqual({ shot_id: "32" });
     retry.resolve(jsonResult(londiniumShot32));
     await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+  },
+};
+
+/** The text of every live region in the card, in page order. */
+function liveTexts(canvasElement: HTMLElement): string[] {
+  return within(canvasElement)
+    .getAllByRole("status")
+    .map((region) => region.textContent ?? "");
+}
+
+/** What the app announces when shot #32 is overlaid on shot #33. */
+const COMPARISON_SHOWN = "Shot #32 is overlaid for comparison.";
+
+/** Put keyboard focus on a button, as Tab would, and press Enter on it. */
+async function pressEnterOn(button: HTMLElement): Promise<void> {
+  button.focus();
+  await expect(button).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+}
+
+/**
+ * A keyboard user compares two shots, and focus stays with them at each step.
+ *
+ * - While the shot loads, "Loading..." keeps focus and ignores another press.
+ *   A `disabled` button would drop focus onto `<body>`.
+ * - When the shot arrives, focus moves to "Dismiss comparison", which
+ *   replaced the button the user pressed, and a live region announces the
+ *   comparison.
+ * - Dismissing it puts focus back on "Compare previous".
+ */
+export const KeyboardCompare: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await pressEnterOn(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+
+    const loading = canvas.getByRole("button", { name: "Loading..." });
+    await expect(loading).toHaveFocus();
+    await expect(loading).toHaveAttribute("aria-disabled", "true");
+    const previous = await fake.nextToolCall("get_previous_shot_json");
+    await userEvent.keyboard("{Enter}");
+    await settle();
+    await expect(fake.toolCalls).toHaveLength(2);
+    await expect(liveTexts(canvasElement).join("")).not.toContain(
+      COMPARISON_SHOWN,
+    );
+
+    previous.resolve(jsonResult(londiniumShot32));
+    const dismiss = await canvas.findByRole("button", {
+      name: "Dismiss comparison",
+    });
+    await waitFor(() => expect(dismiss).toHaveFocus());
+    await expect(liveTexts(canvasElement)).toContain(
+      `${COMPARISON_SHOWN} Compared with Londinium (38.1 grams in 26.4 ` +
+        "seconds): 0.5 grams less and 2.8 seconds more.",
+    );
+
+    await userEvent.keyboard("{Enter}");
+    await expect(canvas.queryByText(SHOT_32)).toBeNull();
+    await waitFor(() =>
+      expect(
+        canvas.getByRole("button", { name: "Compare previous" }),
+      ).toHaveFocus(),
+    );
+  },
+};
+
+/**
+ * The compare fails, and focus moves to the banner's Retry, which replaced
+ * the compare button. Retry hides the banner and brings back "Loading...",
+ * so focus moves there. When the shot then arrives, focus moves to "Dismiss
+ * comparison".
+ */
+export const KeyboardCompareFailsThenRetry: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await pressEnterOn(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    (await fake.nextToolCall("get_previous_shot_json")).resolve(
+      errorResult(MACHINE_UNREACHABLE),
+    );
+    const retry = await canvas.findByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+
+    await userEvent.keyboard("{Enter}");
+    const loading = await canvas.findByRole("button", { name: "Loading..." });
+    await waitFor(() => expect(loading).toHaveFocus());
+
+    (await fake.nextToolCall("get_previous_shot_json")).resolve(
+      jsonResult(londiniumShot32),
+    );
+    await waitFor(() =>
+      expect(
+        canvas.getByRole("button", { name: "Dismiss comparison" }),
+      ).toHaveFocus(),
+    );
+  },
+};
+
+/**
+ * There is no older shot, so the failure offers no Retry and the compare
+ * button goes. Focus moves to the message, which says why, and not onto
+ * `<body>`.
+ */
+export const KeyboardNoOlderShot: Story = {
+  ...hosted({ toolInput: { shot_id: "32" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await pressEnterOn(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    const alert = await canvas.findByRole("alert");
+    await expect(alert).toHaveTextContent(NO_OLDER_SHOT);
+    await waitFor(() => expect(alert).toHaveFocus());
+  },
+};
+
+/**
+ * A comparison the host asked for arrives while focus is on another control.
+ * Focus stays where the user put it. Only a control that went away hands
+ * focus on, so a change the user did not start cannot take it.
+ */
+export const HostComparisonLeavesFocusAlone: Story = {
+  ...hosted({ toolInput: { compare_shot_id: "32", shot_id: "33" } }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      jsonResult(londiniumShot33),
+    );
+    const toggle = await canvas.findByRole("button", {
+      name: "Show pressure against flow",
+    });
+    toggle.focus();
+
+    (await fake.nextToolCall("get_shot_raw_json")).resolve(
+      jsonResult(londiniumShot32),
+    );
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await settle();
+    await expect(toggle).toHaveFocus();
+    await expect(liveTexts(canvasElement).join("")).toContain(COMPARISON_SHOWN);
+  },
+};
+
+/**
+ * Dismissing a comparison the host asked for puts focus on "Compare #32",
+ * and pressing that puts focus back on "Dismiss comparison".
+ */
+export const KeyboardRestoreHostComparison: Story = {
+  ...hosted({
+    toolInput: { compare_shot_id: "32", shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+
+    await pressEnterOn(
+      canvas.getByRole("button", { name: "Dismiss comparison" }),
+    );
+    const restore = await canvas.findByRole("button", { name: "Compare #32" });
+    await waitFor(() => expect(restore).toHaveFocus());
+
+    await userEvent.keyboard("{Enter}");
+    await expect(await canvas.findByText(SHOT_32)).toBeVisible();
+    await waitFor(() =>
+      expect(
+        canvas.getByRole("button", { name: "Dismiss comparison" }),
+      ).toHaveFocus(),
+    );
   },
 };
 

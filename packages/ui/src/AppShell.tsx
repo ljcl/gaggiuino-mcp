@@ -1,5 +1,5 @@
 import { type McpUiDisplayMode } from "@modelcontextprotocol/ext-apps";
-import { type ReactNode } from "react";
+import { type ReactNode, type Ref } from "react";
 import styles from "./AppShell.module.css";
 import { type LayoutMode } from "./host/layoutMode";
 
@@ -20,6 +20,8 @@ export interface AppShellProps {
   /** Buttons for the card's toolbar row — fullscreen, export, and the like. */
   actions?: ReactNode;
   children: ReactNode;
+  /** The card element, for an app that manages focus inside it. */
+  ref?: Ref<HTMLDivElement>;
 }
 
 const BASE_PADDING: Record<LayoutMode, { x: number; y: number }> = {
@@ -40,11 +42,13 @@ export function AppShell({
   displayMode = "inline",
   actions,
   children,
+  ref,
 }: AppShellProps) {
   const pad = BASE_PADDING[mode];
   return (
     <div
       className={styles.card}
+      ref={ref}
       data-display-mode={displayMode}
       data-mode={mode}
       style={{

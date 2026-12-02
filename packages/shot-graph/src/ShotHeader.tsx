@@ -34,6 +34,70 @@ function InlineMetaSummary({
   );
 }
 
+/**
+ * Selectors for the header's two compare controls. The app hands keyboard
+ * focus between them (`useFocusHandoff`), because each one replaces the
+ * other: a comparison that arrives removes "Compare previous", and dismissing
+ * it removes "Dismiss comparison".
+ */
+export const COMPARE_CONTROLS = {
+  dismiss: '[data-compare-control="dismiss"]',
+  request: '[data-compare-control="request"]',
+} as const;
+
+/**
+ * The button that asks for a comparison.
+ *
+ * While the comparison loads, the button is `aria-disabled` and ignores
+ * presses. It is not `disabled`: a disabled button loses focus, and the
+ * keyboard user is dropped onto `<body>`.
+ */
+function CompareButton({
+  className,
+  label,
+  loading,
+  onRequest,
+}: {
+  className: string;
+  label: string;
+  loading?: boolean;
+  onRequest: () => void;
+}) {
+  return (
+    <button
+      aria-disabled={loading || undefined}
+      className={className}
+      data-compare-control="request"
+      data-loading={loading || undefined}
+      onClick={loading ? undefined : onRequest}
+      type="button"
+    >
+      {loading ? "Loading..." : label}
+    </button>
+  );
+}
+
+/** The button that removes the comparison. */
+function DismissButton({
+  className,
+  onDismiss,
+}: {
+  className: string;
+  onDismiss: () => void;
+}) {
+  return (
+    <button
+      aria-label="Dismiss comparison"
+      className={className}
+      data-compare-control="dismiss"
+      onClick={onDismiss}
+      type="button"
+    >
+      <span aria-hidden="true">✕</span>
+    </button>
+  );
+}
+
 interface ShotHeaderProps {
   primary: ShotMeta;
   comparison?: ShotMeta;
@@ -63,15 +127,12 @@ export function ShotHeader({
       <div className={styles.mobileRoot}>
         {!comparison && <MetaSummary meta={primary} />}
         {!comparison && onRequestCompare && (
-          <button
-            type="button"
-            onClick={onRequestCompare}
-            disabled={compareLoading}
+          <CompareButton
             className={`${styles.button} ${styles.mobileCompareButton}`}
-            data-loading={compareLoading || undefined}
-          >
-            {compareLoading ? "Loading..." : compareLabel}
-          </button>
+            label={compareLabel}
+            loading={compareLoading}
+            onRequest={onRequestCompare}
+          />
         )}
         {comparison && (
           <div className={styles.mobileComparisonStack}>
@@ -79,14 +140,10 @@ export function ShotHeader({
             <div className={styles.mobileComparisonRow}>
               <InlineMetaSummary meta={comparison} prefix="vs" />
               {onDismissCompare && (
-                <button
-                  type="button"
-                  onClick={onDismissCompare}
-                  aria-label="Dismiss comparison"
+                <DismissButton
                   className={`${styles.button} ${styles.mobileDismissButton}`}
-                >
-                  <span aria-hidden="true">✕</span>
-                </button>
+                  onDismiss={onDismissCompare}
+                />
               )}
             </div>
           </div>
@@ -103,29 +160,22 @@ export function ShotHeader({
       <div className={styles.desktopPrimary}>
         <MetaSummary meta={primary} />
         {!comparison && onRequestCompare && (
-          <button
-            type="button"
-            onClick={onRequestCompare}
-            disabled={compareLoading}
+          <CompareButton
             className={`${styles.button} ${styles.desktopCompareButton}`}
-            data-loading={compareLoading || undefined}
-          >
-            {compareLoading ? "Loading..." : compareLabel}
-          </button>
+            label={compareLabel}
+            loading={compareLoading}
+            onRequest={onRequestCompare}
+          />
         )}
       </div>
       {comparison && (
         <div className={styles.desktopComparison}>
           <MetaSummary meta={comparison} />
           {onDismissCompare && (
-            <button
-              type="button"
-              onClick={onDismissCompare}
-              aria-label="Dismiss comparison"
+            <DismissButton
               className={`${styles.button} ${styles.desktopDismissButton}`}
-            >
-              <span aria-hidden="true">✕</span>
-            </button>
+              onDismiss={onDismissCompare}
+            />
           )}
         </div>
       )}

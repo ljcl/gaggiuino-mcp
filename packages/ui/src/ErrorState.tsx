@@ -23,7 +23,13 @@ export interface ErrorStateProps {
   mode?: LayoutMode;
 }
 
-/** Surfaces a failure the user can read, and act on when a retry is possible. */
+/**
+ * Surfaces a failure the user can read, and act on when a retry is possible.
+ *
+ * The message takes focus from a script (`tabIndex={-1}`) but is not a Tab
+ * stop. When a failure removes the control that had focus, and the failure
+ * offers no Retry, the app can move focus here instead of dropping it.
+ */
 export function ErrorState({
   message,
   title = "Couldn't load this",
@@ -33,7 +39,12 @@ export function ErrorState({
   mode = "desktop",
 }: ErrorStateProps) {
   return (
-    <div className={styles.root} data-variant={variant} role="alert">
+    <div
+      className={styles.root}
+      data-variant={variant}
+      role="alert"
+      tabIndex={-1}
+    >
       <div>
         {variant === "block" && <div className={styles.title}>{title}</div>}
         <div className={styles.message}>{message}</div>

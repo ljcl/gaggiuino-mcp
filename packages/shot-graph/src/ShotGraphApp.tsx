@@ -21,6 +21,7 @@ import {
   ToolbarButton,
   type UseHostRootOptions,
   useDisplayMode,
+  useFocusHandoff,
   useHostRoot,
   useModelContextSync,
   useServerToolData,
@@ -35,6 +36,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { describeComparisonShown } from "./a11y";
 import { type PressureCollapse } from "./collapse";
 import { DEFAULT_HIDDEN_SERIES } from "./constants";
 import {
@@ -52,6 +54,8 @@ import {
 import { PressureFlowPlot } from "./PressureFlowPlot";
 import { derivePhaseRegions } from "./phases";
 import { ShotGraph } from "./ShotGraph";
+import chartStyles from "./ShotGraph.module.css";
+import { COMPARE_CONTROLS } from "./ShotHeader";
 import { checkShotData } from "./shotData";
 import { parseToolArgs, type ToolArgs } from "./toolArgs";
 import { type Annotation, type ShotData, type ShotMeta } from "./types";
@@ -70,6 +74,25 @@ function parseShot(result: CallToolResult, toolName: string): ShotData {
 }
 
 type ViewMode = "timeline" | "pressureFlow";
+
+/**
+ * Where keyboard focus goes when the compare flow removes the control that
+ * had it, in order. Each step of the flow removes the button the user just
+ * pressed:
+ *
+ * - A comparison arrives, or comes back, and "Dismiss comparison" replaces
+ *   the compare button.
+ * - The comparison is dismissed, or a banner's Retry starts a new attempt,
+ *   and the compare button comes back.
+ * - The comparison fails, and the banner replaces the compare button. Focus
+ *   goes to its Retry, or to the message when the failure is final.
+ */
+const COMPARE_FOCUS_SUCCESSORS = [
+  COMPARE_CONTROLS.dismiss,
+  COMPARE_CONTROLS.request,
+  '[role="alert"] button',
+  '[role="alert"]',
+] as const;
 
 /** The parts of the view that the model is told about. */
 interface SummarizedView {
@@ -219,6 +242,9 @@ function AppContent({
     contextDebounceMs,
   );
 
+  const cardRef = useRef<HTMLDivElement>(null);
+  useFocusHandoff(cardRef, COMPARE_FOCUS_SUCCESSORS);
+
   const handleRequestCompare = useCallback(async () => {
     if (!view) return;
     compareRequest.current += 1;
@@ -344,6 +370,7 @@ function AppContent({
       ) : undefined,
     displayMode: display.displayMode,
     mode,
+    ref: cardRef,
     safeAreaInsets: hostContext.safeAreaInsets,
   };
 
@@ -430,6 +457,17 @@ function AppContent({
           variant="banner"
         />
       )}
+      {/*
+        A sighted user sees the overlay arrive. A screen reader user hears it
+        here. The region stays mounted across both views, so switching views
+        does not announce the comparison again. A failure is the banner's to
+        announce.
+      */}
+      <p className={chartStyles.visuallyHidden} role="status">
+        {view.comparisonMeta
+          ? describeComparisonShown(view.primaryMeta, view.comparisonMeta)
+          : null}
+      </p>
       {showPressureFlow ? (
         <PressureFlowPlot
           compareLabel={compare.label}

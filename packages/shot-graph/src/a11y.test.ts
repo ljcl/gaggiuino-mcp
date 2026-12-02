@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { describeChart, describePressureFlowPlot } from "./a11y";
+import {
+  describeChart,
+  describeComparisonShown,
+  describePressureFlowPlot,
+  describeReading,
+} from "./a11y";
+import { DEFAULT_HIDDEN_SERIES } from "./constants";
+import { drawnMarkers } from "./markers";
 import { type Annotation, type ChartDataPoint, type ShotMeta } from "./types";
 
 const PRIMARY: ShotMeta = {
@@ -54,23 +61,31 @@ describe("describeChart", () => {
     expect(desc).not.toContain("weight flow 1.9");
   });
 
-  it("lists annotation labels as marked points", () => {
-    const annotations: Annotation[] = [
-      {
-        color: "red",
-        label: "Peak 9.1 bar",
-        metric: "peakPressure",
-        time: 12,
-        value: 9.1,
-        yAxisId: "left",
-      },
-    ];
+  it("names each marked point with its time", () => {
     const { desc } = describeChart({
-      annotations,
       data: DATA,
+      markers: { comparison: [], primary: [FIRST_DRIP, PEAK] },
       primary: PRIMARY,
     });
-    expect(desc).toContain("Marked points: Peak 9.1 bar.");
+    expect(desc).toContain(
+      "Marked points: First drip at 6.6 seconds and 9.1 bar at 12 seconds.",
+    );
+  });
+
+  it("names the compared shot's markers after the comparison", () => {
+    const { desc } = describeChart({
+      comparison: COMPARED,
+      data: DATA,
+      markers: {
+        comparison: [{ ...PEAK, label: "8.7 bar", time: 11.4 }],
+        primary: [],
+      },
+      primary: PRIMARY,
+    });
+    expect(desc).not.toContain("Marked points:");
+    expect(desc).toMatch(
+      /Compared with Turbo .*\. Marked on the compared shot: 8\.7 bar at 11\.4 seconds\./,
+    );
   });
 
   it("names each shaded collapse band, with its span and its target", () => {
@@ -149,6 +164,18 @@ describe("describeChart", () => {
     expect(desc).toContain("pressure 9.1 bar");
   });
 
+  // Three or more hidden series read as a list, not "a and b and c".
+  it("lists three hidden series with commas", () => {
+    const { desc } = describeChart({
+      data: DATA,
+      hidden: new Set(["pressure", "shotWeight", "temperature"]),
+      primary: PRIMARY,
+    });
+    expect(desc).toContain(
+      "Pressure, Weight and Temperature are currently hidden.",
+    );
+  });
+
   it("uses the singular verb for one hidden series", () => {
     const { desc } = describeChart({
       data: DATA,
@@ -200,6 +227,143 @@ describe("describeChart", () => {
     expect(title).toContain("Londinium");
     expect(desc).toContain("32.4 seconds");
     expect(desc).not.toContain("Peak values");
+  });
+});
+
+const FIRST_DRIP: Annotation = {
+  color: "var(--chart-weight)",
+  label: "First drip",
+  metric: "firstDrip",
+  time: 6.6,
+  value: 0.6,
+  yAxisId: "right",
+};
+
+const PEAK: Annotation = {
+  color: "var(--chart-pressure)",
+  label: "9.1 bar",
+  metric: "peakPressure",
+  time: 12,
+  value: 9.1,
+  yAxisId: "left",
+};
+
+const COMPARED: ShotMeta = {
+  duration: 28.4,
+  id: "411",
+  profileName: "Turbo",
+  weight: 30.2,
+};
+
+/**
+ * The description names the markers `drawnMarkers` says the chart draws, and
+ * no others. These run the same pipeline `ShotGraph` does.
+ */
+describe("describeChart's marked points", () => {
+  function describeDrawn(
+    hidden: ReadonlySet<string>,
+    mode: "mobile" | "desktop",
+    comparison = false,
+  ): string {
+    const markers = drawnMarkers({
+      annotations: [FIRST_DRIP, PEAK],
+      comparisonAnnotations: comparison ? [FIRST_DRIP, PEAK] : undefined,
+      hidden,
+      mode,
+    });
+    return describeChart({
+      comparison: comparison ? COMPARED : undefined,
+      data: DATA,
+      hidden,
+      markers,
+      primary: PRIMARY,
+    }).desc;
+  }
+
+  it("names both markers while their series are drawn", () => {
+    expect(describeDrawn(DEFAULT_HIDDEN_SERIES, "desktop")).toContain(
+      "Marked points: First drip at 6.6 seconds and 9.1 bar at 12 seconds.",
+    );
+  });
+
+  // The chart draws a marker only with its series, so hiding pressure and
+  // weight leaves nothing marked.
+  it("names no marker when pressure and weight are hidden", () => {
+    const desc = describeDrawn(new Set(["pressure", "shotWeight"]), "desktop");
+    expect(desc).not.toContain("Marked points");
+    expect(desc).not.toContain("First drip");
+  });
+
+  it("keeps the peak when only weight is hidden", () => {
+    expect(describeDrawn(new Set(["shotWeight"]), "desktop")).toContain(
+      "Marked points: 9.1 bar at 12 seconds.",
+    );
+  });
+
+  // On mobile the chart does not draw "First drip", so neither may the
+  // description name it.
+  it("leaves out first drip on mobile", () => {
+    const desc = describeDrawn(DEFAULT_HIDDEN_SERIES, "mobile", true);
+    expect(desc).toContain("Marked points: 9.1 bar at 12 seconds.");
+    expect(desc).toContain(
+      "Marked on the compared shot: 9.1 bar at 12 seconds.",
+    );
+    expect(desc).not.toContain("First drip");
+  });
+
+  // The compared shot's markers go with the compared shot's series.
+  it("leaves out the compared shot's markers when its series are hidden", () => {
+    const desc = describeDrawn(
+      new Set(["pressureCmp", "shotWeightCmp"]),
+      "desktop",
+      true,
+    );
+    expect(desc).toContain("Marked points: First drip");
+    expect(desc).not.toContain("Marked on the compared shot");
+  });
+
+  it("names no compared-shot marker without a comparison", () => {
+    expect(describeDrawn(DEFAULT_HIDDEN_SERIES, "desktop")).not.toContain(
+      "compared shot",
+    );
+  });
+});
+
+describe("describeComparisonShown", () => {
+  it("names the overlaid shot and how this one differs from it", () => {
+    expect(describeComparisonShown(PRIMARY, COMPARED)).toBe(
+      "Shot #411 is overlaid for comparison. Compared with Turbo (30.2 grams " +
+        "in 28.4 seconds): 6 grams more and 4 seconds more.",
+    );
+  });
+});
+
+describe("describeReading", () => {
+  it("reads each metric with its unit, at a time in seconds", () => {
+    expect(
+      describeReading(12.34, [
+        { label: "Pressure", unit: "bar", value: "9.1" },
+        { label: "Flow", unit: "ml/s", value: "2.2" },
+      ]),
+    ).toBe("At 12.3 seconds: Pressure 9.1 bar; Flow 2.2 ml/s.");
+  });
+
+  it("reads the compared shot beside this one", () => {
+    expect(
+      describeReading(5, [
+        { comparison: "8.7", label: "Pressure", unit: "bar", value: "9.1" },
+      ]),
+    ).toBe("At 5 seconds: Pressure 9.1 bar, compared shot 8.7 bar.");
+  });
+
+  // The tooltip draws a dash where this shot had already ended. Read aloud, a
+  // dash is nothing, so the readout says so in words.
+  it("says when this shot has no reading at that time", () => {
+    expect(
+      describeReading(30, [
+        { comparison: "6.2", label: "Pressure", unit: "bar" },
+      ]),
+    ).toBe("At 30 seconds: Pressure no reading, compared shot 6.2 bar.");
   });
 });
 

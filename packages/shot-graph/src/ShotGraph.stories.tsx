@@ -9,7 +9,14 @@ import {
 } from "@gaggiuino/ui";
 import { type Meta, type StoryObj } from "@storybook/react";
 import { useState } from "react";
-import { expect, fn, userEvent, waitFor, within } from "storybook/test";
+import {
+  expect,
+  fireEvent,
+  fn,
+  userEvent,
+  waitFor,
+  within,
+} from "storybook/test";
 import {
   collapseShot,
   emptyShot,
@@ -481,6 +488,135 @@ export const Interactive: Story = {
   },
 };
 
+/** The plot's SVG surface, which `accessibilityLayer` makes focusable. */
+async function plotSurface(canvasElement: HTMLElement): Promise<SVGSVGElement> {
+  return waitFor(() => {
+    const surface = canvasElement.querySelector<SVGSVGElement>(
+      "svg.recharts-surface",
+    );
+    if (!surface) throw new Error("The chart has not drawn its surface yet");
+    return surface;
+  });
+}
+
+/** The chart's long description, as a screen reader is given it. */
+function chartDescription(canvasElement: HTMLElement): string {
+  const chart = within(canvasElement).getByRole("group", {
+    name: /^Espresso shot graph/,
+  });
+  const id = chart.getAttribute("aria-describedby") ?? "";
+  return canvasElement.ownerDocument.getElementById(id)?.textContent ?? "";
+}
+
+/**
+ * The plot is a keyboard control. Focus it, and the arrow keys move the
+ * tooltip along the shot. The tooltip is only drawn, so the reading also goes
+ * to a live region, and a screen reader hears each step. The plot has its own
+ * name, and its description says what the keys do.
+ */
+export const KeyboardReadout: Story = {
+  args: {
+    annotations: extractAnnotations(londiniumShot33),
+    data: toChartData(londiniumShot33),
+    primaryMeta: extractMeta(londiniumShot33),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const surface = await plotSurface(canvasElement);
+    await expect(surface).toHaveAttribute("role", "application");
+    await expect(surface).toHaveAccessibleName("Shot readings");
+    await expect(surface).toHaveAccessibleDescription(/arrow keys/);
+
+    const readout = canvas.getByRole("status");
+    await expect(readout).toBeEmptyDOMElement();
+
+    // Recharts puts the legend before the plot in the page, so Tab reaches
+    // the plot after the five legend buttons. Focus it as Tab would.
+    surface.focus();
+    await expect(surface).toHaveFocus();
+    await waitFor(() =>
+      expect(readout).toHaveTextContent(
+        "At 0.2 seconds: Pressure 0.4 bar; Flow 0.0 ml/s; Weight Flow 0.0 g/s; Weight 0.2 g.",
+      ),
+    );
+
+    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() =>
+      expect(readout).toHaveTextContent(/^At 0\.3 seconds: .*Flow 4\.4 ml\/s/),
+    );
+
+    // Leaving the plot empties the region, so coming back does not repeat an
+    // old reading.
+    await userEvent.tab();
+    await expect(surface).not.toHaveFocus();
+    await expect(readout).toBeEmptyDOMElement();
+  },
+};
+
+/**
+ * A pointer over the chart moves the same tooltip. The live region stays
+ * empty: it speaks only for the keyboard, and a pointer would fill it on every
+ * sample it crossed.
+ */
+export const PointerLeavesReadoutEmpty: Story = {
+  args: KeyboardReadout.args,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const surface = await plotSurface(canvasElement);
+    const wrapper = surface.closest(".recharts-wrapper");
+    if (!wrapper) throw new Error("The chart has no recharts wrapper");
+    const box = wrapper.getBoundingClientRect();
+
+    fireEvent.mouseMove(wrapper, {
+      clientX: box.left + box.width / 2,
+      clientY: box.top + box.height / 2,
+    });
+    await waitFor(() =>
+      expect(
+        canvasElement.querySelector(".recharts-tooltip-wrapper"),
+      ).toHaveTextContent(/bar/),
+    );
+    await settle();
+    await expect(canvas.getByRole("status")).toBeEmptyDOMElement();
+  },
+};
+
+/**
+ * The description names the markers the chart draws, each with its time, and
+ * no others. Hide pressure and weight, and both markers leave the plot and
+ * the description together.
+ */
+export const DescriptionFollowsMarkers: Story = {
+  args: KeyboardReadout.args,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await plotSurface(canvasElement);
+    await expect(
+      canvasElement.querySelectorAll(".recharts-reference-dot"),
+    ).toHaveLength(2);
+    await expect(chartDescription(canvasElement)).toContain(
+      "Marked points: First drip at 2.5 seconds and 9.3 bar at 16.3 seconds.",
+    );
+
+    await userEvent.click(canvas.getByRole("button", { name: "Pressure" }));
+    await userEvent.click(canvas.getByRole("button", { name: "Weight" }));
+    await expect(
+      canvasElement.querySelectorAll(".recharts-reference-dot"),
+    ).toHaveLength(0);
+    await expect(chartDescription(canvasElement)).not.toContain(
+      "Marked points",
+    );
+    await expect(chartDescription(canvasElement)).toContain(
+      "Pressure, Weight and Temperature are currently hidden.",
+    );
+  },
+};
+
+/** Pause long enough for a late update to reach the screen, if it would. */
+function settle(ms = 100): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Renders the story inside the same shell `ShotGraphApp.tsx` uses in the MCP app,
  * so mobile previews reflect what ships to hosts.
@@ -522,6 +658,34 @@ export const MobileSingle: Story = {
       TOUCH_TARGET_PX,
     );
     await expect(entries).toHaveLength(5);
+  },
+};
+
+/**
+ * The mobile chart does not draw "First drip", so its description does not
+ * name it. Each shot keeps its pressure peak.
+ */
+export const MobileMarkers: Story = {
+  ...MobileSingle,
+  args: {
+    ...MobileSingle.args,
+    comparisonAnnotations: extractAnnotations(londiniumShot32),
+    comparisonMeta: extractMeta(londiniumShot32),
+    data: toChartData(londiniumShot33, londiniumShot32),
+  },
+  play: async ({ canvasElement }) => {
+    await plotSurface(canvasElement);
+    await expect(
+      canvasElement.querySelectorAll(".recharts-reference-dot"),
+    ).toHaveLength(2);
+    const description = chartDescription(canvasElement);
+    await expect(description).toContain(
+      "Marked points: 9.3 bar at 16.3 seconds.",
+    );
+    await expect(description).toContain(
+      "Marked on the compared shot: 9.3 bar at 16.2 seconds.",
+    );
+    await expect(description).not.toContain("First drip");
   },
 };
 

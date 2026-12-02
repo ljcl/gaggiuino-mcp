@@ -71,3 +71,4 @@ export { Legend, LegendItem } from "./Legend";
 export { Skeleton } from "./Skeleton";
 export { ToolbarButton, type ToolbarButtonProps } from "./ToolbarButton";
 export { Tooltip, TooltipEntry } from "./Tooltip";
+export { useFocusHandoff } from "./useFocusHandoff";

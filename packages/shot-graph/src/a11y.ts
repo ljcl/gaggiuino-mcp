@@ -1,5 +1,6 @@
 import { type PressureCollapse } from "./collapse";
 import { METRICS } from "./constants";
+import { type DrawnMarkers } from "./markers";
 import {
   type Annotation,
   type ChartDataPoint,
@@ -23,7 +24,11 @@ export interface ChartDescriptionInput {
   primary: ShotMeta;
   comparison?: ShotMeta;
   data: ChartDataPoint[];
-  annotations?: Annotation[];
+  /**
+   * The markers the chart draws, from `drawnMarkers`. Pass the lists the chart
+   * renders, so the description names only what is on screen.
+   */
+  markers?: DrawnMarkers;
   /** Series keys the user has toggled off; they are named as hidden. */
   hidden?: ReadonlySet<string>;
   /** Profile phases, so the narration can say where the shot changed gear. */
@@ -63,12 +68,30 @@ function joinPhrase(parts: string[]): string {
   return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
+/** Each marker with the time it marks, as one list read aloud. */
+function describeMarkers(markers: readonly Annotation[]): string {
+  return joinPhrase(
+    markers.map((marker) => `${marker.label} at ${round(marker.time)} seconds`),
+  );
+}
+
+/** How the overlaid shot differs from this one, in one sentence. */
+function comparisonSentence(primary: ShotMeta, comparison: ShotMeta): string {
+  const delta = primary.weight - comparison.weight;
+  const timeDelta = primary.duration - comparison.duration;
+  return (
+    `Compared with ${comparison.profileName} (${round(comparison.weight)} grams in ` +
+    `${round(comparison.duration)} seconds): ${describeDelta(delta, "grams")} and ` +
+    `${describeDelta(timeDelta, "seconds")}.`
+  );
+}
+
 export function describeChart({
-  annotations,
   collapses,
   comparison,
   data,
   hidden,
+  markers,
   phases,
   primary,
 }: ChartDescriptionInput): ChartDescription {
@@ -126,25 +149,25 @@ export function describeChart({
     .filter((s): s is string => s !== null);
   if (peaks.length > 0) sentences.push(`Peak values: ${peaks.join("; ")}.`);
 
-  if (annotations && annotations.length > 0) {
-    sentences.push(
-      `Marked points: ${annotations.map((a) => a.label).join(", ")}.`,
-    );
+  // Only the markers on screen, each with its time. The chart names a marker
+  // in SVG text, which a screen reader gets nothing from, and it places the
+  // marker at a time, which the label alone does not say.
+  if (markers && markers.primary.length > 0) {
+    sentences.push(`Marked points: ${describeMarkers(markers.primary)}.`);
   }
 
   if (comparison) {
-    const delta = primary.weight - comparison.weight;
-    const timeDelta = primary.duration - comparison.duration;
-    sentences.push(
-      `Compared with ${comparison.profileName} (${round(comparison.weight)} grams in ` +
-        `${round(comparison.duration)} seconds): ${describeDelta(delta, "grams")} and ` +
-        `${describeDelta(timeDelta, "seconds")}.`,
-    );
+    sentences.push(comparisonSentence(primary, comparison));
+    if (markers && markers.comparison.length > 0) {
+      sentences.push(
+        `Marked on the compared shot: ${describeMarkers(markers.comparison)}.`,
+      );
+    }
   }
 
   if (hiddenMetrics.length > 0) {
     sentences.push(
-      `${hiddenMetrics.map((m) => m.label).join(" and ")} ` +
+      `${joinPhrase(hiddenMetrics.map((m) => m.label))} ` +
         `${hiddenMetrics.length === 1 ? "is" : "are"} currently hidden.`,
     );
   }
@@ -155,6 +178,53 @@ export function describeChart({
 function describeDelta(delta: number, unit: string): string {
   if (Math.abs(delta) < 0.05) return `the same ${unit}`;
   return `${round(Math.abs(delta))} ${unit} ${delta > 0 ? "more" : "less"}`;
+}
+
+/**
+ * What the app announces when a shot is overlaid. A sighted user sees the
+ * overlay and the header change. A screen reader user hears this, from a
+ * polite live region, after the focus move to "Dismiss comparison".
+ */
+export function describeComparisonShown(
+  primary: ShotMeta,
+  comparison: ShotMeta,
+): string {
+  return (
+    `Shot #${comparison.id} is overlaid for comparison. ` +
+    comparisonSentence(primary, comparison)
+  );
+}
+
+/** One row of the chart's readout: a metric, and its readings at one time. */
+export interface ReadingRow {
+  label: string;
+  unit: string;
+  /** This shot's reading. Absent when the shot had no sample here. */
+  value?: string;
+  /** The overlaid shot's reading, when a shot is overlaid and has one. */
+  comparison?: string;
+}
+
+/**
+ * The tooltip's reading as one sentence, for the chart's live region.
+ *
+ * The arrow keys move the tooltip, and the tooltip is only drawn. Without this
+ * sentence, a screen reader user steps through the shot and hears nothing.
+ * The time is said in seconds, because "00:12" read aloud is digits and a
+ * colon.
+ */
+export function describeReading(
+  time: number,
+  rows: readonly ReadingRow[],
+): string {
+  const parts = rows.map((row) => {
+    const reading =
+      row.value === undefined ? "no reading" : `${row.value} ${row.unit}`;
+    return row.comparison === undefined
+      ? `${row.label} ${reading}`
+      : `${row.label} ${reading}, compared shot ${row.comparison} ${row.unit}`;
+  });
+  return `At ${round(time)} seconds: ${parts.join("; ")}.`;
 }
 
 /**

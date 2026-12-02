@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { type FocusEvent, useId, useMemo, useState } from "react";
 import {
   Area,
   CartesianGrid,
@@ -30,6 +30,7 @@ import {
   type SeriesConfig,
   TARGET_DASH,
 } from "./constants";
+import { drawnMarkers } from "./markers";
 import styles from "./ShotGraph.module.css";
 import { ShotHeader } from "./ShotHeader";
 import {
@@ -131,15 +132,20 @@ export function ShotGraph({
     strokeWidth: isMobile ? 2.25 : 2,
   };
 
-  // On mobile, drop the "First drip" annotation — its position near the
-  // bottom of the right axis collides with x-axis ticks and the comparison
-  // label, and peak pressure is the higher-value insight for a glance.
-  const visibleAnnotations = isMobile
-    ? annotations?.filter((a) => a.metric !== "firstDrip")
-    : annotations;
-  const visibleComparisonAnnotations = isMobile
-    ? comparisonAnnotations?.filter((a) => a.metric !== "firstDrip")
-    : comparisonAnnotations;
+  // The markers the chart draws. The plot and the description both read this
+  // one value, so the description never names a marker that is not drawn.
+  const markers = useMemo(
+    () =>
+      drawnMarkers({
+        annotations,
+        comparisonAnnotations: comparisonMeta
+          ? comparisonAnnotations
+          : undefined,
+        hidden,
+        mode,
+      }),
+    [annotations, comparisonAnnotations, comparisonMeta, hidden, mode],
+  );
 
   // A screen reader gets nothing from the SVG itself, so the chart carries a
   // generated name and description instead. Both track the live state — hide a
@@ -148,16 +154,36 @@ export function ShotGraph({
   const { desc, title } = useMemo(
     () =>
       describeChart({
-        annotations,
         collapses,
         comparison: comparisonMeta,
         data,
         hidden,
+        markers,
         phases,
         primary: primaryMeta,
       }),
-    [annotations, collapses, comparisonMeta, data, hidden, phases, primaryMeta],
+    [collapses, comparisonMeta, data, hidden, markers, phases, primaryMeta],
   );
+
+  /*
+   * The keyboard readout. `accessibilityLayer` makes the plot a focusable
+   * `role="application"`, and the arrow keys move the tooltip along the shot.
+   * The tooltip is only drawn, so its reading also goes to a live region. It
+   * goes there only while the plot has focus: a pointer moving over the chart
+   * would otherwise fill the region, and re-render the chart, on every sample.
+   */
+  const surfaceHintId = useId();
+  const [surfaceFocused, setSurfaceFocused] = useState(false);
+  const [reading, setReading] = useState<string | null>(null);
+  const handleFocus = (event: FocusEvent) => {
+    if (isPlotSurface(event.target)) setSurfaceFocused(true);
+  };
+  const handleBlur = (event: FocusEvent) => {
+    if (!isPlotSurface(event.target)) return;
+    setSurfaceFocused(false);
+    // Cleared, so focusing the plot again does not repeat an old reading.
+    setReading(null);
+  };
 
   const showTemperature = show("temperature") || show("temperatureCmp");
   // Degrees need their own scale, but a third axis on a phone-sized card costs
@@ -226,11 +252,18 @@ export function ShotGraph({
       <p className={styles.visuallyHidden} id={descriptionId}>
         {desc}
       </p>
+      <p className={styles.visuallyHidden} id={surfaceHintId}>
+        The left and right arrow keys step through the shot, and each reading is
+        read out.
+      </p>
+      <p className={styles.visuallyHidden} role="status">
+        {surfaceFocused ? reading : null}
+      </p>
       {/*
         `group`, not `img`: the container holds the legend's toggle buttons,
         and `img` makes its whole subtree presentational — which both hides
         those buttons from assistive tech and trips axe's nested-interactive
-        rule. `accessibilityLayer` above gives the plot itself keyboard
+        rule. `accessibilityLayer` below gives the plot itself keyboard
         traversal, so the chart is genuinely interactive, not a picture.
 
         The ratio is CSS, not recharts' `aspect`, so fullscreen can shrink the
@@ -241,12 +274,16 @@ export function ShotGraph({
         aria-label={title}
         className={styles.plot}
         height="100%"
+        onBlur={handleBlur}
+        onFocus={handleFocus}
         role="group"
         style={{ aspectRatio: tokens.aspect }}
         width="100%"
       >
         <ComposedChart
           accessibilityLayer
+          aria-describedby={surfaceHintId}
+          aria-label="Shot readings"
           data={data}
           margin={{
             top: tokens.chartMarginTop,
@@ -348,7 +385,11 @@ export function ShotGraph({
             width={38}
           />
           <RechartsTooltip
-            content={<ChartTooltip />}
+            content={
+              <ChartTooltip
+                onReading={surfaceFocused ? setReading : undefined}
+              />
+            }
             isAnimationActive={false}
             allowEscapeViewBox={{ x: false, y: false }}
             wrapperStyle={{ pointerEvents: "none", zIndex: 10 }}
@@ -519,11 +560,7 @@ export function ShotGraph({
 
           {/* Metric annotations */}
           {renderAnnotations({
-            annotations: visibleAnnotations,
-            comparisonAnnotations: comparisonMeta
-              ? visibleComparisonAnnotations
-              : undefined,
-            show,
+            markers,
             primaryFont: tokens.annotationFont,
             comparisonFont: tokens.annotationFontCmp,
           })}
@@ -531,6 +568,11 @@ export function ShotGraph({
       </ResponsiveContainer>
     </div>
   );
+}
+
+/** Whether a focus event is the plot's own surface, not a legend button. */
+function isPlotSurface(target: EventTarget): boolean {
+  return target instanceof Element && target.matches("svg.recharts-surface");
 }
 
 /** Total time the phase regions cover; 1 when there are none, to avoid /0. */
