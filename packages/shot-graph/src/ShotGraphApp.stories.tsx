@@ -497,6 +497,28 @@ export const RenderErrorThenRetry: Story = {
 };
 
 /**
+ * The same render error on a phone. The Retry is the only control left on the
+ * card, so it clears the 44 px touch target like every other mobile control.
+ */
+export const MobileRenderError: Story = {
+  ...hostedWithFault(true, {
+    hostContext: { platform: "mobile" },
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  globals: { viewport: { value: "claudeIosCard" } },
+  play: async ({ canvasElement }) => {
+    await expect(window.innerWidth).toBe(360);
+    const canvas = within(canvasElement);
+    await canvas.findByRole("alert");
+    const retry = canvas.getByRole("button", { name: "Retry" });
+    await expect(retry.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+      44,
+    );
+  },
+};
+
+/**
  * The chart was on screen, and the model was told what it showed, when it
  * threw. The chart sends nothing as it goes, so the error view tells the model
  * that no chart is on screen now, and why.

@@ -559,6 +559,7 @@ function RenderFailure({
     <AppShell {...shell}>
       <ErrorState
         message={message}
+        mode={shell.mode}
         onRetry={retry}
         title="Couldn't draw this shot"
       />

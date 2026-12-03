@@ -70,7 +70,9 @@ Four rules the shell exists to enforce:
   guideline. `ToolbarButton` is 44×44, and `ErrorState`'s retry and each touch
   `Legend` entry are at least 44 px tall. These stories assert the sizes:
   `ToolbarButton`'s `Touch`, `AppShell`'s `MobileWithActions`, `ErrorState`'s
-  `MobileBanner` and `Legend`'s `Touch`.
+  `MobileBanner` and `Legend`'s `Touch`. `ErrorState` defaults to the desktop
+  size, so each caller must pass `mode`. `ShotGraphApp`'s `MobileRenderError`
+  checks the render-failure Retry, which once had no `mode`.
 - **Never leave the card blank or stuck.** Each state ends in something the
   user can read, and offers Retry only where a retry could change the answer.
   - `ShotGraphApp` wraps the chart in `ErrorBoundary`. A render error then
