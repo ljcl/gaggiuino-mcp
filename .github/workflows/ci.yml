@@ -94,6 +94,8 @@ jobs:
 
       # Two patterns, so the artifact's root is their common ancestor, the
       # workspace, and each report keeps its path when `check` downloads it.
+      # Kept 30 days, as long as GitHub allows a re-run: "Re-run failed jobs"
+      # re-runs `check` against this attempt's upload when `test` passed.
       - name: Keep the coverage for the summary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -102,7 +104,7 @@ jobs:
             apps/*/coverage/coverage-summary.json
             packages/*/coverage/coverage-summary.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
           overwrite: true
 
       # Bundle size budget for the MCP App. The build is requested explicitly
@@ -213,21 +215,23 @@ jobs:
         run: bun run turbo run test:stories:coverage
 
       # One file, so the artifact's root is its directory. `check` downloads
-      # it back into coverage-stories/.
+      # it back into coverage-stories/. Kept 30 days, for the reason the
+      # unit coverage gives.
       - name: Keep the coverage for the summary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-stories
           path: coverage-stories/coverage-summary.json
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
           overwrite: true
 
   # The required `check` context. It waits for `test` and `stories`,
   # publishes the coverage table from both, and fails unless both passed.
   # `!cancelled()` makes it run when a job it needs failed: a job skipped
   # that way reports success, and branch protection would merge a red
-  # build. The same shape as docker.yml's `docker` job.
+  # build. The same shape as docker.yml's `docker` job, with the same gap on
+  # a cancelled run (AGENTS.md, "Required status checks").
   check:
     needs: [test, stories]
     if: ${{ !cancelled() && github.event_name != 'schedule' }}
@@ -236,10 +240,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Only scripts/coverage-summary.ts runs here, and it runs no turbo task.
-      - uses: ./.github/actions/setup
+      # Only scripts/coverage-summary.ts runs here. It imports nothing but
+      # node:fs and node:path, so Bun alone is enough: no Node, no install
+      # and no turbo cache. This job runs after `test` and `stories`, so its
+      # setup time adds straight onto the required context's wall time.
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          turbo-cache: "false"
+          bun-version-file: package.json
 
       # A job that failed may have uploaded nothing, so its download may
       # fail too, and the table shows what there is. A job that passed

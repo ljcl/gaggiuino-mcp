@@ -2294,8 +2294,8 @@ The setup action restores `.turbo/cache` under one key per workflow, job and com
 cache action saves it again when the job succeeds. Cache entries are immutable. The key used to
 be one per commit for every job, so the first job to finish took it and the others logged
 "Unable to reserve cache". That was `audit`, which runs no turbo task, so `check` (now `test`)
-never kept a cache and every task ran cold (#250). `audit` and `check` now pass
-`turbo-cache: "false"`, and a new job gets its own key from `github.job`. A matrix job does not:
+never kept a cache and every task ran cold (#250). `audit` now passes `turbo-cache: "false"`,
+`check` installs Bun alone, and a new job gets its own key from `github.job`. A matrix job does not:
 its legs share one `github.job` and would race for one key. No matrix job uses the setup
 action, and one that does must pass `turbo-cache: "false"` or give each leg its own key first.
 
@@ -2409,6 +2409,17 @@ with `!cancelled()`: a job skipped because a job it needs failed reports success
 context would then pass a red build. Unlike `docker`, it does not pass on `skipped`, because
 neither job it needs has a path filter. Do not require `test` or `stories` directly. `check`
 already fails when either does.
+
+Both aggregates keep one gap, on purpose. On a cancelled run `!cancelled()` is false, so the
+aggregate does not run, and a job skipped by its condition can count as passed. So a run that
+someone cancels by hand may leave `check` and `docker` green on that commit. This is not
+verified on GitHub. `always()` would close the gap, but then a cancel could not stop the
+aggregate, and each of its steps would need its own `always()` as well. A new push starts a new
+run with its own contexts, so the gap lasts only while that commit is the head.
+
+`check` also installs Bun alone, not the setup action. It runs one script that imports only
+`node:` modules, and it starts after both jobs end, so its setup time is added to the wall time
+of the required context.
 
 `pr-title` runs on `pull_request_target`; its check run still attaches to the PR head SHA,
 so requiring it works (verified against the live API).
