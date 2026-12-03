@@ -137,6 +137,19 @@ describe(".env.example", () => {
     ).toEqual([]);
   });
 
+  it("keeps each example value alone on its line", () => {
+    // A user uncomments an example to use it. Compose's dotenv parser keeps
+    // the inner whitespace of an unquoted value, so a note after the value
+    // becomes part of it: `4.0      the last line ...` is not an image tag.
+    const examples = [
+      ...template.matchAll(/^#[ \t]+([A-Z][A-Z0-9_]*)=(.*)$/gm),
+    ].map(([line = "", , value = ""]) => ({ line, value: value.trim() }));
+    expect(examples.length).toBeGreaterThan(0);
+    expect(
+      examples.filter(({ value }) => /\s/.test(value)).map(({ line }) => line),
+    ).toEqual([]);
+  });
+
   it("leaves the OAuth variables commented out rather than set", () => {
     // A placeholder MCP_PUBLIC_URL would be advertised as this server's
     // `resource` and every token minted against it would be rejected on

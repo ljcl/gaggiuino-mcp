@@ -90,6 +90,11 @@ GAGGIUINO_MCP_TAG=6.0    # newest 6.0.x patch
 GAGGIUINO_MCP_TAG=6.0.0  # exact release
 ```
 
+A pin holds back fixes as well as breaking changes. Only the newest release gets fixes, security
+fixes included ([SECURITY.md](SECURITY.md#supported-versions)). A `6.0` pin gets 6.0.x patches
+only until 6.1.0 ships, and an exact pin gets none. So move the pin forward on each release,
+after you read the [CHANGELOG](CHANGELOG.md).
+
 Builds of unreleased `main` are published as `edge` (and `main-<sha>`). They can carry a
 breaking change that no release has announced yet, so use them only to try a fix before it ships.
 
@@ -114,19 +119,27 @@ in, and the refusal comes on its first request after that. Such a client starts 
 docker compose logs --no-log-prefix 2>&1 | jq -cR 'fromjson? | select(.event == "mcp.legacy_refused")'
 ```
 
-Update that client. Claude's own clients speak 2026-07-28 (see
-[Connecting a client](#connecting-a-client)). If you cannot update the client, set
-`GAGGIUINO_MCP_TAG=4.0`. The 4.0 line is the last one that serves both revisions. It gets no
-fixes, and that includes security fixes ([SECURITY.md](SECURITY.md#supported-versions)), so use
-it only until the client catches up.
+Update that client. claude.ai, Claude Desktop and the mobile apps speak 2026-07-28. Claude Code
+speaks it only from a recent version, and not while `MCP_SDK_GENERATION=v1` or
+`MCP_PROTOCOL_NEGOTIATION=legacy` is set, whatever its version. [Claude Code](#claude-code) has
+the details. If you cannot update the client, set `GAGGIUINO_MCP_TAG=4.0`. The 4.0 line is the
+last one that serves both revisions. Like every older line, it gets no fixes, security fixes
+included, so use it only until the client catches up.
 
 **A major release can ask you to approve a tool again.** A host stores an "always allow" choice
 for a tool against what this server advertises for it: its description, annotations and
-schemas. When a release changes those for a tool, the host asks you about that tool again. This
-project makes that change only in a major release, and the release notes name the tools. 6.0.0
-made it for `upload_profile`. The `espresso-dial-in` skill works the same way. A release that
-changes the dial-in guidance text changes the skill's digest, so the host asks you to approve
-the skill again, as it does after you edit `prompts.local.yaml`.
+schemas. When a release changes those for a tool, the host asks you about that tool again. A
+required check on every pull request makes such a change declare itself breaking, so it comes
+in a major release. To see which tools a release changes, compare its tag with the one before
+it (for example
+[v5.0.1...v6.0.0](https://github.com/ljcl/gaggiuino-mcp/compare/v5.0.1...v6.0.0)) and look at
+`apps/server/src/tool-contract.json`. Each entry that changed is a tool the host asks about
+again. 6.0.0 changed `upload_profile` and no other tool, and its CHANGELOG entry says so.
+
+**The `espresso-dial-in` skill can ask again in any release.** Its approval is tied to the
+digest of the dial-in guidance text. That text can change in a patch or minor release too, and
+each change makes the host ask you to approve the skill again. An edit to `prompts.local.yaml`
+does the same.
 
 ## Configuration
 
@@ -333,12 +346,13 @@ A missing override file is fine. An override file that is present but cannot be 
 ## Connecting to AI Tools
 
 Claude connects to a remote MCP server from Anthropic's cloud, not from your device. That holds
-for claude.ai, Claude Desktop and the mobile apps, so your server needs a public HTTPS URL.
-Claude Code is different: it connects from the computer it runs on. The options below give the
-server a public URL. [Connecting a client](#connecting-a-client), at the end of this section,
-adds that URL to Claude.
+for claude.ai, Claude Desktop, the mobile apps and Claude Code cloud sessions, so your server
+needs a public HTTPS URL. Claude Code running on your computer is different: a server you add
+with `claude mcp add` is reached from that computer. The tunnel and proxy options below give the
+server a public URL. [Local Network Only](#local-network-only) covers the direct address, and
+[Connecting a client](#connecting-a-client), at the end of this section, adds the URL to Claude.
 
-> Every option in this section publishes `/mcp` to the internet. Turn on OAuth
+> Every tunnel and proxy option below publishes `/mcp` to the internet. Turn on OAuth
 > first — see [Securing the endpoint](#securing-the-endpoint) — and set
 > `MCP_PUBLIC_URL` to the exact origin you are about to publish.
 
@@ -484,8 +498,9 @@ A client that runs on your own network can use the direct address:
 http://<docker-host-ip>:8000/mcp
 ```
 
-Claude Code can, because it connects from the computer it runs on. claude.ai, Claude Desktop and
-the mobile apps cannot, because they connect from Anthropic's cloud.
+Claude Code running on your computer can use it, for a server you add with `claude mcp add`.
+claude.ai, Claude Desktop, the mobile apps and Claude Code cloud sessions cannot, because they
+connect from Anthropic's cloud.
 
 **This route works only with OAuth off, so it gives you the read tools only.** OAuth ties the
 server to one URL: it advertises `MCP_PUBLIC_URL` plus `/mcp` as its `resource`. A client that
@@ -496,9 +511,10 @@ call.
 
 ### Connecting a client
 
-This server speaks one MCP revision, 2026-07-28. claude.ai (on the web and in the mobile apps),
-Claude Desktop and Claude Code speak it. A client that still speaks a 2025 revision cannot
-connect; see [Upgrading](#upgrading).
+This server speaks one MCP revision, 2026-07-28. claude.ai (on the web and in the mobile apps)
+and Claude Desktop speak it. Claude Code speaks it from a recent version, with conditions; see
+[Claude Code](#claude-code). A client that still speaks a 2025 revision cannot connect; see
+[Upgrading](#upgrading).
 
 The URL to enter is the public origin plus `/mcp`, for example
 `https://your-machine.tail-scale.ts.net/mcp`. The bare origin is not the MCP endpoint, and a
@@ -507,23 +523,33 @@ client that uses it gets `404`. With OAuth on, the origin must be `MCP_PUBLIC_UR
 #### claude.ai, Claude Desktop and the mobile apps
 
 1. In claude.ai or Claude Desktop, open **Customize** > **Connectors**, select **+ Add**, then
-   **Add custom connector**. On a Team or Enterprise plan, an owner adds it in
-   **Organization settings** > **Connectors**, and members then connect to it from
-   **Customize** > **Connectors**. A Free plan allows one custom connector.
-2. Enter a name and the URL.
-3. With OAuth on, choose **Sign in now** or **Sign in when needed**, not **No sign in**.
-   The built-in authorization server needs no client ID or secret: Claude identifies itself
-   with its client metadata document. Enter a client ID only for an
-   [external identity provider](#using-an-external-identity-provider).
-4. Add the connector. To sign in, Claude opens this server's consent page, where you type
-   your passphrase.
+   **Add custom connector**. A Free plan allows one custom connector.
+
+   On a Team or Enterprise plan, an owner adds it instead: open **Organization settings** >
+   **Connectors**, select **Add**, then **Custom** > **Web**. On Enterprise, a custom role that
+   includes **Manage access to Libraries** can add it too. Members then find it in
+   **Customize** > **Connectors** and select **Connect**.
+2. Enter a name and the URL, then select **Continue**. Check the detected authentication
+   settings and continue.
+3. Under **Authentication**, with OAuth on, choose **Sign in now** or **Sign in when needed**,
+   not **No sign in**.
+4. Under **OAuth client**, keep **Use Claude's published identity (Recommended)** for the
+   built-in authorization server. Claude then identifies itself with its client metadata
+   document, so the server needs no client ID or secret. Do not choose **Register
+   automatically**: that registers a client through a registration endpoint, and the built-in
+   server deliberately has none, so the sign-in fails. Choose **Use your own OAuth client** only
+   for an [external identity provider](#using-an-external-identity-provider) that needs a client
+   you register. Enter its client ID, and its secret if it issued one.
+5. Leave **Request headers** empty and select **Add**. To sign in, Claude opens this server's
+   consent page, where you type your passphrase.
 
 The connector belongs to your account, so claude.ai, Claude Desktop and the mobile apps all use
-the same entry.
-To use it in a chat, select **+** at the lower left of the chat, then **Connectors**, and turn
-it on.
+the same entry. To use it in a chat, select **+** at the lower left of the chat, then
+**Connectors**, and turn it on.
 
 #### Claude Code
+
+On your computer, add the server from a terminal:
 
 ```bash
 claude mcp add --transport http gaggiuino https://your-machine.tail-scale.ts.net/mcp
@@ -532,7 +558,27 @@ claude mcp add --transport http gaggiuino https://your-machine.tail-scale.ts.net
 Add `--scope user` to use it in every project. Then run `/mcp` in Claude Code, select
 `gaggiuino`, and sign in in the browser window it opens.
 
-Claude Code can also use the LAN address, but only with OAuth off; see
+Claude Code speaks 2026-07-28 only on its v2 MCP runtime:
+
+- The v2 runtime is the default from Claude Code v2.1.232.
+- In a session that does not fetch feature flags, it is the default only from v2.1.274. That
+  covers sessions on Amazon Bedrock, Claude Platform on AWS, Google Cloud's Agent Platform or
+  Microsoft Foundry, sessions signed in through a Claude apps gateway, and sessions with
+  telemetry or feature-flag fetching turned off, for example with `DISABLE_TELEMETRY`.
+- `MCP_SDK_GENERATION=v1` or `MCP_PROTOCOL_NEGOTIATION=legacy` keeps Claude Code on a 2025
+  revision, whatever its version, so this server refuses it. Unset both.
+- Anthropic can also keep a given server on the earlier revision with a feature flag. While it
+  does that for this server, this server refuses Claude Code.
+
+The rules come from Anthropic's
+[Claude Code MCP documentation](https://code.claude.com/docs/en/mcp), under "MCP client runtimes
+and protocol versions". Check it there, because the versions move.
+
+In a cloud session (Claude Code on the web), add the server as a claude.ai connector instead, as
+above. The session reaches it through Anthropic's cloud and uses the sign-in you gave on
+claude.ai.
+
+Claude Code on your computer can also use the LAN address, but only with OAuth off; see
 [Local Network Only](#local-network-only).
 
 ## Architecture
@@ -681,7 +727,9 @@ client that uses it gets `404`.
 ### A client stops connecting after an upgrade
 
 If the log has an `mcp.legacy_refused` record, the client speaks a 2025 MCP revision, and 5.0
-and later refuse it. [Upgrading](#upgrading) shows how to find the record and what to do.
+and later refuse it. [Upgrading](#upgrading) shows how to find the record and what to do. If
+the client is Claude Code, check its version and its MCP variables first; see
+[Claude Code](#claude-code).
 
 ### Server starts but can't reach Gaggiuino
 
