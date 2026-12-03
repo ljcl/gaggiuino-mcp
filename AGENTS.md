@@ -116,7 +116,8 @@ annotations, and the handler. Nothing about a tool is declared twice.
   **An output schema violation stays a bug.** It is this server's mistake, not
   the caller's, so `-32602` would blame the wrong side. It logs `tool.error`
   with the stack and answers an `isError` result, as SDK 2.4's own `McpServer`
-  does.
+  does. `server.test.ts` plants a tool whose handler breaks its own schema and
+  pins this.
 - **Output schemas are enforced on the way out.** When a tool declares one, the
   handler's `structured` payload is `.parse()`d before it becomes
   `structuredContent`, so a handler that drifts from its schema fails loudly
@@ -194,7 +195,10 @@ annotations, and the handler. Nothing about a tool is declared twice.
   three upstream failure classes (`UpstreamUnreachableError`,
   `UpstreamHttpError`, `MalformedUpstreamError`) and `describeUpstreamError`
   turns each into text the model can act on — a 404 on a shot points at
-  `get_latest_shot_id` by name. Only genuine bugs are allowed to throw.
+  `get_latest_shot_id` by name. Only genuine bugs are allowed to throw, with
+  two exceptions where no tool ran: an unknown tool name is the SDK's `-32602`
+  (above), and an authentication refusal is an HTTP status (see "OAuth, and
+  why an auth refusal is not a tool result").
   The unreachable text depends on the host in `GAGGIUINO_URL`. A name that
   did not resolve (`nameNotResolved`, from the fetch error's code) says so and
   points at the URL. A `.local` name also gets the mDNS hint, because the
@@ -499,10 +503,10 @@ Nothing after the merged window's end counts, so the release as the shot ends
 is never part of an event. `collapse.test.ts` has a case for each limit, and each
 case fails without its limit.
 
-**Three tools print the events, and all three read them off the phase
-breakdown.** `get_shot_data` lists each event under its phase.
-`get_latest_shot_id` and `list_recent_shots` print the same sentence with its
-phase, through `shotEvents` in `analysis.ts`. `get_latest_shot_id` says it is
+**Four tools print the events, and all four read them off the phase
+breakdown.** `get_shot_data` and `view_shot_graph` list each event under its
+phase. `get_latest_shot_id` and `list_recent_shots` print the same sentence
+with its phase, through `shotEvents` in `analysis.ts`. `get_latest_shot_id` says it is
 the only call needed for "how was my last shot", so a collapse has to reach
 its answer. No tool runs the detector outside the breakdown. So a profile
 that names no phases reports no events on any tool, and no tool sends the model
@@ -523,7 +527,10 @@ exist. A target of `0` or less comes back as `null`. Each sample keeps its wire
 `index`, so a caller that filters the list can still find the phase that holds
 it. Before the extraction the deviation loop did not require a time. It counted
 readings past the end of a short `timeInShot` series. Now it does not, which is
-the rule the detector always used.
+the rule the detector always used. A record with no `timeInShot` at all gives no
+samples, so both deviations are `null`. Their descriptions read `null` as "no
+target commanded" and do not name this case. They are a grant key and were left
+alone, and every capture carries the series.
 
 **There is deliberately no flow-based event**, and
 `docs/plans/2026-08-08-flow-based-extraction-events.md` records why so the
@@ -572,7 +579,13 @@ PRESSURE phase.
 - **A profile that names no phases gets `null`.** There is no type to read, so
   no sample can be shown to be pressure-driven. A number that might include a
   fill's limit would be repeated as fact. The phase breakdown already reports
-  "not available" for such a shot.
+  "not available" for such a shot. The text says "no PRESSURE phase with a
+  target was found", not that none set a target: `get_latest_shot_id` prints
+  that line without the breakdown, and the server cannot tell.
+- **The metric inherits the segmentation's labels, mistakes included.** A
+  boundary in the wrong place, such as after a phase the machine skipped
+  (#267), moves samples between phases. That changes this number in all three
+  tools, not only the breakdown, so a fix there must check this metric too.
 - **The description did not change, and it still holds.** A limit is not a
   commanded target, and an all-FLOW profile reports `null`, as the description
   says. The schema and `tool-contract.json` did not move, so no grant was lost.
@@ -1058,8 +1071,11 @@ text, and a replacement *string* expands `$&`, `` $` ``, `$'` and `$$`. So the
 renderer uses a replacer function, in one pass over the template: a second
 pass would scan the text the first one put in, and a `user_context` that
 quotes `{profiles_text}` would receive the profile list. `guidance.test.ts`
-pins both. Text without those sequences renders as it always did, so the fix
-moved no skill digest.
+pins both. The renderer also fills in every occurrence of a placeholder, where
+the old string replace filled in only the first. The bundled template names
+each placeholder once, and text without those sequences renders as it always
+did, so the fix moved no skill digest. A `prompts.local.yaml` template that
+repeats a placeholder renders differently now.
 
 The tool and the prompt exist on purpose and neither is redundant: a **prompt**
 is user-invoked, so a model that decides mid-conversation it needs the guidance
@@ -2928,9 +2944,10 @@ silently falling back is how somebody exposes a tunnel believing it is gated.
 Five things are load-bearing.
 
 - **An authentication failure is an HTTP status, never an `isError` result.**
-  This is the documented exception to "expected failures are results, not
-  exceptions" and to "`handleToolCall` is the only dispatch point", and it is a
-  protocol fact rather than a style choice: a `200` carrying `isError: true`
+  This is one of two exceptions to "expected failures are results, not
+  exceptions", and the only exception to "`handleToolCall` is the only dispatch
+  point". The other exception to the first rule is an unknown tool name, which
+  is a `-32602`. This one is a protocol fact rather than a style choice: a `200` carrying `isError: true`
   produces **no auth prompt at all** — Claude passes the text to the model as a
   tool result and moves on. Turning the 401 or the 403 back into an `isError`
   would be correct by house style and would silently break the connector.

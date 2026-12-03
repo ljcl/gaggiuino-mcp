@@ -130,6 +130,12 @@ export type ShotSummary = z.output<typeof ShotSummarySchema>;
  * FLOW phase's pressure value is a limit and not a target: see
  * `pressureDrivenSamples`.
  *
+ * `null` also covers a record with no `timeInShot`. `pairedSamples` needs a
+ * time for each sample, so such a record gives none. The advertised
+ * descriptions say `null` means no target was commanded, which does not name
+ * this case. They are a grant key, so they were left alone. Every capture
+ * carries a `timeInShot`, and the chart plots nothing without one.
+ *
  * This is the question `tempStability` cannot answer. A spread says whether the
  * boiler wobbled; it says nothing about whether it wobbled around the right
  * number, so a shot held rock-steady three degrees cold reads as "stable".
@@ -173,6 +179,11 @@ function meanDeviationFromTarget(samples: PairedSample[]): number | null {
  * count, so the metric is `null`, and the phase breakdown says the phases are
  * not available. A number that might include a fill's pressure limit would be
  * repeated as fact, and that is worse than no number.
+ *
+ * So the metric inherits the segmentation's labels, and its mistakes. A
+ * boundary the segmentation puts in the wrong place, such as after a phase
+ * the machine skipped, moves samples into the wrong phase. That changes this
+ * number in all three shot tools, not only the breakdown.
  */
 function pressureDrivenSamples(shotData: ShotData): PairedSample[] {
   const { datapoints, profile } = shotData;
@@ -460,7 +471,7 @@ export function formatOutcomeMetrics(metrics: OutcomeMetrics): string {
     `  Temperature: ${metrics.tempStability}${formatDeviation(metrics.tempDeviationC, "C")}`,
     `  Pressure vs target: ${
       metrics.pressureDeviationBar === null
-        ? "not measured, no PRESSURE phase set a target"
+        ? "not measured, no PRESSURE phase with a target was found"
         : `${metrics.pressureDeviationBar.toFixed(1)} bar average deviation in PRESSURE phases`
     }`,
   ].join("\n");

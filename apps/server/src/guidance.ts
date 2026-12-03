@@ -27,6 +27,11 @@ const PLACEHOLDER = /\{(user_context|profiles_text)\}/g;
  * the text the first pass put in: a `user_context` that quotes
  * `{profiles_text}` would get the profile list, and the template's own
  * placeholder would stay raw.
+ *
+ * Every occurrence of a placeholder is filled in, not only the first. The old
+ * string replace filled in only the first, so a `prompts.local.yaml` template
+ * that repeats a placeholder renders differently now. The bundled template
+ * names each one once, so its text did not change.
  */
 export function renderDialInGuidance(): string | undefined {
   const prompt = loadPrompts()[DIAL_IN_PROMPT_NAME];

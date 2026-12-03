@@ -139,12 +139,14 @@ const FIELDS: Record<string, FieldTable> = {
     rendered: {
       note: asWritten,
       ...under("profiles[]", PROFILE_FIELDS),
-      // The list prints the first paragraph. get_profile_info prints the rest.
+      // The list prints the first paragraph on one line, as tools.ts's
+      // firstParagraph does. get_profile_info prints the rest.
       "profiles[].description": (value) =>
         String(value)
           .trim()
           .split(/\n\s*\n/, 1)
-          .join(""),
+          .join("")
+          .replace(/\s*\n\s*/g, " "),
       "profiles[].id": asWritten,
     },
   },
@@ -327,8 +329,21 @@ describe("the text carries every structured field the model reads", () => {
 
   it("covers every tool that declares an output schema and prints shots or profiles", () => {
     // get_status, get_maintenance_status and upload_profile have their own
-    // text tests. The five here are the ones the guidance reads numbers from.
-    expect(Object.keys(SCENARIOS).sort()).toEqual(Object.keys(FIELDS).sort());
+    // text tests. The rest are the ones the guidance reads numbers from, so a
+    // new tool with an output schema fails here until it is in the tables or
+    // named below.
+    const ownTextTests = new Set([
+      "get_maintenance_status",
+      "get_status",
+      "upload_profile",
+    ]);
+    const expected = TOOLS.filter((tool) => tool.outputSchema !== undefined)
+      .map((tool) => tool.name)
+      .filter((name) => !ownTextTests.has(name))
+      .sort();
+
+    expect(Object.keys(FIELDS).sort()).toEqual(expected);
+    expect(Object.keys(SCENARIOS).sort()).toEqual(expected);
   });
 });
 

@@ -110,6 +110,20 @@ describe("with a user's equipment context configured", () => {
     expect(guidance).not.toContain("{user_context}");
   });
 
+  it("fills in every occurrence of a placeholder, not only the first", () => {
+    // A prompts.local.yaml template may name a placeholder twice.
+    loadPrompts.mockReturnValue({
+      espresso_shot_analyst: {
+        description: "…",
+        template: "{user_context}\n{profiles_text}\nAgain: {user_context}",
+        userContext: "DF64",
+      },
+    });
+    expect(renderDialInGuidance()).toBe(
+      `DF64\n${getAllProfilesText()}\nAgain: DF64`,
+    );
+  });
+
   it("keeps the user context in the skill's SKILL.md, the file a host reads first", async () => {
     loadPrompts.mockReturnValue({
       espresso_shot_analyst: {

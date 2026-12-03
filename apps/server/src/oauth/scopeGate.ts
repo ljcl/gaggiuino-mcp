@@ -11,9 +11,10 @@ import { TOOL_DEFINITIONS, type ToolDefinition } from "../tools";
  * tool result and moves on — so a refusal that is meant to trigger a step-up
  * has to be an HTTP status, which means it has to happen here.
  *
- * That makes this the documented exception to two rules in AGENTS.md: "expected
- * failures are results, not exceptions" and "`handleToolCall` is the only
- * dispatch point". Both still hold for everything that is not authentication.
+ * That makes this an exception to two rules in AGENTS.md: "expected failures
+ * are results, not exceptions" and "`handleToolCall` is the only dispatch
+ * point". It is the only exception to the second. The first has one more: an
+ * unknown tool name, which the `tools/call` handler answers with `-32602`.
  */
 
 /**

@@ -318,7 +318,7 @@ describe("deviation from the profile's own targets", () => {
 
     expect(metrics.pressureDeviationBar).toBeNull();
     expect(formatOutcomeMetrics(metrics)).toContain(
-      "Pressure vs target: not measured, no PRESSURE phase set a target",
+      "Pressure vs target: not measured, no PRESSURE phase with a target was found",
     );
   });
 
@@ -349,9 +349,32 @@ describe("deviation from the profile's own targets", () => {
     // to be pressure-driven. The breakdown says its phases are not available
     // either.
     const shot = withPhaseTypes(londiniumShot33, []);
+    const metrics = extractOutcomeMetrics(shot);
 
-    expect(extractOutcomeMetrics(shot).pressureDeviationBar).toBeNull();
+    expect(metrics.pressureDeviationBar).toBeNull();
     expect(generateShotSummary(shot).phases).toEqual([]);
+    // get_latest_shot_id prints this line without the breakdown, so it must
+    // not claim the profile had no PRESSURE phase. The server cannot tell.
+    expect(formatOutcomeMetrics(metrics)).toContain(
+      "Pressure vs target: not measured, no PRESSURE phase with a target was found",
+    );
+  });
+
+  it("reports null for both deviations when the record has no timeInShot", () => {
+    // pairedSamples needs a time to place each sample, so a record with no
+    // time series gives none. Every capture carries one.
+    const shot = ShotDataSchema.parse(londiniumShot33);
+    const { timeInShot: _, ...datapoints } = shot.datapoints;
+    const metrics = extractOutcomeMetrics({
+      ...shot,
+      datapoints: {
+        ...datapoints,
+        targetTemperature: (shot.datapoints.temperature ?? []).map(() => 930),
+      },
+    });
+
+    expect(metrics.pressureDeviationBar).toBeNull();
+    expect(metrics.tempDeviationC).toBeNull();
   });
 
   it("ignores the soak, where the profile sets no pressure at all", () => {

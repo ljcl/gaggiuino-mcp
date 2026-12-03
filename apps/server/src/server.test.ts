@@ -364,6 +364,34 @@ describe("tool call logging", () => {
       records.find((record) => record.event === "tool.error"),
     ).toMatchObject({ reason: "planted string" });
   });
+
+  it("answers an output that breaks its own schema as a bug, not as -32602", async () => {
+    // The handler ran and returned the wrong shape. That is this server's
+    // mistake, so it must not come back as Invalid Params, which blames the
+    // caller. SDK 2.4's own McpServer answers it the same way.
+    TOOLS_BY_NAME.set("planted_schema_bug", {
+      annotations: { openWorldHint: false, readOnlyHint: true },
+      description: "test-only",
+      handler: async () => ({ structured: { count: "three" }, text: "3" }),
+      inputSchema: z.object({}),
+      name: "planted_schema_bug",
+      outputSchema: z.object({ count: z.number() }),
+      title: "Planted schema bug",
+    });
+    const { records, restore } = captureLogs();
+    try {
+      const result = await call("planted_schema_bug");
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(textOf(result)).toMatch(/^Tool error: .*count/s);
+    } finally {
+      restore();
+      TOOLS_BY_NAME.delete("planted_schema_bug");
+    }
+    const entry = records.find((record) => record.event === "tool.error");
+    expect(entry).toMatchObject({ tool: "planted_schema_bug" });
+    expect(entry?.stack).toEqual(expect.any(String));
+  });
 });
 
 describe("server/discover", () => {
