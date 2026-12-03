@@ -2003,8 +2003,10 @@ Two things about it are deliberate:
   A hand-maintained list would be the same thing that drifted, moved one file over.
   `turbo.json`'s `globalPassThroughEnv` looks like a tempting source and is not one — it also
   carries the two `PLAYWRIGHT_*` build variables, so using it would need an exclusion list,
-  which is a hand-maintained list again. The compose variables are scanned the same way, as
-  each `${NAME` or `$NAME` outside a comment line. The check runs in **both** directions: a
+  which is a hand-maintained list again. The compose variables are scanned the same way. The
+  test parses the file as YAML and reads each `${NAME` or `$NAME` in a string value, because
+  compose interpolates values only. So an inline comment never counts, and a block scalar line
+  that starts with `#` does. The check runs in **both** directions: a
   documented variable nothing reads fails too, so a removed knob cannot linger in the template.
 - **It lives in `apps/server` rather than in a root script**, against the pull of `.env.example`
   being a root file, because the assertions worth making are `loadSecurityConfig` /

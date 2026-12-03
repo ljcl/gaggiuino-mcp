@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   DEFAULT_HOST,
   DEFAULT_MACHINE_URL,
@@ -66,21 +67,32 @@ const COMPOSE = fileURLToPath(
 
 /**
  * Every variable a compose file interpolates, as `$NAME` or `${NAME...}`.
- * Comment lines are skipped. A name is any compose accepts, lower case
- * included. `$$` is compose's escape for a literal `$`, so the scan consumes
- * it as a pair: `$$NAME` names nothing, and `$$$NAME` is a `$` and then a
- * variable.
+ *
+ * The file is parsed as YAML, and only string values are scanned, because
+ * compose interpolates values and nothing else. So a comment never counts,
+ * an inline one included, and every line of a block scalar does, a line that
+ * starts with `#` included. A scan of raw lines gets both wrong.
+ *
+ * A name is any compose accepts, lower case included. `$$` is compose's
+ * escape for a literal `$`, so the scan consumes it as a pair: `$$NAME` names
+ * nothing, and `$$$NAME` is a `$` and then a variable.
  */
 function composeVariables(text: string): Set<string> {
   const names = new Set<string>();
-  for (const line of text.split("\n")) {
-    if (line.trimStart().startsWith("#")) continue;
-    for (const [, name] of line.matchAll(
-      /\$(?:\$|\{?([A-Za-z_][A-Za-z0-9_]*))/g,
-    )) {
-      if (name) names.add(name);
+  const visit = (value: unknown): void => {
+    if (typeof value === "string") {
+      for (const [, name] of value.matchAll(
+        /\$(?:\$|\{?([A-Za-z_][A-Za-z0-9_]*))/g,
+      )) {
+        if (name) names.add(name);
+      }
+    } else if (Array.isArray(value)) {
+      value.forEach(visit);
+    } else if (value !== null && typeof value === "object") {
+      Object.values(value).forEach(visit);
     }
-  }
+  };
+  visit(parse(text));
   return names;
 }
 
@@ -139,15 +151,32 @@ describe(".env.example", () => {
         `image: ghcr.io/\${ghcr_owner:-ljcl}/gaggiuino-mcp:\${TAG:-latest}`,
         `command: echo $PLAIN $_lead $$$AFTER_ESCAPE $$ESCAPED $\${ESCAPED_BRACED}`,
         `# \${COMMENTED_OUT}`,
+        `environment: [IN_LIST=$IN_LIST]`,
       ].join("\n"),
     );
     expect([...scanned].sort()).toEqual([
       "AFTER_ESCAPE",
+      "IN_LIST",
       "PLAIN",
       "TAG",
       "_lead",
       "ghcr_owner",
     ]);
+  });
+
+  it("scans what compose interpolates, not what a line holds", () => {
+    // Compose never reads an inline comment, so a variable left there must
+    // not keep a stale template entry passing. It does read a block scalar's
+    // lines, and one that starts with `#` is still part of the value.
+    const scanned = composeVariables(
+      [
+        `image: ghcr.io/ljcl/gaggiuino-mcp:latest # was \${INLINE_COMMENT}`,
+        "entrypoint: |",
+        `  # \${IN_BLOCK_SCALAR}`,
+        "  serve",
+      ].join("\n"),
+    );
+    expect([...scanned]).toEqual(["IN_BLOCK_SCALAR"]);
   });
 
   it("documents every variable the server or docker-compose.yml reads", () => {

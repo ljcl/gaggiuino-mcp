@@ -35,7 +35,7 @@ Each workflow prompt lays out the tools to call in order, so the analysis starts
 
 **MCP Resources** - `gaggiuino://profiles` and `gaggiuino://profiles/{id}` for profile data
 
-**MCP Skill** (beta) - `espresso-dial-in`, the dial-in guidance published through the [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) extension. It is the same text as `get_dial_in_guidance`, but a host that supports MCP skills loads it only when the task needs it, and reads its reference sections (profile editing, profile documentation, diagnostics) one at a time. Claude Code lists it as `/<server>:espresso-dial-in` in local sessions. If you change `prompts.local.yaml`, the host asks you to approve the skill again, because its content changed.
+**MCP Skill** (beta) - `espresso-dial-in`, the dial-in guidance published through the [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) extension. It is the same text as `get_dial_in_guidance`, but a host that supports MCP skills loads it only when the task needs it, and reads its reference sections (profile editing, profile documentation, diagnostics) one at a time. Claude Code lists it as `/<server>:espresso-dial-in` in local sessions. The guidance carries your equipment notes and lists the documented profiles, so an edit to `prompts.local.yaml` or `profiles.local.yaml` can change it. When it does, the host asks you to approve the skill again.
 
 ## Quick Start
 
@@ -129,10 +129,10 @@ back each change what the server advertises for `upload_profile`, so each time t
 you to approve that tool again.
 
 **A major release can ask you to approve a tool again.** A host stores an "always allow" choice
-for a tool against what this server advertises for it: its description, annotations and
-schemas. When a release changes those for a tool, the host asks you about that tool again. A
-required check on every pull request makes such a change declare itself breaking, so it comes
-in a major release. To see which tools a release changes, compare its tag with the one before
+for a tool against what this server advertises for it: its title, description, annotations,
+`_meta` and schemas. When a release changes any of those for a tool, the host asks you about
+that tool again. A required check on every pull request makes such a change declare itself
+breaking, so it comes in a major release. To see which tools a release changes, compare its tag with the one before
 it (for example
 [v5.0.1...v6.0.0](https://github.com/ljcl/gaggiuino-mcp/compare/v5.0.1...v6.0.0)) and look at
 `apps/server/src/tool-contract.json`. Each entry that changed is a tool the host asks about
@@ -141,7 +141,8 @@ again. 6.0.0 changed `upload_profile` and no other tool, and its CHANGELOG entry
 **The `espresso-dial-in` skill can ask again in any release.** Its approval is tied to the
 digest of the dial-in guidance text. That text can change in a patch or minor release too, and
 each change makes the host ask you to approve the skill again. An edit to `prompts.local.yaml`
-does the same.
+or `profiles.local.yaml` can do the same, because the guidance carries your equipment notes and
+lists the documented profiles.
 
 ## Configuration
 
@@ -554,9 +555,15 @@ URL and out of `MCP_PUBLIC_URL`.
    built-in authorization server. Claude then identifies itself with its client metadata
    document, so the server needs no client ID or secret. Do not choose **Register
    automatically**: that registers a client through a registration endpoint, and the built-in
-   server deliberately has none, so the sign-in fails. Choose **Use your own OAuth client** only
-   for an [external identity provider](#using-an-external-identity-provider) that needs a client
-   you register. Enter its client ID, and its secret if it issued one.
+   server deliberately has none, so the sign-in fails.
+
+   For an [external identity provider](#using-an-external-identity-provider), choose by what it
+   supports. Keep the published identity if it accepts client metadata documents. Choose
+   **Register automatically** if it does dynamic client registration and does not accept them.
+   `tsidp` does dynamic client registration when its `allow_dcr` grant allows it.
+   `scripts/test-auth.sh` reports which of the two your provider advertises. Choose **Use your
+   own OAuth client** if it needs a client you register. Enter its client ID, and its secret if
+   it issued one.
 5. Leave **Request headers** empty and select **Add**. To sign in, Claude opens this server's
    consent page, where you type your passphrase.
 
@@ -596,8 +603,8 @@ Claude Code speaks 2026-07-28 only on its v2 MCP runtime:
   does that for this server, this server refuses Claude Code.
 
 The rules come from Anthropic's
-[Claude Code MCP documentation](https://code.claude.com/docs/en/mcp), under "MCP client runtimes
-and protocol versions". Check it there, because the versions move.
+[Claude Code MCP documentation](https://code.claude.com/docs/en/mcp#mcp-client-runtimes), under
+"MCP client runtimes". Check it there, because the versions move.
 
 In a cloud session (Claude Code on the web), use the claude.ai connector, as above. The session
 reaches it through Anthropic's cloud and uses the sign-in you gave on claude.ai.
