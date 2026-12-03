@@ -7,8 +7,8 @@ import {
 } from "./client";
 import {
   describeUpstreamError,
+  fallbackLogFields,
   ReadAbortedError,
-  unreachableLogFields,
 } from "./errors";
 import { listProfileEntries } from "./profiles";
 
@@ -80,7 +80,7 @@ export interface ProfileCatalog {
   entries: CatalogEntry[];
   /**
    * Why the machine's list could not be read, for the `tool.call` record
-   * (`unreachableLogFields`). Never part of tool output. A tool that answers
+   * (`fallbackLogFields`). Never part of tool output. A tool that answers
    * from this catalog passes it on in its reply, so a fallback to the
    * documentation does not hide the network error from the operator. When the
    * list was read but some entries were not, it is `unreadableProfiles`, with
@@ -132,9 +132,14 @@ function documentedEntry(
   };
 }
 
+/**
+ * `position` counts from 0 in the list the machine sent, entries this server
+ * could not read included. So `profile-N` and the note's `entry N` name the
+ * same place in that list.
+ */
 function machineOnlyEntry(
   profile: MachineProfile,
-  index: number,
+  position: number,
 ): CatalogEntry {
   const machineProfileId = profile.id ?? null;
   return {
@@ -143,7 +148,7 @@ function machineOnlyEntry(
     documented: false,
     // A profile the user made has no curated id, so it is addressed by the
     // machine's own — and by its position when the firmware sends no id at all.
-    id: machineProfileId ?? `profile-${index + 1}`,
+    id: machineProfileId ?? `profile-${position + 1}`,
     machineName: profile.name,
     machineProfileId,
     name: profile.name,
@@ -170,6 +175,28 @@ function documentationOnly(
     source: "documentation",
     unreadable: [],
   };
+}
+
+/**
+ * Each readable profile with its position in the list the machine sent,
+ * counting from 0.
+ *
+ * The client keeps the readable profiles in the machine's order and gives the
+ * position of each entry it could not read. So the readable ones fill the
+ * other positions, in order.
+ */
+function withPositions(
+  profiles: readonly MachineProfile[],
+  unreadable: readonly UnreadableProfile[],
+): Array<{ position: number; profile: MachineProfile }> {
+  const skipped = new Set(unreadable.map(({ index }) => index));
+  let position = 0;
+  return profiles.map((profile) => {
+    while (skipped.has(position)) position += 1;
+    const placed = { position, profile };
+    position += 1;
+    return placed;
+  });
 }
 
 /**
@@ -221,7 +248,7 @@ export async function loadProfileCatalog(
       "the request failed for a reason this server does not recognise";
     return documentationOnly(
       `The machine's own profile list could not be read, so these are this server's bundled documentation and may not match what is on the machine. ${reason}`,
-      unreachableLogFields(error),
+      fallbackLogFields(error),
     );
   }
 
@@ -231,13 +258,15 @@ export async function loadProfileCatalog(
   );
   const seen = new Set<string>();
 
-  const onMachine = machineProfiles.map((profile, index) => {
-    const key = matchKey(profile.name);
-    const docs = documented.get(key);
-    if (!docs) return machineOnlyEntry(profile, index);
-    seen.add(key);
-    return documentedEntry(docs, true, profile.id ?? null, profile.name);
-  });
+  const onMachine = withPositions(machineProfiles, unreadable).map(
+    ({ position, profile }) => {
+      const key = matchKey(profile.name);
+      const docs = documented.get(key);
+      if (!docs) return machineOnlyEntry(profile, position);
+      seen.add(key);
+      return documentedEntry(docs, true, profile.id ?? null, profile.name);
+    },
+  );
 
   // A documented profile the readable entries do not hold is absent only when
   // no unreadable entry could be it. Otherwise this server cannot tell.

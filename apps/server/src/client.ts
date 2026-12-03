@@ -35,7 +35,8 @@
  * into its path through `idSegment`, which encodes it and refuses `.` and `..`
  * before any request. A GET with a TTL is also shared: concurrent callers wait
  * for one request (`inFlight`). Every GET takes its caller's abort signal and
- * stops when the caller stops waiting. The writes take none.
+ * stops when the caller stops waiting. A write checks the signal once, before
+ * it is sent, and is never stopped after that.
  *
  * ### What this client deliberately does not call
  *
@@ -184,7 +185,8 @@ export const MACHINE_CONFIG_TTL_MS = 30_000;
  * unreachable result, the call stops there: one attempt, no backoff. Each new
  * unreachable result starts the window again, and any HTTP answer from the
  * machine ends it. 5xx, 408 and 429 are HTTP answers, so they keep their
- * retries.
+ * retries. A call in which any attempt got an HTTP answer does not start the
+ * window, even when every body then broke off part-way.
  *
  * The call still makes one real attempt, and does not answer from memory. A
  * memo that refused without trying would report a machine as off after the
@@ -247,17 +249,39 @@ export function cacheKey(method: HttpMethod, path: string): string {
  * collection. `encodeURIComponent` throws on a string that is not well-formed
  * Unicode, and that is refused the same way.
  *
+ * A shot id of `latest` is one segment, but `/api/shots/latest` is the
+ * latest-id pointer, not a shot. So it is refused for a shot too. Sent, its
+ * body failed the shot schema, and the caller was told the machine sent
+ * something this server could not understand.
+ *
  * Profile ids come from the machine's own list, and they go through here too.
  * A profile id of `..` would send a DELETE to `/api/`.
  */
 function idSegment(kind: "profile" | "shot", id: string): string {
-  if (id === "" || id === "." || id === "..") {
+  if (
+    id === "" ||
+    id === "." ||
+    id === ".." ||
+    (kind === "shot" && id === "latest")
+  ) {
     throw new UnusableIdError(kind, id);
   }
   try {
     return encodeURIComponent(id);
   } catch {
     throw new UnusableIdError(kind, id);
+  }
+}
+
+/** `idSegment`, or `undefined` for an id it refuses. */
+function segmentIfUsable(
+  kind: "profile" | "shot",
+  id: string,
+): string | undefined {
+  try {
+    return idSegment(kind, id);
+  } catch {
+    return undefined;
   }
 }
 
@@ -619,8 +643,12 @@ const CreatedProfileSchema = z.looseObject({
 
 export type CreatedProfile = z.output<typeof CreatedProfileSchema>;
 
-/** Wait `ms`, or less if `signal` aborts first. */
+/**
+ * Wait `ms`, or less if `signal` aborts first. A signal that has already
+ * aborted fires no `abort` event, so it ends the wait at once.
+ */
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
       clearTimeout(timer);
@@ -643,6 +671,18 @@ function readAborted(path: string, signal: AbortSignal): ReadAbortedError {
     path,
     reason instanceof Error ? reason.message : String(reason),
   );
+}
+
+/**
+ * Stop a write before it is sent when its caller has already gone, or this
+ * server is stopping. Nothing has reached the machine, so the caller gets the
+ * same answer as for an aborted read.
+ *
+ * This is the only place a write looks at the signal. Once the request has
+ * left, it is never aborted: see `RequestOptions`.
+ */
+function sendOnlyIfWaiting(path: string, signal: AbortSignal | undefined) {
+  if (signal?.aborted) throw readAborted(path, signal);
 }
 
 /**
@@ -757,11 +797,14 @@ async function readErrorDetail(
  * The piece is what lets a person tell a router's login page from the
  * machine's own web page. Whitespace is collapsed so an HTML page fits on one
  * line of a log, and the length is bounded so a whole page never reaches the
- * model's text.
+ * model's text. The content type is bounded too: whatever device answers on
+ * the address chooses it.
  */
 function describeNonJson(contentType: string | null, text: string): string {
   const type =
-    contentType === null ? "no content-type" : `content-type ${contentType}`;
+    contentType === null
+      ? "no content-type"
+      : `content-type ${bounded(contentType)}`;
   const snippet = text.replace(/\s+/g, " ").trim();
   if (snippet === "") return `body is empty (${type})`;
   return `body is not JSON (${type}): ${bounded(snippet)}`;
@@ -936,7 +979,9 @@ export function createClient(config: ClientConfig) {
    * Only a read takes a `signal`, and the type says so. A write whose request
    * has left may already have changed the machine. Aborting it would only stop
    * this server from learning whether it did, and that is the ambiguity
-   * `maxAttempts: 1` exists to keep small.
+   * `maxAttempts: 1` exists to keep small. A write method checks its caller's
+   * signal once, before anything is sent (`sendOnlyIfWaiting`), and never
+   * passes it here.
    */
   type RequestOptions =
     /** A read. It stops when `signal` aborts. */
@@ -1052,6 +1097,9 @@ export function createClient(config: ClientConfig) {
     let lastError: Error | undefined;
     let lastHttpError: UpstreamHttpError | undefined;
     let attempts = 0;
+    // Whether any attempt got an HTTP answer. Such a call never starts the
+    // unreachable window, even when every body then broke off.
+    let answered = false;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       // Before every attempt, so a backoff the caller abandoned sends nothing.
@@ -1093,6 +1141,7 @@ export function createClient(config: ClientConfig) {
         // So it also ends the window: the next failure gets the full ladder.
         recordUpstream("ok");
         unreachableAt = undefined;
+        answered = true;
 
         if (!response.ok) {
           throw new UpstreamHttpError(
@@ -1151,8 +1200,9 @@ export function createClient(config: ClientConfig) {
     // connection says less than a whole ladder of them. It may also be the
     // machine busy with the write, and the check that follows a failed write
     // must keep its full ladder. A call that broke early on the window above
-    // may retry, so it starts the window again.
-    if (maxAttempts > 1) unreachableAt = now();
+    // may retry, so it starts the window again. A call in which the machine
+    // sent headers does not: something answered, and only the body failed.
+    if (maxAttempts > 1 && !answered) unreachableAt = now();
     throw new UpstreamUnreachableError(
       Math.max(attempts, 1),
       reason,
@@ -1181,10 +1231,11 @@ export function createClient(config: ClientConfig) {
    * no caller has to stay for the body to be stored. It stores only a body
    * that `storable` accepts, and only while it is still the entry for `key`.
    *
-   * Every caller of a shared request gets the same outcome, and `perform` runs
-   * once. So the request reaches the machine once, `recordUpstream` runs once,
-   * and the unreachable window moves once. A joiner adds no observation of its
-   * own, for the same reason a cache hit adds none.
+   * Every caller that stays gets the same outcome, and `perform` runs once. A
+   * caller whose `signal` aborts leaves early with `ReadAbortedError`. So the
+   * request reaches the machine once, `recordUpstream` runs once, and the
+   * unreachable window moves once. A joiner adds no observation of its own,
+   * for the same reason a cache hit adds none.
    *
    * The request is not tied to one caller. A caller whose `signal` aborts
    * stops waiting at once, and the request goes on for the callers that stay.
@@ -1271,10 +1322,16 @@ export function createClient(config: ClientConfig) {
    * Every call runs the body through the caller's own schema, a cache hit
    * included. So the type of a hit comes from that schema and not from a cast,
    * and a body cached for one reader cannot reach another reader as the wrong
-   * type. The parse costs tens of microseconds for a whole shot; the round
-   * trip it saves costs a second. It also gives each caller its own copy, so a
-   * caller that changes its result cannot change what the next caller gets.
-   * A caller that joined a request in flight parses its own copy too.
+   * type. The parse costs about a tenth of a millisecond for a whole shot; the
+   * round trip it saves costs a second. A caller that joined a request in
+   * flight parses the body the same way.
+   *
+   * The parse builds a fresh copy of every field the schema declares, so a
+   * caller that changes one of those cannot change what the next caller gets.
+   * A key the schema does not declare is different. `looseObject` keeps it as
+   * a reference into the cached body, so every caller shares it, and no caller
+   * may change it. The settings and maintenance schemas declare no keys, so
+   * all of their sections are shared this way.
    *
    * Only a read with `ttlMs` is shared. A read without one, which today is
    * only `/api/system/status`, sends its own request every time. Its tool
@@ -1429,13 +1486,17 @@ export function createClient(config: ClientConfig) {
      * from `perform()` that a GET does not. The sibling
      * `DELETE /api/profile-select/*` (L41-44) deletes a profile — the two
      * differ only by HTTP verb, which is what makes the path hazardous.
+     *
+     * `signal` is checked once, before the request is sent, as for every
+     * write here.
      */
-    async selectProfile(machineProfileId: string): Promise<void> {
-      await perform(
-        `/api/profile-select/${idSegment("profile", machineProfileId)}`,
-        statusReader,
-        { method: "POST" },
-      );
+    async selectProfile(
+      machineProfileId: string,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const path = `/api/profile-select/${idSegment("profile", machineProfileId)}`;
+      sendOnlyIfWaiting(path, signal);
+      await perform(path, statusReader, { method: "POST" });
     },
 
     /**
@@ -1455,13 +1516,28 @@ export function createClient(config: ClientConfig) {
      * and delete on a touchscreen is a worse outcome than one failed call the
      * caller can check and repeat deliberately.
      */
-    async createProfile(profile: unknown): Promise<CreatedProfile> {
+    async createProfile(
+      profile: unknown,
+      signal?: AbortSignal,
+    ): Promise<CreatedProfile> {
+      sendOnlyIfWaiting("/api/profile", signal);
       try {
-        return await perform("/api/profile", createdProfileReader, {
+        const created = await perform("/api/profile", createdProfileReader, {
           body: JSON.stringify(profile),
           maxAttempts: 1,
           method: "POST",
         });
+        // The machine may reuse an id. A profile deleted on the machine's own
+        // screen inside `MACHINE_CONFIG_TTL_MS` may still have its definition
+        // here, under the id the machine has just given the new profile. So
+        // that entry goes too, when the machine says which id it gave. An id
+        // `idSegment` refuses was never read, so nothing is cached for it.
+        const segment =
+          created.id === undefined
+            ? undefined
+            : segmentIfUsable("profile", created.id);
+        if (segment !== undefined) evict(`/api/profile/${segment}`);
+        return created;
       } finally {
         // `finally`, not "on success" — and this is the whole point.
         //
@@ -1511,8 +1587,12 @@ export function createClient(config: ClientConfig) {
      * silent data loss the user cannot attribute. Retrying is not available until
      * somebody establishes that ids are stable.
      */
-    async deleteProfileFromMachine(machineProfileId: string): Promise<void> {
+    async deleteProfileFromMachine(
+      machineProfileId: string,
+      signal?: AbortSignal,
+    ): Promise<void> {
       const id = idSegment("profile", machineProfileId);
+      sendOnlyIfWaiting(`/api/profile-select/${id}`, signal);
       try {
         await perform(`/api/profile-select/${id}`, statusReader, {
           maxAttempts: 1,
@@ -1528,11 +1608,14 @@ export function createClient(config: ClientConfig) {
         // exact prompt to try the delete again against an id the machine may
         // have since reassigned.
         //
-        // The second eviction has no `createProfile` counterpart: a create has
-        // no prior definition cached, a delete does. The reason is id reuse.
-        // `get_profile_info` reads the list first, so it cannot reach the
-        // definition of a profile the list no longer holds. But if the machine
-        // gives the deleted id to a new profile inside `MACHINE_CONFIG_TTL_MS`,
+        // The second eviction is unconditional here. `createProfile` makes it
+        // only when the machine names the new id: a create finds a definition
+        // cached under its id only when the machine reused that id. A delete
+        // finds one whenever the profile was read. The reason for this one is
+        // id reuse too. `get_profile_info` reads the list first, so it cannot
+        // reach the definition of a profile the list no longer holds. But if
+        // the machine gives the deleted id to a new profile inside
+        // `MACHINE_CONFIG_TTL_MS`,
         // the list holds that id again. Without this eviction,
         // `get_profile_info` would then serve the deleted profile's
         // definition under the new profile's name, and that definition is

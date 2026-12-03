@@ -214,6 +214,7 @@ describe("client", () => {
       [".", "a URL resolves it to /api/shots/"],
       ["", "it names the collection"],
       ["\uD800", "it cannot be encoded"],
+      ["latest", "it names the latest-id pointer, not a shot"],
     ])("refuses the id %j before any request: %s", async (id) => {
       resetClient();
       let requests = 0;
@@ -579,6 +580,17 @@ describe("client", () => {
 
     const answers = {
       busy: () => HttpResponse.json({ error: "busy" }, { status: 503 }),
+      // Headers arrive, then the body breaks off. Something answered.
+      cut: () =>
+        new HttpResponse(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('[{"temper'));
+              controller.error(new Error("connection reset"));
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
       html: () => HttpResponse.html("<html><title>Router login</title></html>"),
       missing: () => HttpResponse.json({ error: "no" }, { status: 404 }),
       off: () => HttpResponse.error(),
@@ -666,6 +678,8 @@ describe("client", () => {
       ["html", 1],
       // Still retried inside the window. A busy machine is not an absent one.
       ["busy", 3],
+      // A body that breaks off is a network failure, so it is retried too.
+      ["cut", 3],
     ])(
       "ends the window when the machine answers (%s, %i attempts)",
       async (answer, made) => {
@@ -682,7 +696,7 @@ describe("client", () => {
       },
     );
 
-    it.each<Answer>(["missing", "html", "busy"])(
+    it.each<Answer>(["missing", "html", "busy", "cut"])(
       "does not start the window when the machine answers (%s)",
       async (answer) => {
         // Something answered, so it is not off. A wrong device on the URL
@@ -696,7 +710,26 @@ describe("client", () => {
       },
     );
 
-    it("neither starts nor ends the window on a cache hit", async () => {
+    it("does not start the window on a cache hit", async () => {
+      // A hit sends nothing, so it observes nothing. With no window open,
+      // the next failing call still gets the whole ladder.
+      let shotReads = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/shots/1706547890", () => {
+          shotReads += 1;
+          return HttpResponse.json([mockShotData]);
+        }),
+      );
+      const { attempts, client, clock } = setup("off");
+      await client.getShotData("1706547890");
+
+      clock.now += 1_000;
+      await client.getShotData("1706547890");
+      expect(shotReads).toBe(1);
+      expect(await attempts()).toBe(3);
+    });
+
+    it("does not end the window on a cache hit", async () => {
       let shotReads = 0;
       mockServer.use(
         http.get("http://gaggiuino.local/api/shots/1706547890", () => {
@@ -1147,6 +1180,10 @@ describe("client", () => {
     it("keys an entry by method as well as path", () => {
       // Two verbs already share /api/profile-select/*. Under a bare-path key,
       // an entry one verb stored is one another verb could read back.
+      //
+      // This pins the key format only. Today only GET stores an entry, so no
+      // test through the client can show two verbs apart. The eviction tests
+      // below need only the read key and the eviction key to agree.
       const cache = createCache<string>({ maxEntries: 4 });
       cache.set(cacheKey("POST", "/api/profile"), "the write's ack", 60_000);
 
@@ -1343,6 +1380,125 @@ describe("client", () => {
       await client.getProfileDefinition("15");
 
       expect(read.requests).toBe(1);
+    });
+
+    it("drops a cached definition under the id an upload is given", async () => {
+      // The machine may give a new profile the id of one deleted on its own
+      // screen. That profile's definition may still be cached here.
+      let held = mockProfileDefinition;
+      let definitionReads = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profile/4", () => {
+          definitionReads += 1;
+          return HttpResponse.json(held);
+        }),
+        http.post("http://gaggiuino.local/api/profile", () => {
+          held = { ...mockProfileDefinition, name: "New" };
+          return HttpResponse.json({ id: 4 });
+        }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      await client.getProfileDefinition("4");
+      await client.createProfile(mockProfileDefinition);
+      const after = await client.getProfileDefinition("4");
+
+      expect(definitionReads).toBe(2);
+      expect(after.name).toBe("New");
+    });
+
+    it("still answers an upload whose new id could never have been read", async () => {
+      // `..` is refused as a path segment, so no definition is cached under
+      // it. The upload landed, and its answer must say so.
+      mockServer.use(
+        http.post("http://gaggiuino.local/api/profile", () =>
+          HttpResponse.json({ id: ".." }),
+        ),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      await expect(
+        client.createProfile(mockProfileDefinition),
+      ).resolves.toEqual({ id: ".." });
+    });
+
+    it("leaves a newer read's entry alone when an older one finishes", async () => {
+      // After a write, a read from before it and a read from after it can
+      // both be out. The older one finishing must not take down the newer
+      // one's entry. A third caller would then send a third request, and
+      // the newer read would not store its list.
+      const releases: Array<() => void> = [];
+      let requests = 0;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", async () => {
+          requests += 1;
+          if (requests <= 2) {
+            await new Promise<void>((resolve) => releases.push(resolve));
+          }
+          return HttpResponse.json([{ id: "15", name: "Zer0" }]);
+        }),
+        http.post("http://gaggiuino.local/api/profile", () =>
+          HttpResponse.json({ id: 4 }),
+        ),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      const older = client.getMachineProfiles();
+      await vi.waitFor(() => expect(releases).toHaveLength(1));
+      await client.createProfile(mockProfileDefinition);
+      const newer = client.getMachineProfiles();
+      await vi.waitFor(() => expect(releases).toHaveLength(2));
+
+      releases[0]?.();
+      await older;
+      const third = client.getMachineProfiles();
+      releases[1]?.();
+      await Promise.all([newer, third]);
+      expect(requests).toBe(2);
+
+      await client.getMachineProfiles();
+      expect(requests).toBe(2);
+    });
+  });
+
+  describe("a write whose caller has gone", () => {
+    // Nothing has been sent yet, so not sending it changes nothing on the
+    // machine. A write already sent is never stopped.
+    function gone(): AbortSignal {
+      const caller = new AbortController();
+      caller.abort(new Error("Connection closed"));
+      return caller.signal;
+    }
+
+    it.each<
+      [string, (client: ReturnType<typeof createClient>) => Promise<unknown>]
+    >([
+      ["selectProfile", (client) => client.selectProfile("15", gone())],
+      [
+        "createProfile",
+        (client) => client.createProfile(mockProfileDefinition, gone()),
+      ],
+      [
+        "deleteProfileFromMachine",
+        (client) => client.deleteProfileFromMachine("15", gone()),
+      ],
+    ])("%s sends nothing", async (_, write) => {
+      resetClient();
+      let requests = 0;
+      mockServer.use(
+        http.all("http://gaggiuino.local/*", () => {
+          requests += 1;
+          return HttpResponse.json({ id: 4 });
+        }),
+      );
+      const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+      await expect(write(client)).rejects.toMatchObject({
+        name: "ReadAbortedError",
+        reason: "Connection closed",
+      });
+      expect(requests).toBe(0);
+      expect(getUpstreamHealth()).toEqual({ state: "unknown" });
     });
   });
 
@@ -1964,6 +2120,30 @@ describe("client", () => {
         const { detail } = error as MalformedUpstreamError;
         expect(detail).toMatch(/^body is not JSON \(content-type text\/plain/);
         expect(detail.endsWith("…")).toBe(true);
+        expect(detail.length).toBeLessThan(300);
+      });
+
+      it("quotes only the start of a long content type", async () => {
+        // Whatever device answers on the address chooses the header, and the
+        // detail reaches the model's text.
+        mockServer.use(
+          http.get(
+            "http://gaggiuino.local/api/shots/1",
+            () =>
+              new HttpResponse("<html></html>", {
+                headers: { "content-type": `text/html; x=${"y".repeat(5000)}` },
+              }),
+          ),
+        );
+        const client = createClient({ baseUrl: "http://gaggiuino.local" });
+
+        const error = await client.getShotData("1").catch((caught) => caught);
+
+        expect(error).toBeInstanceOf(MalformedUpstreamError);
+        const { detail } = error as MalformedUpstreamError;
+        expect(detail).toMatch(
+          /^body is not JSON \(content-type text\/html; x=y+…\): <html><\/html>$/,
+        );
         expect(detail.length).toBeLessThan(300);
       });
 

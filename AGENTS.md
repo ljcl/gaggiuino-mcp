@@ -201,7 +201,10 @@ annotations, and the handler. Nothing about a tool is declared twice.
   distroless runner has no mDNS resolver and `.env.example` ships
   `http://gaggiuino.local`. The hint keys on the name, not on the detection,
   so a runtime that reports a failed lookup like a refused connection still
-  gets it. An IP address gets the old text, unchanged.
+  gets it. An IP address gets the old text, unchanged. `upload_profile` and
+  `delete_profile` give their own advice for an unreachable machine: the write
+  may have landed. A name that did not resolve gets the text above instead,
+  because no request left this server.
 - **Upstream payloads are validated at the client boundary.** `client.ts`
   parses every machine response with zod. The schemas are deliberately loose
   (unknown keys preserved, only crash-critical fields required) so a firmware
@@ -265,7 +268,9 @@ took 18 s. Now, when a network failure comes within `UNREACHABLE_WINDOW_MS`
 (60 s) of the last unreachable result, `perform()` stops after that attempt.
 Each unreachable result starts the window again. Any HTTP answer ends it, so
 5xx, 408 and 429 keep their retries, and a non-JSON 200 or an HTTP error can
-never start it. A cache hit does not touch it. Only a call that may retry starts
+never start it. Nor can a call whose headers arrived and whose body then broke
+off: that is still a retried network failure, but something answered. A cache
+hit does not touch it. Only a call that may retry starts
 the window: a write with `maxAttempts: 1` does not, because the check after a
 failed write needs its full ladder. The call still makes a real attempt and
 does not answer from memory. A memo would refuse a machine the user switched on
@@ -298,9 +303,13 @@ sends GET. It stores the body as the machine sent it, under
 `cacheKey(method, path)`, and parses every hit again with the caller's own
 schema. The method in the key keeps two verbs on one path apart:
 `/api/profile-select/*` already takes POST and DELETE. The re-parse means the
-type of a hit comes from a schema, not from a cast, and each caller gets its own
-copy. It costs tens of microseconds for a whole shot. A write's eviction names
-the GET key, because that is the entry the read stored.
+type of a hit comes from a schema, not from a cast. It costs about a tenth of a
+millisecond for a whole shot. Each caller gets a fresh copy of every field the
+schema declares. A key the schema does not declare is kept by `looseObject` as
+a reference into the cached body, so every caller shares it and no caller may
+change it. The settings and maintenance schemas declare no keys, so all their
+sections are shared. A write's eviction names the GET key, because that is the
+entry the read stored.
 
 **Concurrent identical reads share one request.** The cache folds a read that
 comes after another one. It cannot fold a read that overlaps it, and the shot
@@ -320,7 +329,7 @@ hold:
   callers. A joiner adds nothing, for the same reason a cache hit adds nothing.
   A failure rejects every caller and stores nothing.
 - **The request stores its own body**, not one of its callers, and only a body
-  that passes the schema. Each caller still parses its own copy.
+  that passes the schema. Each caller still parses the body itself.
 - **An entry is also the right to store, and an eviction takes it away.** See
   the next two paragraphs.
 - **A caller can leave, and the request stops only when the last one has.**
@@ -360,7 +369,9 @@ call queued behind it at the machine. Five rules hold:
 - **Only reads take the signal, and the type says so.** `RequestOptions` allows
   `signal` on a GET only. A write whose request has left may already have
   changed the machine. Aborting it would only stop this server learning whether
-  it did.
+  it did. A write method checks the signal once, before it sends anything, and
+  answers a caller that has gone with the same `ReadAbortedError`. Nothing was
+  sent, so nothing changed.
 - **A shared read aborts only when its last caller leaves.** Each caller waits
   on its own and leaves on its own abort, and the request goes on for the rest.
   A caller with no signal never leaves. When the last caller leaves, the entry
@@ -396,8 +407,10 @@ read-only, and a host runs them without a prompt. That body failed the shot
 schema, so nothing leaked, but the schema was the only thing between the caller
 and the MQTT password and service tokens in it. Encoding leaves `.` as it is,
 and a URL resolves `.` and `..` segments. So `idSegment` also refuses `.`, `..`,
-an empty id, and a string it cannot encode. It refuses before any request, with
-an `UnusableIdError`, which `describeUpstreamError` turns into a result. Profile
+an empty id, and a string it cannot encode. A shot id of `latest` is refused
+too: it is one segment, but `/api/shots/latest` is the latest-id pointer, not a
+shot. It refuses before any request, with an `UnusableIdError`, which
+`describeUpstreamError` turns into a result. Profile
 ids go through it too, although they come from the machine's own list: a `..`
 there would send a DELETE to `/api/`. `shotIdFromPath` decodes the id, so a 404
 names it as the caller sent it. Ids stay opaque: nothing checks for a number.
@@ -643,21 +656,30 @@ empty list is accepted, as before. Three rules follow, and each closes a gap
 that leaving an entry out opens:
 
 - **`note` names what was left out.** `source` stays `"machine"`, and the
-  reason for each entry goes to the log as `unreadableProfiles`. No output
-  schema moved, so no grant was lost.
+  reason for each entry goes to the log as `unreadableProfiles`, on
+  `get_profile_info`'s answer too. No output schema moved, so no grant was
+  lost. A profile with no id is addressed as `profile-N`, where N counts the
+  left-out entries as well, so it is the same N as the note's `entry N`.
 - **A documented profile the left-out entries could be gets `onMachine:
   null`.** An entry with no readable name could be any profile, so calling a
   documented one absent would be the false claim the split exists to stop.
   `get_profile_info` warns when such an entry could be a second copy of the
-  profile it found.
+  profile it found. That makes the advertised `onMachine` description
+  incomplete: it says `null` means the machine could not be reached, and on a
+  `source: "machine"` answer it also means this server could not tell. The
+  `note` says which. The description is a grant key, so the fix waits for the
+  next deliberate contract change.
 - **The writes fail closed.** An entry this server cannot read could be the
   profile a write names, or a second profile with its name, and the lookup
   that refuses two copies cannot see it. `select_profile` and
-  `delete_profile` refuse in `resolveProfile`, before any other gate and on
-  every round, and an exact `machineProfileId` is refused too: the user may
-  mean the copy this server cannot see. `upload_profile`'s taken-name check
-  refuses for the same reason. Before this, all three failed anyway, because
-  the list did not parse. Reads answer from what they could read.
+  `delete_profile` refuse in `resolveProfile`, before the name, selected-profile
+  and form gates and on every round, and an exact `machineProfileId` is refused
+  too: the user may mean the copy this server cannot see. `upload_profile`'s
+  taken-name check refuses for the same reason. The refusal is broad on
+  purpose, and its text says so: every change waits while any entry is
+  unreadable, even one whose readable name differs from the target. Before
+  this, all three failed anyway, because the list did not parse. Reads answer
+  from what they could read.
 
 ### Deleting is four gates, and each stops a different mistake
 
@@ -696,7 +718,10 @@ it is deliberate at four independent points, and no two of them fail together:
   user-made profile *named* "25" must not shadow it. `select_profile` and
   `get_profile_info` refuse the same way; the read refuses rather than
   answering with the first copy plus a note, because its `definition` is where
-  an edit starts and the wrong base is the harm. `upload_profile` closes the
+  an edit starts and the wrong base is the harm. The one exception is a copy it
+  cannot see: when an entry it could not read may share the name, it answers
+  with the copy it can read and a note. That is safe because the edit cannot be
+  uploaded: `upload_profile` refuses while the list holds that entry. `upload_profile` closes the
   other end: it refuses a name the machine already holds (the cached list,
   which `createProfile` evicts after every attempt, reads in flight included,
   and failing closed when the list cannot be read), which also turns a blind
@@ -728,16 +753,18 @@ this one's is silent loss they cannot attribute. `selectProfile`'s docblock
 pre-registered the obligation — "a future write that is not idempotent must not
 inherit this loop without saying so" — and this is that write.
 
-The eviction in `finally` drops **two** keys, where `createProfile` drops one: a
-create has no prior definition cached and a delete does, so
-`/api/profile/{id}` goes too. The reason is id reuse. `get_profile_info` reads
-the list first, so it cannot reach the definition of a profile the list no
+The eviction in `finally` drops **two** keys, `/api/profiles/all` and
+`/api/profile/{id}`. The reason for the second is id reuse. `get_profile_info`
+reads the list first, so it cannot reach the definition of a profile the list no
 longer holds. But the machine may give the deleted id to a new profile inside
 the 30 s cache lifetime. Without the second eviction, `get_profile_info` would
 then serve the deleted profile's definition under the new profile's name, and
 that definition is what `upload_profile` takes as input. `tools.test.ts` pins
 each key with its own test: an ambiguous delete failure followed by
-`list_profiles`, and a new profile that takes the deleted id.
+`list_profiles`, and a new profile that takes the deleted id. `createProfile`
+drops the second key too, but only when the machine's answer names the new id.
+A create finds a definition cached under its id only when the machine reused
+the id of a profile deleted on its own screen.
 
 `describeDeleteFailure` exists because `errors.ts`'s `profileIdFromPath` matches
 this path **regardless of method**, so the generic 404 branch names
@@ -3232,6 +3259,9 @@ dispatcher adds them when the error reaches its catch. A handler that catches
 the error itself passes `unreachableLogFields(error)` on in its reply.
 `list_profiles` and `get_profile_info` do this when they answer from the
 bundled documentation, so their record says `ok` and still names the cause.
+They answer that way after any upstream failure, so they use
+`fallbackLogFields`. It adds `upstreamReason` for an HTTP error and for a body
+this server could not read too, because an `ok` record has no `reason`.
 The degraded catalog carries the fields into the `select_profile` and
 `delete_profile` refusals. `upload_profile` and `delete_profile` pass them on
 with their own advice. A new handler that catches `UpstreamUnreachableError`

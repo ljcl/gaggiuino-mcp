@@ -23,9 +23,9 @@ import {
 } from "./client";
 import { NO_INTERACTION, type ToolInteraction } from "./confirmation";
 import {
+  describeUnreachable,
   describeUpstreamError,
   MalformedUpstreamError,
-  ReadAbortedError,
   UpstreamHttpError,
   UpstreamUnreachableError,
   unreachableLogFields,
@@ -998,6 +998,16 @@ export function describeUploadFailure(
   profileName: string,
 ): ErrorReply | undefined {
   if (error instanceof UpstreamUnreachableError) {
+    // The name did not resolve, so no request left this server. The
+    // may-have-landed advice below would send the user looking for a profile
+    // that cannot exist.
+    if (error.nameNotResolved) {
+      return {
+        isError: true,
+        logFields: unreachableLogFields(error),
+        text: `Nothing was saved. ${describeUnreachable(error, getMachineUrl())}`,
+      };
+    }
     return {
       isError: true,
       logFields: unreachableLogFields(error),
@@ -1057,6 +1067,14 @@ export function describeDeleteFailure(
   profileName: string,
 ): ErrorReply | undefined {
   if (error instanceof UpstreamUnreachableError) {
+    // As for an upload: no request left this server.
+    if (error.nameNotResolved) {
+      return {
+        isError: true,
+        logFields: unreachableLogFields(error),
+        text: `'${profileName}' was not deleted. ${describeUnreachable(error, getMachineUrl())}`,
+      };
+    }
     return {
       isError: true,
       logFields: unreachableLogFields(error),
@@ -1377,6 +1395,10 @@ async function resolveProfile(
  * all. Even an exact `machineProfileId` match is refused: the user may have
  * meant the copy this server cannot see. A read answers from the entries it
  * could read and says so; a change to the machine waits for the whole list.
+ *
+ * The rule is broad: it does not look at a left-out entry's name, even when
+ * that name can be read and differs. The text says that, so it does not claim
+ * a particular entry could be the profile.
  */
 function refuseIncompleteList(
   catalog: ProfileCatalog,
@@ -1387,7 +1409,7 @@ function refuseIncompleteList(
   return {
     isError: true,
     logFields: catalog.logFields,
-    text: `${describeUnreadable(catalog.unreadable)}. One of those could be '${profileId}', or a second profile with its name, so this server will not act on it. ${outcome} Tell the user the machine sent a profile list this server could not fully read. They can make this change on the machine's own screen. list_profiles shows the profiles that could be read.`,
+    text: `${describeUnreadable(catalog.unreadable)}. This server changes no profile while the list holds an entry it cannot read, because such an entry could be '${profileId}', or a second profile with its name. ${outcome} Tell the user the machine sent a profile list this server could not fully read. They can make this change on the machine's own screen. list_profiles shows the profiles that could be read.`,
   };
 }
 
@@ -1443,13 +1465,24 @@ async function refuseTakenName(
     return {
       isError: true,
       logFields: { unreadableProfiles: held.unreadable },
-      text: `Nothing was saved: this server checks that '${name}' is not already a profile name on the machine before creating it. ${describeUnreadable(held.unreadable)}, and one of those could have that name. Tell the user the machine sent a profile list this server could not fully read. list_profiles shows the profiles that could be read.`,
+      text: `Nothing was saved: this server checks that '${name}' is not already a profile name on the machine before creating it. ${describeUnreadable(held.unreadable)}. This server saves no profile while the list holds an entry it cannot read, because such an entry could have that name. Tell the user the machine sent a profile list this server could not fully read. list_profiles shows the profiles that could be read.`,
     };
   }
   return {
     isError: true,
     text: `The machine already has a profile named '${taken.name}'${taken.id === undefined ? "" : ` (machineProfileId ${taken.id})`}. Nothing was saved. Two profiles with one name cannot be told apart on the machine's screen, and select_profile and delete_profile refuse to guess between them. Give the new profile a distinct name. If an earlier upload_profile call in this conversation failed without a clear answer, this may be that profile, already saved — check with get_profile_info before uploading again.`,
   };
+}
+
+/**
+ * The `tool.call` fields from several sources in one record, or `undefined`
+ * when none has any.
+ */
+function mergeLogFields(
+  ...parts: Array<Record<string, unknown> | undefined>
+): Record<string, unknown> | undefined {
+  const present = parts.filter((part) => part !== undefined);
+  return present.length === 0 ? undefined : Object.assign({}, ...present);
 }
 
 /**
@@ -1719,7 +1752,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       }
       lines.push("", ...formatProfileDefinition(definition));
       return {
-        logFields: definition.logFields,
+        // The catalog's fields name the entries it could not read. The
+        // definition's name why its own read failed.
+        logFields: mergeLogFields(catalog.logFields, definition.logFields),
         structured: {
           ...entry,
           definition: definition.definition,
@@ -1827,7 +1862,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         };
       }
 
-      await getClient().selectProfile(entry.machineProfileId);
+      await getClient().selectProfile(entry.machineProfileId, call.signal);
       return {
         text: `Selected profile '${entry.name}' (machine profile id ${entry.machineProfileId}). Call get_status to confirm the machine is reporting it, and give it a moment to come back up to temperature before the next shot.`,
       };
@@ -1858,6 +1893,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       try {
         created = await getClient().createProfile(
           withoutNullSections(input.profile),
+          signal,
         );
       } catch (error) {
         const failure = describeUploadFailure(error, input.profile.name);
@@ -1943,12 +1979,15 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         selectedProfileId = (await getClient().getStatus(call.signal))
           .profileId;
       } catch (error) {
-        // The caller has gone, which says nothing about what is selected.
-        if (error instanceof ReadAbortedError) throw error;
+        // `null` for a caller that has gone, which says nothing about what is
+        // selected, and for a bug. Both go to the dispatcher. Either way
+        // nothing is deleted.
+        const reason = describeUpstreamError(error, getMachineUrl());
+        if (reason === null) throw error;
         return {
           isError: true,
           logFields: unreachableLogFields(error),
-          text: `Refusing to delete '${entry.name}': the machine did not answer a status check, so this server cannot tell whether that profile is the one currently selected. Nothing was deleted. Try again when the machine is reachable.`,
+          text: `Refusing to delete '${entry.name}': the status check failed, so this server cannot tell whether that profile is the one currently selected. Nothing was deleted. ${reason}`,
         };
       }
       // An absent `profileId` is treated differently from an unreadable status,
@@ -1982,7 +2021,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       if (confirmed !== undefined) return confirmed;
 
       try {
-        await getClient().deleteProfileFromMachine(entry.machineProfileId);
+        await getClient().deleteProfileFromMachine(
+          entry.machineProfileId,
+          call.signal,
+        );
       } catch (error) {
         const failure = describeDeleteFailure(error, entry.name);
         if (failure === undefined) throw error;

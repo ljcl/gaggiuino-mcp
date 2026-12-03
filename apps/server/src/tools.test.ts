@@ -12,11 +12,16 @@ import {
 } from "./__fixtures__/api-responses";
 import { extractOutcomeMetrics, formatOutcomeMetrics } from "./analysis";
 import { getClient, resetClient, ShotDataSchema } from "./client";
+import { UpstreamUnreachableError } from "./errors";
 import { TEST_PASSPHRASE_HASH } from "./oauth/__fixtures__";
 import { shapeDefinition } from "./profileDefinition";
 import { handleToolCall } from "./server";
 import { mockServer } from "./test-setup";
-import { describeDeleteFailure, describeUploadFailure } from "./tools";
+import {
+  describeDeleteFailure,
+  describeUploadFailure,
+  TOOL_DEFINITIONS,
+} from "./tools";
 
 /**
  * Configure OAuth for the duration of a test, which is what `writeToolDisabled`
@@ -732,6 +737,24 @@ describe("tool dispatch", () => {
       });
     });
 
+    it("logs the cause when it falls back on an answer it cannot use", async () => {
+      // Another device answered on the machine's address. The record says
+      // ok and has no `reason`, so without this it named no cause at all.
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.html("<html><title>Router login</title></html>"),
+        ),
+      );
+      const result = await handleToolCall("list_profiles", {});
+
+      expect(result.structuredContent?.source).toBe("documentation");
+      expect(result.logFields).toEqual({
+        upstreamReason: expect.stringMatching(
+          /^Malformed response from \/api\/profiles\/all: body is not JSON \(content-type text\/html/,
+        ),
+      });
+    });
+
     it("logs nothing extra when the list came from the machine", async () => {
       mockServer.use(
         http.get("http://gaggiuino.local/api/profiles/all", () =>
@@ -776,6 +799,20 @@ describe("tool dispatch", () => {
             { index: 1, name: null, reason: expect.stringMatching(/^name: /) },
           ],
         });
+      });
+
+      it("gives an id-less profile the position the note uses", async () => {
+        // `profile-N` and the note's `entry N` name the same place in the
+        // machine's list, the entry this server could not read included.
+        machineProfiles([{ id: "16" }, { name: "Sunday Filter Experiment" }]);
+        const result = await handleToolCall("list_profiles", {});
+
+        expect(
+          profilesOf(result).find((p) => p.name === "Sunday Filter Experiment"),
+        ).toMatchObject({ id: "profile-2", machineProfileId: null });
+        expect(String(result.structuredContent?.note)).toContain(
+          "(entry 1, with no readable name)",
+        );
       });
 
       it("does not call a documented profile absent when the entry it cannot read could be it", async () => {
@@ -975,6 +1012,11 @@ describe("tool dispatch", () => {
           { id: "15", name: "Zer0" },
           { id: { slot: 3 }, name: "Zer0" },
         ]);
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profile/15", () =>
+            HttpResponse.json(mockProfileDefinition),
+          ),
+        );
         const result = await handleToolCall("get_profile_info", {
           profile_id: "zer0",
         });
@@ -986,6 +1028,13 @@ describe("tool dispatch", () => {
         expect(result.text).toContain(
           "**This may not be the only profile with this name.** The machine's profile list held 1 entry this server could not read (entry 2, named 'Zer0')",
         );
+        // The answer read the definition too, and the log still names the
+        // entry it could not read.
+        expect(result.logFields).toEqual({
+          unreadableProfiles: [
+            { index: 1, name: "Zer0", reason: expect.any(String) },
+          ],
+        });
       });
 
       it("does not warn when the entry it cannot read has another name", async () => {
@@ -1109,8 +1158,11 @@ describe("tool dispatch", () => {
         expect(result.isError).toBeFalsy();
         expect(result.text).toContain("HTTP 503");
         expect(result.structuredContent).toMatchObject({ definition: null });
-        // The machine answered, so there is no network error to log.
-        expect(result.logFields).toBeUndefined();
+        // The record says ok, and it has no `reason`. So the machine's
+        // answer goes to the log as the cause.
+        expect(result.logFields).toEqual({
+          upstreamReason: "HTTP 503: Service Unavailable for /api/profile/15",
+        });
       });
 
       it("logs the network error when the definition read could not reach the machine", async () => {
@@ -1769,7 +1821,7 @@ describe("tool dispatch", () => {
       expect(result.isError).toBe(true);
       expect(result.text).toContain("Nothing was saved");
       expect(result.text).toContain(
-        "(entry 2, with no readable name), and one of those could have that name.",
+        "(entry 2, with no readable name). This server saves no profile while the list holds an entry it cannot read, because such an entry could have that name.",
       );
       expect(result.logFields).toEqual({
         unreadableProfiles: [
@@ -1800,6 +1852,24 @@ describe("tool dispatch", () => {
       expect(
         describeUploadFailure(new Error("boom"), "18g Double"),
       ).toBeUndefined();
+    });
+
+    it("says nothing was saved when the machine's name did not resolve", () => {
+      // No request left this server, so there is no copy to look for, and
+      // the advice is about the name.
+      const failure = describeUploadFailure(
+        new UpstreamUnreachableError(1, "getaddrinfo ENOTFOUND", true),
+        "18g Double",
+      );
+
+      expect(failure?.text).toMatch(/^Nothing was saved\. /);
+      expect(failure?.text).toContain("did not resolve to an address");
+      expect(failure?.text).toContain("mDNS");
+      expect(failure?.text).not.toContain("may have been applied");
+      expect(failure?.logFields).toEqual({
+        attempts: 1,
+        upstreamReason: "getaddrinfo ENOTFOUND",
+      });
     });
 
     it("treats an unreadable success body as a success, not a failure", async () => {
@@ -2064,7 +2134,7 @@ describe("tool dispatch", () => {
           });
           expect(result.isError).toBe(true);
           expect(result.text).toContain(
-            `(entry 3, with no readable name). One of those could be '${profile_id}', or a second profile with its name, so this server will not act on it. Nothing was selected.`,
+            `(entry 3, with no readable name). This server changes no profile while the list holds an entry it cannot read, because such an entry could be '${profile_id}', or a second profile with its name. Nothing was selected.`,
           );
           expect(result.logFields).toEqual({
             unreadableProfiles: [
@@ -2286,7 +2356,7 @@ describe("tool dispatch", () => {
         });
         expect(result.isError).toBe(true);
         expect(result.text).toContain(
-          "(entry 3, named '[TEST] mcp upload'). One of those could be '27'",
+          "(entry 3, named '[TEST] mcp upload'). This server changes no profile while the list holds an entry it cannot read, because such an entry could be '27'",
         );
         expect(result.text).toContain("Nothing was deleted.");
         expect(deleted).toEqual([]);
@@ -2406,6 +2476,8 @@ describe("tool dispatch", () => {
         });
         expect(result.isError).toBe(true);
         expect(result.text).toContain("status check");
+        // The machine's own failure text, so the user is told what to check.
+        expect(result.text).toContain("Could not reach the Gaggiuino machine");
         expect(result.logFields).toMatchObject({
           upstreamReason: expect.any(String),
         });
@@ -2713,6 +2785,17 @@ describe("tool dispatch", () => {
           describeDeleteFailure(new Error("boom"), "Zer0"),
         ).toBeUndefined();
       });
+
+      it("says nothing was deleted when the machine's name did not resolve", () => {
+        const failure = describeDeleteFailure(
+          new UpstreamUnreachableError(1, "getaddrinfo ENOTFOUND", true),
+          "Zer0",
+        );
+
+        expect(failure?.text).toMatch(/^'Zer0' was not deleted\. /);
+        expect(failure?.text).toContain("did not resolve to an address");
+        expect(failure?.text).not.toContain("may have been applied");
+      });
     });
   });
 
@@ -2908,6 +2991,25 @@ describe("tool dispatch", () => {
       expect(settingsRequests).toBe(0);
     });
 
+    it("refuses 'latest' as a shot id, and says where the latest id comes from", async () => {
+      // `/api/shots/latest` is the latest-id pointer. Sent, its body failed
+      // the shot schema and the text called it a bug worth reporting.
+      let requests = 0;
+      mockServer.use(
+        http.all("http://gaggiuino.local/*", () => {
+          requests += 1;
+          return HttpResponse.json([mockLatestShotResponse]);
+        }),
+      );
+      const result = await handleToolCall("get_shot_data", {
+        shot_id: "latest",
+      });
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("'latest' cannot be a shot id");
+      expect(result.text).toContain("get_latest_shot_id");
+      expect(requests).toBe(0);
+    });
+
     it("refuses a dot-segment shot id as a result, with no request", async () => {
       let requests = 0;
       mockServer.use(
@@ -3038,6 +3140,32 @@ describe("tool dispatch", () => {
           "machine at http://10.0.0.9.",
         );
       });
+
+      it("names it in the note on a definition it could not read", async () => {
+        mockServer.use(
+          http.get("http://10.0.0.9/api/profiles/all", () =>
+            HttpResponse.json([{ id: "15", name: "Zer0" }]),
+          ),
+          http.get("http://10.0.0.9/api/profile/15", () =>
+            HttpResponse.error(),
+          ),
+        );
+        const result = await handleToolCall("get_profile_info", {
+          profile_id: "zer0",
+        });
+        expect(String(result.structuredContent?.definitionNote)).toContain(
+          "machine at http://10.0.0.9.",
+        );
+      });
+
+      it("names it when an upload cannot check the name", async () => {
+        configureOAuth();
+        const result = await handleToolCall("upload_profile", {
+          profile: { ...mockProfileDefinition, name: "New" },
+        });
+        expect(result.isError).toBe(true);
+        expect(result.text).toContain("machine at http://10.0.0.9.");
+      });
     });
 
     it("maps a 5xx to a machine-fault result", async () => {
@@ -3075,7 +3203,126 @@ describe("tool dispatch", () => {
 
     afterEach(() => {
       vi.unstubAllEnvs();
+      vi.restoreAllMocks();
     });
+
+    /**
+     * A valid input for every tool that reaches the machine. A tool missing
+     * from here fails the first test below, so a new one is covered on
+     * purpose. The compiler cannot see a handler that forgets to pass its
+     * signal on, because every client method takes it as optional.
+     */
+    const MACHINE_TOOL_INPUTS: Record<string, Record<string, unknown>> = {
+      delete_profile: { confirm_name: "Zer0", profile_id: "15" },
+      get_latest_shot_id: {},
+      get_machine_settings: {},
+      get_maintenance_status: {},
+      get_previous_shot_json: { shot_id: "1706547890" },
+      get_profile_info: { profile_id: "zer0" },
+      get_shot_data: { shot_id: "1706547890" },
+      get_shot_raw_data: { shot_id: "1706547890" },
+      get_shot_raw_json: { shot_id: "1706547890" },
+      get_status: {},
+      list_profiles: {},
+      list_recent_shots: {},
+      select_profile: { profile_id: "15" },
+      upload_profile: { profile: { ...mockProfileDefinition, name: "New" } },
+      view_shot_graph: { compare_shot_id: "1706547889", shot_id: "1706547890" },
+    };
+    const MACHINE_TOOLS = TOOL_DEFINITIONS.filter(
+      (tool) => tool.annotations.openWorldHint === true,
+    ).map((tool) => tool.name);
+
+    it("has an input for every tool that reaches the machine", () => {
+      expect(Object.keys(MACHINE_TOOL_INPUTS).sort()).toEqual(
+        [...MACHINE_TOOLS].sort(),
+      );
+    });
+
+    it.each(MACHINE_TOOLS)(
+      "%s sends nothing for a caller that has already gone",
+      async (name) => {
+        configureOAuth();
+        let requests = 0;
+        mockServer.use(
+          http.all("http://gaggiuino.local/*", () => {
+            requests += 1;
+            return HttpResponse.json({});
+          }),
+        );
+
+        const result = await handleToolCall(
+          name,
+          MACHINE_TOOL_INPUTS[name] ?? {},
+          { signal: gone() },
+        );
+
+        expect(result.logOutcome).toBe("aborted");
+        expect(requests).toBe(0);
+      },
+    );
+
+    it.each<
+      [
+        string,
+        "createProfile" | "deleteProfileFromMachine" | "selectProfile",
+        Record<string, unknown>,
+      ]
+    >([
+      ["select_profile", "selectProfile", { profile_id: "15" }],
+      [
+        "upload_profile",
+        "createProfile",
+        { profile: { ...mockProfileDefinition, name: "New" } },
+      ],
+      [
+        "delete_profile",
+        "deleteProfileFromMachine",
+        { confirm_name: "Zer0", profile_id: "15" },
+      ],
+    ])(
+      "%s sends no write when the caller leaves after its reads",
+      async (tool, method, input) => {
+        // A write that has not been sent changes nothing on the machine, so
+        // a caller that has gone gets no write. The caller leaves at the last
+        // moment: after every read, as the write method is entered.
+        configureOAuth();
+        const writes: string[] = [];
+        mockServer.use(
+          http.get("http://gaggiuino.local/api/profiles/all", () =>
+            HttpResponse.json([{ id: "15", name: "Zer0" }]),
+          ),
+          http.get("http://gaggiuino.local/api/system/status", () =>
+            HttpResponse.json([{ ...mockMachineStatus, profileId: "7" }]),
+          ),
+          http.post("http://gaggiuino.local/api/profile", () => {
+            writes.push("upload");
+            return HttpResponse.json({ id: 4 });
+          }),
+          http.all("http://gaggiuino.local/api/profile-select/:id", () => {
+            writes.push("select or delete");
+            return HttpResponse.text("OK");
+          }),
+        );
+        const caller = new AbortController();
+        const client = getClient();
+        const write = client[method].bind(client) as (
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        vi.spyOn(client, method).mockImplementation(((...args: unknown[]) => {
+          caller.abort(new Error("Connection closed"));
+          return write(...args);
+        }) as never);
+
+        const result = await handleToolCall(tool, input, {
+          signal: caller.signal,
+        });
+
+        expect(result.logOutcome).toBe("aborted");
+        expect(result.text).toContain("Nothing was changed on the machine.");
+        expect(writes).toEqual([]);
+      },
+    );
 
     it("answers an aborted read as aborted, not as a machine fault", async () => {
       let requests = 0;
@@ -3184,7 +3431,7 @@ describe("tool dispatch", () => {
       );
 
       expect(result.logOutcome).toBe("aborted");
-      expect(result.text).not.toContain("did not answer a status check");
+      expect(result.text).not.toContain("status check");
       expect(deletes).toBe(0);
     });
   });

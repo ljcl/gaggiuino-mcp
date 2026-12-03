@@ -181,7 +181,9 @@ describe("describeUpstreamError", () => {
       expect(text).toContain("get_latest_shot_id");
     });
 
-    it("sends a caller to list_profiles for a profile id", () => {
+    it("says the machine gave a profile id, and where the change can be made", () => {
+      // Profile ids come from the machine's own list, so sending the caller
+      // back to that list would only find the same id again.
       const text = describeUpstreamError(
         new UnusableIdError("profile", "."),
         "http://192.168.1.20",
@@ -189,7 +191,9 @@ describe("describeUpstreamError", () => {
 
       expect(text).toContain("'.' cannot be a profile id");
       expect(text).toContain("nothing changed on the machine");
-      expect(text).toContain("list_profiles");
+      expect(text).toContain("The machine's own profile list gave this id");
+      expect(text).toContain("on the machine itself");
+      expect(text).not.toContain("list_profiles");
     });
   });
 });

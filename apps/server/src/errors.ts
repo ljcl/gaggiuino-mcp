@@ -111,8 +111,9 @@ export class MalformedUpstreamError extends Error {
  * a tool that answers anyway when the machine cannot be read throws it on
  * instead. The dispatcher answers it with `describeAborted`.
  *
- * Only a read can be aborted. A write never takes the caller's signal: once
- * its request has left, nobody can tell whether the machine acted on it.
+ * A write is stopped with this error only before it is sent, so nothing has
+ * reached the machine. Once its request has left it is never stopped: nobody
+ * could then tell whether the machine acted on it.
  */
 export class ReadAbortedError extends Error {
   constructor(
@@ -135,6 +136,9 @@ export class ReadAbortedError extends Error {
  * encode a string that is not well-formed Unicode. So the client refuses all
  * of these before any request, with this error.
  *
+ * A shot id of `latest` is refused too. It is one segment, but
+ * `/api/shots/latest` is the latest-id pointer, not a shot.
+ *
  * It says nothing about whether the machine is up, so it does not touch
  * `/health` or the fail-fast window. Ids stay opaque otherwise: the client does
  * not check that an id is a number.
@@ -154,8 +158,8 @@ export class UnusableIdError extends Error {
  *
  * A client that went away never reads it. A client whose call was cut short
  * because this server is stopping does. Nothing was changed on the machine:
- * only reads take the signal, and every write tool does its reads before its
- * write.
+ * every write tool does its reads before its write, and a write checks the
+ * signal only before it is sent.
  */
 export function describeAborted(error: ReadAbortedError): string {
   return `The call stopped before the machine answered: ${error.reason}. Nothing was changed on the machine. If the answer is still needed, call the tool again in a moment.`;
@@ -194,8 +198,12 @@ function profileIdFromPath(path: string): string | undefined {
  * lookup like a refused connection still gets it.
  *
  * A URL with an IP address gets the plain text, unchanged.
+ *
+ * Exported for the write tools. Their own text for an unreachable machine
+ * says the write may have landed, which is false when the name did not
+ * resolve: then no request left this server.
  */
-function describeUnreachable(
+export function describeUnreachable(
   error: UpstreamUnreachableError,
   machineUrl: string,
 ): string {
@@ -230,6 +238,30 @@ export function unreachableLogFields(
   return error instanceof UpstreamUnreachableError
     ? { attempts: error.attempts, upstreamReason: error.reason }
     : undefined;
+}
+
+/**
+ * The `tool.call` fields for a tool that answers anyway after any upstream
+ * failure, or `undefined` for an error that is not one.
+ *
+ * `list_profiles` and `get_profile_info` answer from the bundled
+ * documentation when the machine's answer cannot be used, and their record
+ * says `ok`. An `ok` record has no `reason`. So the cause goes in
+ * `upstreamReason`: the network error for an unreachable machine, as
+ * `unreachableLogFields` gives it, and the error's own message for an HTTP
+ * error or a body this server could not read. Without it, a router page on
+ * the machine's address left no trace in the log.
+ */
+export function fallbackLogFields(
+  error: unknown,
+): Record<string, unknown> | undefined {
+  if (error instanceof UpstreamHttpError) {
+    return { upstreamReason: `${error.message} for ${error.path}` };
+  }
+  if (error instanceof MalformedUpstreamError) {
+    return { upstreamReason: error.message };
+  }
+  return unreachableLogFields(error);
 }
 
 /**
@@ -285,7 +317,7 @@ export function describeUpstreamError(
     const advice =
       error.kind === "shot"
         ? "Call get_latest_shot_id for the id of the most recent shot, or list_recent_shots for older ones."
-        : "Profile ids come from the machine's own list. Call list_profiles to see them.";
+        : "The machine's own profile list gave this id, so this server cannot act on that profile. The user can make the change on the machine itself.";
     return `'${error.id}' cannot be a ${error.kind} id. In a request to the machine it would name a different endpoint, or no endpoint, so no request was sent and nothing changed on the machine. ${advice}`;
   }
 

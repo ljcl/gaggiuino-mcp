@@ -6,8 +6,8 @@ import {
 } from "./client";
 import {
   describeUpstreamError,
+  fallbackLogFields,
   UpstreamHttpError,
-  unreachableLogFields,
 } from "./errors";
 import {
   type CatalogEntry,
@@ -159,7 +159,7 @@ export function definitionFailureNote(
 
 export interface ProfileDefinitionResult {
   definition: ProfileDefinition | null;
-  /** Why the machine could not be reached, for the `tool.call` record only. */
+  /** Why the machine's definition could not be used, for the `tool.call` record only. */
   logFields?: Record<string, unknown>;
   note: string;
 }
@@ -216,7 +216,7 @@ export async function loadProfileDefinition(
   } catch (error) {
     return {
       definition: null,
-      logFields: unreachableLogFields(error),
+      logFields: fallbackLogFields(error),
       note: definitionFailureNote(error, entry.machineProfileId),
     };
   }
