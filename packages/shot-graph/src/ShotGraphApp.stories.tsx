@@ -511,6 +511,8 @@ export const MobileRenderError: Story = {
     await expect(window.innerWidth).toBe(360);
     const canvas = within(canvasElement);
     await canvas.findByRole("alert");
+    // The render failure, not the load failure, which already passes `mode`.
+    await expect(canvas.getByText("Couldn't draw this shot")).toBeVisible();
     const retry = canvas.getByRole("button", { name: "Retry" });
     await expect(retry.getBoundingClientRect().height).toBeGreaterThanOrEqual(
       44,
