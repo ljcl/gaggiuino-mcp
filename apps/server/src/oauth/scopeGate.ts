@@ -51,6 +51,8 @@ export function protectedToolNames(
  * a hand-written list is a second place to update and the one that gets missed.
  * A test pins the derived set to `{delete_profile, select_profile,
  * upload_profile}` so that inheritance stays visible rather than silent.
+ * Another plants a tool with no annotations in `TOOL_DEFINITIONS`, to show
+ * this set fails closed too.
  */
 export const PROTECTED_TOOLS: ReadonlySet<string> =
   protectedToolNames(TOOL_DEFINITIONS);

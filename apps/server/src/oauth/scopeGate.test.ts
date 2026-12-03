@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PROTECTED_TOOLS,
   protectedToolNames,
@@ -16,13 +16,35 @@ import {
  */
 const WRITE_TOOLS = ["delete_profile", "select_profile", "upload_profile"];
 
+/**
+ * A tool with no annotations, planted in `TOOL_DEFINITIONS`.
+ *
+ * Every real tool states `readOnlyHint`, so the real tools alone cannot show
+ * that the set the gate uses at runtime fails closed. A `PROTECTED_TOOLS`
+ * built with `readOnlyHint === false` would give the same three names.
+ */
+const { PLANTED } = vi.hoisted(() => ({ PLANTED: "unannotated_tool" }));
+
+vi.mock("../tools", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../tools")>();
+  return {
+    ...actual,
+    TOOL_DEFINITIONS: [...actual.TOOL_DEFINITIONS, { name: PLANTED }],
+  };
+});
+
 function toolCall(name: string) {
   return { id: 1, jsonrpc: "2.0", method: "tools/call", params: { name } };
 }
 
 describe("PROTECTED_TOOLS", () => {
   it("is exactly the tools annotated as not read-only", () => {
-    expect([...PROTECTED_TOOLS].sort()).toEqual([...WRITE_TOOLS].sort());
+    const real = [...PROTECTED_TOOLS].filter((name) => name !== PLANTED);
+    expect(real.sort()).toEqual([...WRITE_TOOLS].sort());
+  });
+
+  it("protects a tool in TOOL_DEFINITIONS that states no annotations", () => {
+    expect(PROTECTED_TOOLS.has(PLANTED)).toBe(true);
   });
 });
 

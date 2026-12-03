@@ -6,6 +6,13 @@
  * passphrases in fifteen minutes, a caller is refused without running scrypt.
  * For that caller, this bounds the guessing and the CPU spent on it.
  *
+ * The form counts an attempt as a failure before it checks the passphrase,
+ * in the same step as `isBlocked`. The check is async, so counting after it
+ * let every concurrent request from one caller pass `isBlocked` before any
+ * failure was recorded: up to 32 guesses, the queue's size, instead of ten. A
+ * correct passphrase resets the count, and an attempt the queue never checked
+ * is refunded.
+ *
  * Only for a caller it can tell apart. `callerKey` in `authorize.ts` gives no
  * key to a request without `x-forwarded-for`, and such a request is never
  * counted or refused here. A bucket that every caller shares is one a stranger
@@ -35,6 +42,8 @@ export interface RateLimiter {
   fail(key: string): void;
   /** Whether `key` has spent its attempts. */
   isBlocked(key: string): boolean;
+  /** Take back one failure, for an attempt that was never checked. */
+  refund(key: string): void;
   /** Forget a key. Called on success, so a typo costs nothing lasting. */
   reset(key: string): void;
   readonly size: number;
@@ -82,6 +91,13 @@ export function createRateLimiter({
 
     isBlocked(key) {
       return (live(key)?.count ?? 0) >= maxAttempts;
+    },
+
+    refund(key) {
+      const entry = live(key);
+      if (!entry) return;
+      entry.count -= 1;
+      if (entry.count <= 0) attempts.delete(key);
     },
 
     reset(key) {

@@ -613,8 +613,8 @@ export function describeSecurity(config: SecurityConfig): SecurityReport[] {
     // all answer. The write tools refuse every call (`writeToolDisabled`), so
     // "anyone can control the machine" was an overstatement. Nothing before
     // "Enable OAuth" names a credential, so a new way to authenticate changes
-    // only the advice from there on. `mcpAuth.test.ts` checks that every tool
-    // the scope gate protects is named here.
+    // only the advice from there on. `mcpAuth.test.ts` checks that the list
+    // here is exactly the tools the scope gate protects.
     reports.push({
       event: "security.unauthenticated",
       fields: {

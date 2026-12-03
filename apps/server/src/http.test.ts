@@ -10,12 +10,13 @@ import {
   MAX_REQUEST_BODY_BYTES,
 } from "./http";
 import { setLogLevel } from "./logging";
-import { loadSecurityConfig, type SecurityConfig } from "./mcpAuth";
+import { type SecurityConfig } from "./mcpAuth";
 import { PROTOCOL_VERSION, parseResponse } from "./mcpTestClient";
 import {
-  TEST_EXTERNAL_ISSUER,
+  delegatedSecurity,
   TEST_OAUTH_CONFIG,
   TEST_PASSPHRASE_HASH,
+  TEST_RS256_TOKEN,
 } from "./oauth/__fixtures__";
 import { MAX_FORM_BYTES } from "./oauth/authServer";
 import { ALL_SCOPES_HEADER } from "./oauth/scopes";
@@ -302,38 +303,13 @@ describe("/mcp gate order", () => {
   // drive the real handler because the defect was here: `http.ts` verified the
   // token first and only then ran the Origin and Host checks.
 
-  /**
-   * A well-formed RS256 token, so verification gets past decoding to the key
-   * lookup — the step that fetches discovery and the JWKS.
-   */
-  const RS256_TOKEN = `${Buffer.from(
-    JSON.stringify({ alg: "RS256", kid: "k1", typ: "JWT" }),
-  ).toString("base64url")}.e30.c2ln`;
-
-  /** A delegated config whose issuer records every fetch and reaches none. */
-  function delegated(
-    fetched: string[],
-    overrides: Partial<SecurityConfig> = {},
-  ): SecurityConfig {
-    const { oauth } = loadSecurityConfig(
-      { MCP_OAUTH_ISSUER: TEST_EXTERNAL_ISSUER, MCP_PUBLIC_URL: ISSUER },
-      {
-        fetchImpl: ((url: string) => {
-          fetched.push(String(url));
-          return Promise.reject(new Error("unreachable"));
-        }) as unknown as typeof fetch,
-      },
-    );
-    return { ...OPEN, ...overrides, oauth };
-  }
-
   it("verifies a token that passes Origin and Host against the IdP", async () => {
     // The control. Without it the two tests below would pass for a token
     // that never reached the key lookup at all.
     const fetched: string[] = [];
-    handler = createFetchHandler({ security: delegated(fetched) });
+    handler = createFetchHandler({ security: delegatedSecurity(fetched) });
     const response = await handler.fetch(
-      rpc("tools/list", {}, { authorization: `Bearer ${RS256_TOKEN}` }),
+      rpc("tools/list", {}, { authorization: `Bearer ${TEST_RS256_TOKEN}` }),
     );
     expect(response.status).toBe(401);
     expect(fetched.length).toBeGreaterThan(0);
@@ -341,12 +317,15 @@ describe("/mcp gate order", () => {
 
   it("makes no IdP fetch for a request refused on Origin", async () => {
     const fetched: string[] = [];
-    handler = createFetchHandler({ security: delegated(fetched) });
+    handler = createFetchHandler({ security: delegatedSecurity(fetched) });
     const response = await handler.fetch(
       rpc(
         "tools/list",
         {},
-        { authorization: `Bearer ${RS256_TOKEN}`, origin: "https://evil.test" },
+        {
+          authorization: `Bearer ${TEST_RS256_TOKEN}`,
+          origin: "https://evil.test",
+        },
       ),
     );
     expect(response.status).toBe(403);
@@ -356,13 +335,15 @@ describe("/mcp gate order", () => {
   it("makes no IdP fetch for a request refused on Host", async () => {
     const fetched: string[] = [];
     handler = createFetchHandler({
-      security: delegated(fetched, { allowedHosts: ["localhost:8000"] }),
+      security: delegatedSecurity(fetched, {
+        allowedHosts: ["localhost:8000"],
+      }),
     });
     const response = await handler.fetch(
       rpc(
         "tools/list",
         {},
-        { authorization: `Bearer ${RS256_TOKEN}`, host: "evil.test" },
+        { authorization: `Bearer ${TEST_RS256_TOKEN}`, host: "evil.test" },
       ),
     );
     expect(response.status).toBe(403);

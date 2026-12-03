@@ -345,15 +345,22 @@ async function handlePost(
   }
 
   const key = callerKey(req);
-  if (key !== undefined && deps.limiter.isBlocked(key)) {
-    logger.warn("oauth.consent_rate_limited", { key });
-    return html(
-      renderErrorPage(
-        "Too many attempts",
-        "Too many incorrect passphrases. Wait a few minutes and start again.",
-      ),
-      429,
-    );
+  if (key !== undefined) {
+    if (deps.limiter.isBlocked(key)) {
+      logger.warn("oauth.consent_rate_limited", { key });
+      return html(
+        renderErrorPage(
+          "Too many attempts",
+          "Too many incorrect passphrases. Wait a few minutes and start again.",
+        ),
+        429,
+      );
+    }
+    // Counted now, in the same step as the test above, and taken back below
+    // when it was not a failure. The check is async. Counted after it, every
+    // concurrent request from this caller passed the test above before any
+    // failure was recorded.
+    deps.limiter.fail(key);
   }
 
   const passphrase = form.get("passphrase") ?? "";
@@ -362,8 +369,9 @@ async function handlePost(
     deps.config.passphraseHash,
   );
   if (verdict === "busy") {
-    // Not a failure: the passphrase was never checked, so nothing is counted.
+    // Not a failure: the passphrase was never checked, so the count goes back.
     // The page is the consent form again, so the owner only submits it again.
+    if (key !== undefined) deps.limiter.refund(key);
     logger.warn("oauth.consent_busy", { clientId: pending.clientId, key });
     return retryPage(
       pending,
@@ -373,7 +381,6 @@ async function handlePost(
     );
   }
   if (verdict === "mismatch") {
-    if (key !== undefined) deps.limiter.fail(key);
     logger.warn("oauth.consent_failed", { clientId: pending.clientId, key });
     return retryPage(pending, deps, "That passphrase was not correct.", 401);
   }

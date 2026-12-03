@@ -173,27 +173,39 @@ export function loadMachineUrl(
   return parseMachineUrl(env.GAGGIUINO_URL);
 }
 
-/** What each bind failure means, and what to change. Keyed by the error code. */
-const LISTEN_FAILURES = new Map<string, { advice: string; reason: string }>([
+/**
+ * What each bind failure means, and what to change. Keyed by the error code.
+ *
+ * The advice can depend on the port. `EACCES` is the usual answer for a port
+ * below 1024, but the operating system can refuse a higher one too: a raised
+ * `ip_unprivileged_port_start`, or a security policy. The low-port advice is
+ * given only where it is true.
+ */
+const LISTEN_FAILURES = new Map<
+  string,
+  { advice: (port: number) => string; reason: string }
+>([
   [
     "EACCES",
     {
-      advice:
-        "A port below 1024 needs a privilege this server does not have. Set PORT to 1024 or above.",
+      advice: (port) =>
+        port < 1024
+          ? "A port below 1024 needs a privilege this server does not have. Set PORT to 1024 or above."
+          : "The operating system refused this port to this server. Set PORT to another port, or check the host's port and security settings.",
       reason: "permission denied",
     },
   ],
   [
     "EADDRINUSE",
     {
-      advice: "Stop that process, or set PORT to a free port.",
+      advice: () => "Stop that process, or set PORT to a free port.",
       reason: "another process already uses this port",
     },
   ],
   [
     "EADDRNOTAVAIL",
     {
-      advice:
+      advice: () =>
         "Set HOST to one of this machine's addresses, or unset it to listen on every interface.",
       reason: "this machine has no such address",
     },
@@ -227,7 +239,7 @@ export function describeListenFailure(
   if (syscall !== "listen" || typeof code !== "string") return undefined;
   const known = LISTEN_FAILURES.get(code);
   const reason = known?.reason ?? error.message;
-  const advice = known?.advice ?? "Check PORT and HOST.";
+  const advice = known?.advice(port) ?? "Check PORT and HOST.";
   return {
     code,
     host,

@@ -2684,8 +2684,10 @@ Five things about the gate are load-bearing:
   the server was happy to send, so `MCP_ALLOWED_ORIGINS` allowed an origin that
   still could not talk to the server. `http.ts` wraps every answer past the
   preflight, the gate's own 401 and 403 included: a 401 the page cannot read is
-  a challenge it cannot answer. An origin off the allowlist still gets no
-  headers, so its 403 stays unreadable. `handlePreflight` answers `OPTIONS` — an
+  a challenge it cannot answer. That includes the Host refusal: an allowed
+  origin, and under `MCP_ALLOWED_ORIGINS=*` any origin, can read that its Host
+  was refused. It learns nothing more, and the request is still refused. An
+  origin off the allowlist still gets no headers, so its 403 stays unreadable. `handlePreflight` answers `OPTIONS` — an
   unanswered preflight is a 405 and a dead browser client — and allows `POST`
   only, since `GET` and `DELETE` always answer 405.
   `Access-Control-Expose-Headers: WWW-Authenticate` is mandatory. It is not
@@ -3117,6 +3119,12 @@ Things worth not re-breaking:
   send, and the limiter counts only named callers. Do not turn this back into
   a global counter.
 
+  A named caller's attempt is counted before its check, in the same step as
+  the `isBlocked` test. The check is async, so a failure counted after it let
+  every concurrent request from one caller pass the test first: up to 32
+  guesses, not ten. A correct passphrase resets the count, and an attempt the
+  queue answers "busy" is refunded. `flow.test.ts` sends fourteen at once.
+
   That removed the only cheap refusal in front of scrypt, and it has two
   costs. Each check costs the server ~36 ms and the caller nothing. While
   `verifyPassphrase` used `scryptSync`, 200 wrong passphrases at once stalled
@@ -3197,6 +3205,12 @@ Five things in `externalIssuer.ts` are load-bearing:
   arrives from the operator's own environment, and pointing it at Authentik on
   the LAN or a tailnet is the intended deployment.
 
+The discovery and JWKS fetches go through `boundedFetch.ts`, so the issuer must
+send both documents uncompressed when the request asks for `identity`. A proxy
+that compresses them anyway gets them refused, and the log says
+`oauth.issuer_document_compressed`. The README lists this among what the
+identity provider must do.
+
 `MCP_OAUTH_SECRET` and `MCP_OAUTH_PASSPHRASE_HASH` alongside `MCP_OAUTH_ISSUER`
 are a **startup failure, not an ignored setting**. Both belong to the AS that no
 longer mounts, so a deployment carrying them holds a belief about this server
@@ -3232,9 +3246,10 @@ tool-call assertions in `server.test.ts` deliberately spy on the real
 **Every top-level string field is clipped to `LOG_FIELD_MAX_CHARS` (4096).**
 Many fields are read off a request, and a caller chooses how long they are. The
 clip is in `createLogger`, the one place every record passes, so a new event
-cannot forget it (#253). The cap is sized for a stack trace, the longest field
-this server writes on purpose. A clipped value keeps its start and ends with
-its original length, which is the evidence an operator needs. Lists and
+cannot forget it (#253). The cap is sized for a stack trace. A `ZodError`
+message can be longer, as the `reason` of `tool.error` when an output schema
+fails, and it keeps its first issues. A clipped value keeps its start and ends
+with its original length, which is the evidence an operator needs. Lists and
 objects are not clipped, so a field that holds a list the caller sizes must
 bound it at the source. `protectedToolsIn` names each tool once for that
 reason: with every repeat kept, a 1 MiB batch made a 240 KB

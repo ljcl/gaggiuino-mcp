@@ -643,6 +643,27 @@ describe("consent", () => {
     expect(statuses[10]).toBe(429);
   });
 
+  it("lets ten concurrent wrong passphrases from one caller reach scrypt, and no more", async () => {
+    // The check is async. A failure counted after it let every concurrent
+    // request pass the limit first: up to 32 guesses, the queue's size.
+    const page = await handler.fetch(
+      new Request(authorizeUrl(authorizeParams(pkce().challenge))),
+    );
+    const requestToken = requestTokenFrom(await page.text());
+
+    const responses = await Promise.all(
+      Array.from({ length: 14 }, () =>
+        handler.fetch(consentPost(requestToken, "wrong", STRANGER)),
+      ),
+    );
+    const statuses = responses.map((response) => response.status).sort();
+
+    expect(statuses).toEqual([
+      ...Array<number>(10).fill(401),
+      ...Array<number>(4).fill(429),
+    ]);
+  });
+
   it("forgets the failures once a passphrase succeeds", async () => {
     // A typo must not leave the owner part-way to a lockout. Named by
     // `x-forwarded-for`, because only a named caller is counted at all.

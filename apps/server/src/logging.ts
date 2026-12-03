@@ -43,9 +43,13 @@ export interface LoggerOptions {
 /**
  * The most characters a record keeps of one string field.
  *
- * Sized for the longest field this server writes on purpose, a stack trace.
- * A value that a caller chose is usually far shorter, and is the reason the
- * cap exists.
+ * Sized for a stack trace. A value that a caller chose is usually far
+ * shorter, and is the reason the cap exists. Some fields this server writes
+ * can be longer: a `ZodError` message lists every issue, and it is the
+ * `reason` of `tool.error` when an output schema fails. Such a field keeps
+ * its first 4096 characters, which hold the first issues, and its length.
+ * Error records are clipped too, because an error's message can quote what a
+ * caller sent.
  */
 export const LOG_FIELD_MAX_CHARS = 4096;
 

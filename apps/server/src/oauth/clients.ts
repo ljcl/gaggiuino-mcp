@@ -183,18 +183,32 @@ function parseDocument(
   };
 }
 
-/** The client, or why the document was refused, for the log. */
+/**
+ * The client, or why the document was refused, for the log.
+ *
+ * A refusal keeps its detail: the status of an HTTP error, the coding of a
+ * compressed body, the size of one too large. The status matters most. Claude
+ * pins its documents because Anthropic's CDN has answered 403 to datacenter
+ * addresses (`PINNED` above), and a log that said only `http-error` could not
+ * show that.
+ */
 async function fetchDocument(
   clientId: string,
-): Promise<{ client: ClientMetadata } | { reason: string }> {
+): Promise<
+  | { client: ClientMetadata }
+  | { refusal: Record<string, unknown> & { reason: string } }
+> {
   const result = await fetchBoundedJson(clientId, {
     maxBytes: MAX_DOCUMENT_BYTES,
     redirect: "error",
     timeoutMs: FETCH_TIMEOUT_MS,
   });
-  if (!result.ok) return { reason: result.reason };
+  if (!result.ok) {
+    const { ok: _, ...refusal } = result;
+    return { refusal };
+  }
   const client = parseDocument(clientId, result.body);
-  return client ? { client } : { reason: "invalid-document" };
+  return client ? { client } : { refusal: { reason: "invalid-document" } };
 }
 
 /**
@@ -228,7 +242,7 @@ export async function resolveClient(
       }
       logger.warn("oauth.client_fetch_rejected", {
         clientId,
-        reason: fetched.reason,
+        ...fetched.refusal,
       });
     } catch (error) {
       logger.warn("oauth.client_fetch_failed", {

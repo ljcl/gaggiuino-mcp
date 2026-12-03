@@ -245,6 +245,18 @@ describe("describeListenFailure", () => {
     expect(String(fields?.message)).toContain("Set PORT to 1024 or above");
   });
 
+  it("gives no low-port advice for a high port the system refused", () => {
+    // A raised ip_unprivileged_port_start, or a security policy, can refuse
+    // a port at 1024 or above. Telling the operator to move above 1024 then
+    // sends them nowhere.
+    const fields = describeListenFailure(listenError("EACCES"), ADDRESS);
+    expect(String(fields?.message)).toContain("PORT=8000: permission denied");
+    expect(String(fields?.message)).not.toContain("below 1024");
+    expect(String(fields?.message)).toContain(
+      "The operating system refused this port",
+    );
+  });
+
   it("points at HOST when the address is not this machine's", () => {
     const fields = describeListenFailure(listenError("EADDRNOTAVAIL"), {
       ...ADDRESS,

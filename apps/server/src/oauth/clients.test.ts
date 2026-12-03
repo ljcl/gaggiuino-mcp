@@ -57,6 +57,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * Resolve a client that must be refused, and return the
+ * `oauth.client_fetch_rejected` record that says why.
+ */
+async function rejection(
+  clientId: string,
+): Promise<Record<string, unknown> | undefined> {
+  const records: Array<Record<string, unknown>> = [];
+  vi.spyOn(console, "error").mockImplementation((line) => {
+    records.push(JSON.parse(String(line)));
+  });
+  setLogLevel("warn");
+  try {
+    expect(await resolveClient(clientId)).toBeUndefined();
+  } finally {
+    setLogLevel("silent");
+  }
+  return records.find((entry) => entry.event === "oauth.client_fetch_rejected");
+}
+
 describe("resolveClient", () => {
   it("accepts a self-referential document", async () => {
     const id = "https://example.com/client";
@@ -282,9 +302,26 @@ describe("resolveClient", () => {
             }),
         ),
       );
-      expect(await resolveClient(id)).toBeUndefined();
+      // Refused for its coding, not for its size: the body was never read.
+      expect(await rejection(id)).toMatchObject({
+        clientId: id,
+        encoding,
+        reason: "compressed",
+      });
     },
   );
+
+  it("logs the status of a document refused with an HTTP error", async () => {
+    // Anthropic's CDN has answered 403 to datacenter addresses. The status
+    // is what tells that apart from a document that is not there.
+    const id = "https://example.com/forbidden";
+    mockServer.use(http.get(id, () => HttpResponse.json({}, { status: 403 })));
+    expect(await rejection(id)).toMatchObject({
+      clientId: id,
+      reason: "http-error",
+      status: 403,
+    });
+  });
 
   it("refuses a valid document that arrives compressed, and logs why", async () => {
     // Small and valid once inflated, so only the coding refuses it. The log
@@ -311,19 +348,11 @@ describe("resolveClient", () => {
           ),
       ),
     );
-    const records: Array<Record<string, unknown>> = [];
-    vi.spyOn(console, "error").mockImplementation((line) => {
-      records.push(JSON.parse(String(line)));
+    expect(await rejection(id)).toMatchObject({
+      clientId: id,
+      encoding: "gzip",
+      reason: "compressed",
     });
-    setLogLevel("warn");
-    try {
-      expect(await resolveClient(id)).toBeUndefined();
-    } finally {
-      setLogLevel("silent");
-    }
-    expect(
-      records.find((entry) => entry.event === "oauth.client_fetch_rejected"),
-    ).toMatchObject({ clientId: id, reason: "compressed" });
   });
 
   it("refuses a document that is not JSON", async () => {

@@ -12,10 +12,12 @@ import {
   secretsMatch,
 } from "./mcpAuth";
 import {
+  delegatedSecurity,
   TEST_EXTERNAL_ISSUER,
   TEST_OAUTH_CONFIG,
   TEST_OAUTH_ENV,
   TEST_PASSPHRASE_HASH,
+  TEST_RS256_TOKEN,
 } from "./oauth/__fixtures__";
 import { PROTECTED_TOOLS } from "./oauth/scopeGate";
 import { signToken } from "./oauth/tokens";
@@ -232,37 +234,13 @@ describe("checkRequest — ordering", () => {
     // Origin or Host never makes this server call its IdP. Each test counts
     // the fetches the issuer makes.
 
-    /**
-     * A well-formed RS256 token, so verification gets past decoding to the key
-     * lookup — the step that fetches discovery and the JWKS.
-     */
-    const RS256_TOKEN = `${Buffer.from(
-      JSON.stringify({ alg: "RS256", kid: "k1", typ: "JWT" }),
-    ).toString("base64url")}.e30.c2ln`;
-
-    function delegated(
-      fetched: string[],
-      overrides: Partial<SecurityConfig> = {},
-    ): SecurityConfig {
-      const { oauth } = loadSecurityConfig(
-        { MCP_OAUTH_ISSUER: TEST_EXTERNAL_ISSUER, MCP_PUBLIC_URL: ISSUER },
-        {
-          fetchImpl: ((url: string) => {
-            fetched.push(String(url));
-            return Promise.reject(new Error("unreachable"));
-          }) as unknown as typeof fetch,
-        },
-      );
-      return { ...OPEN, ...overrides, oauth };
-    }
-
     it("calls the IdP for a request that passes Origin and Host", async () => {
       // The control. Without it the two tests below would pass for a token
       // that never reached the key lookup at all.
       const fetched: string[] = [];
       const outcome = await checkRequest(
-        request({ authorization: `Bearer ${RS256_TOKEN}` }),
-        delegated(fetched),
+        request({ authorization: `Bearer ${TEST_RS256_TOKEN}` }),
+        delegatedSecurity(fetched),
       );
       expect(outcome.reason).toBe("unknown-key");
       expect(fetched.length).toBeGreaterThan(0);
@@ -272,10 +250,10 @@ describe("checkRequest — ordering", () => {
       const fetched: string[] = [];
       const outcome = await checkRequest(
         request({
-          authorization: `Bearer ${RS256_TOKEN}`,
+          authorization: `Bearer ${TEST_RS256_TOKEN}`,
           origin: "https://evil.test",
         }),
-        delegated(fetched),
+        delegatedSecurity(fetched),
       );
       expect(outcome.reason).toBe("origin-not-allowed");
       expect(fetched).toEqual([]);
@@ -284,8 +262,11 @@ describe("checkRequest — ordering", () => {
     it("never calls the IdP for a request refused on Host", async () => {
       const fetched: string[] = [];
       const outcome = await checkRequest(
-        request({ authorization: `Bearer ${RS256_TOKEN}`, host: "evil.test" }),
-        delegated(fetched, { allowedHosts: ["gaggiuino.local:8000"] }),
+        request({
+          authorization: `Bearer ${TEST_RS256_TOKEN}`,
+          host: "evil.test",
+        }),
+        delegatedSecurity(fetched, { allowedHosts: ["gaggiuino.local:8000"] }),
       );
       expect(outcome.reason).toBe("host-not-allowed");
       expect(fetched).toEqual([]);
@@ -775,15 +756,18 @@ describe("describeSecurity", () => {
     expect(message).toContain("refuse every call");
   });
 
-  it("names every tool the scope gate protects", async () => {
-    // The list is prose, so nothing else keeps it complete. A new write tool
+  it("names exactly the tools the scope gate protects", async () => {
+    // The list is prose, so nothing else keeps it right. A new write tool
     // joins PROTECTED_TOOLS on its own, and this fails until the warning
-    // names it too.
+    // names it too. A tool that is renamed or removed fails it as well.
     const message = String(
       report(OPEN, "security.unauthenticated")?.fields.message,
     );
+    const listed = /that change the machine \(([^)]+)\)/
+      .exec(message)?.[1]
+      ?.split(", ");
     expect(PROTECTED_TOOLS.size).toBeGreaterThan(0);
-    for (const name of PROTECTED_TOOLS) expect(message).toContain(name);
+    expect(listed?.sort()).toEqual([...PROTECTED_TOOLS].sort());
   });
 
   it("says the removed shared secret is not an alternative", async () => {

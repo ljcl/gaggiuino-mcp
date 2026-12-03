@@ -208,9 +208,10 @@ any line that is not JSON.
 ### Securing the endpoint
 
 **Turn on OAuth before exposing this server beyond your LAN.** Every tunnel
-option below puts `/mcp` on the public internet, and without authentication
-anyone who learns the URL gets the full tool surface against a machine in your
-kitchen. The server prints a warning at startup while nothing is configured.
+option below puts `/mcp` on the public internet. Without authentication, anyone
+who learns the URL can read the machine's status, shot history, profiles and
+settings. The tools that change the machine stay disabled until OAuth is
+configured. The server prints a warning at startup while nothing is configured.
 
 Three variables, all required together:
 
@@ -460,7 +461,7 @@ a consent page that is never rendered.
 `MCP_PUBLIC_URL` is still required: it is what the token's audience is checked
 against.
 
-Four things have to be true on the identity provider, whatever the product:
+Five things have to be true on the identity provider, whatever the product:
 
 1. **S256 PKCE** advertised in `code_challenge_methods_supported`.
 2. **Discovery reachable from Anthropic's egress range**, `160.79.104.0/21`. A
@@ -473,6 +474,10 @@ Four things have to be true on the identity provider, whatever the product:
 4. **Redirect URI `https://claude.ai/api/mcp/auth_callback`**, plus
    port-agnostic `http://localhost/callback` and `http://127.0.0.1/callback` if
    you use Claude Code.
+5. **Discovery and JWKS served uncompressed** when the request asks for
+   `accept-encoding: identity`. This server refuses a compressed document
+   rather than inflate it. If a proxy in front of the identity provider
+   compresses anyway, the log says `oauth.issuer_document_compressed`.
 
 **Dynamic client registration is not required**, which is worth stating
 plainly because it changes the compatibility story: Claude accepts a
