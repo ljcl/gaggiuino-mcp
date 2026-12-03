@@ -354,8 +354,8 @@ Five things in `externalIssuer.ts` are load-bearing:
 The discovery and JWKS fetches go through `boundedFetch.ts`, so the issuer must
 send both documents uncompressed when the request asks for `identity`. A proxy
 that compresses them anyway gets them refused, and the log says
-`oauth.issuer_document_compressed`. The README lists this among what the
-identity provider must do.
+`oauth.issuer_document_compressed`. The README and `.env.example` both list
+this among what the identity provider must do.
 
 `MCP_OAUTH_SECRET` and `MCP_OAUTH_PASSPHRASE_HASH` alongside `MCP_OAUTH_ISSUER`
 are a **startup failure, not an ignored setting**. Both belong to the AS that no
