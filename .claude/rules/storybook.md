@@ -1,6 +1,6 @@
 ---
 paths:
-  - "**/*.stories.{ts,tsx}"
+  - "**/*.stories.tsx"
   - "**/*.mdx"
   - "apps/storybook/**"
   - "apps/storybook/.storybook/**"
@@ -8,6 +8,9 @@ paths:
   - "vitest.stories.config.ts"
   - "scripts/{story-shots,playwright-chromium}*.ts"
   - ".github/workflows/storybook.yml"
+not-loaded-for:
+  vitest.config.ts: "Named as the name the root config must not take. The files with that name are package configs, which this rule does not bind."
+  knip.config.ts: "Its entry guards a dependency in apps/storybook/package.json, which this rule loads for. Knip fails if the entry goes alone."
 ---
 
 # Storybook

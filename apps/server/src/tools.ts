@@ -324,6 +324,11 @@ const ProfileListOutput = z.object({
  * and `.max(110)` reject both rather than writing a profile that asks for 91 bar
  * at 910°C.
  *
+ * The "Editing a Profile" section of `data/prompts.yaml` advises values for
+ * these fields, and each range it states sits inside these bounds. When a
+ * bound moves, check that section too: advice that this schema rejects is
+ * worse than none.
+ *
  * The `.refine` below is enforced but **not advertised** — `z.toJSONSchema`
  * cannot represent it and drops it silently — so `target`'s own description has
  * to carry the rule.

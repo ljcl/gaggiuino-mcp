@@ -1,7 +1,9 @@
 ---
 paths:
-  - "apps/server/src/{prompts,guidance,skills,loader}*.ts"
+  - "apps/server/src/{prompts,guidance,skills,loader,server,index,profileShape}*.ts"
   - "apps/server/src/data/**"
+not-loaded-for:
+  errors.ts: "formatFieldIssues only lists the fields. The closing advice that this rule keeps apart is added in server.ts and prompts.ts, which it loads for."
 ---
 
 # MCP Prompts

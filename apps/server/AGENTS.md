@@ -9,6 +9,7 @@ because a file that loads on demand gives only its first 40,000 characters.
 Claude Code loads a topic file when it reads a file that matches the `paths`
 list of that topic file. Another agent must read the topic file itself:
 before you change a server file, read each topic file whose `paths` match it.
+`bun scripts/agent-notes.ts --for <file>` lists them.
 
 | Topic file | What it holds |
 | --- | --- |

@@ -1,8 +1,11 @@
 ---
 paths:
-  - "apps/server/src/{http,mcpAuth,boundedBody,index,config,health,logging,server,modern,mcpTestClient,version}*.ts"
+  - "apps/server/src/{http,mcpAuth,boundedBody,index,config,health,logging,server,modern,mcpTestClient,version,tools}*.ts"
   - "apps/server/src/oauth/authServer.ts"
   - "scripts/test-auth.sh"
+not-loaded-for:
+  test-setup.ts: "It relies on the lazy log level, which logging.ts owns, and on the coverage exclusion, which vitest.config.ts owns."
+  client.ts: "Its own docblocks give both reasons: liveness is observed, not probed, and the versions come from the settings aggregate."
 ---
 
 # The HTTP surface

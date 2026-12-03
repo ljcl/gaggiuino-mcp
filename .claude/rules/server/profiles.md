@@ -1,6 +1,6 @@
 ---
 paths:
-  - "apps/server/src/{profileCatalog,profileDefinition,profileShape,profiles,confirmation,client,tools}*.ts"
+  - "apps/server/src/{profileCatalog,profileDefinition,profileShape,profiles,confirmation,client,tools,errors}*.ts"
   - "apps/server/src/data/profiles*"
 ---
 

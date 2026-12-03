@@ -3,6 +3,10 @@ paths:
   - "apps/server/src/__fixtures__/**"
   - "apps/server/src/fakeMachine.test.ts"
   - "scripts/fake-machine*.ts"
+not-loaded-for:
+  hash-passphrase.ts: "Named as the one file the image copies from apps/server/scripts/. The rule binds the Dockerfile, not the script."
+  generate-schemas.ts: "Named as a neighbour in apps/server/scripts/. Nothing here binds it."
+  test-setup.ts: "Named as a file the image leaves out. The rule binds .dockerignore, not the file."
 ---
 
 # Running without the machine

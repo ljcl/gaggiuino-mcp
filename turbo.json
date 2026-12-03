@@ -51,24 +51,35 @@
   },
   "tasks": {
     "topo": {
-      "dependsOn": ["^topo"]
+      "dependsOn": ["^topo"],
+      "inputs": ["$TURBO_DEFAULT$", "!AGENTS.md", "!CLAUDE.md"]
     },
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"],
-      "inputs": ["$TURBO_DEFAULT$", "!**/*.stories.{ts,tsx,mdx}"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/*.stories.{ts,tsx,mdx}",
+        "!AGENTS.md",
+        "!CLAUDE.md"
+      ],
       "env": ["INPUT"]
     },
-    "build:storybook": {},
+    "build:storybook": {
+      "inputs": ["$TURBO_DEFAULT$", "!AGENTS.md", "!CLAUDE.md"]
+    },
     "test": {
-      "dependsOn": ["topo", "^build"]
+      "dependsOn": ["topo", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "!AGENTS.md", "!CLAUDE.md"]
     },
     "test:coverage": {
       "dependsOn": ["topo", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "!AGENTS.md", "!CLAUDE.md"],
       "outputs": ["coverage/**"]
     },
     "typecheck": {
-      "dependsOn": ["topo"]
+      "dependsOn": ["topo"],
+      "inputs": ["$TURBO_DEFAULT$", "!AGENTS.md", "!CLAUDE.md"]
     },
     "//#lint": {
       "inputs": [

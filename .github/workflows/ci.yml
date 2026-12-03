@@ -107,14 +107,16 @@ jobs:
           retention-days: 30
           overwrite: true
 
-      # Bundle size budget for the MCP App. The build is requested explicitly
+      # Bundle size budget for the MCP App, and the agent-notes checks
+      # (scripts/agent-notes.ts): their sizes, and every way a note can fail
+      # to load where it should. The build is requested explicitly
       # because the PR path above runs `--affected`, which legitimately skips
       # shot-graph on a PR that does not touch it — and a size gate that
       # silently no-ops is not a gate. It is a turbo cache hit in that case.
       # --strict therefore makes a missing artifact an error rather than a
       # notice. Run outside turbo so the markdown reaches the job summary
       # without a task-name prefix on every line.
-      - name: Bundle size
+      - name: Bundle and agent-notes budgets
         run: |
           set -o pipefail
           bun run turbo run build --filter=@gaggiuino/shot-graph

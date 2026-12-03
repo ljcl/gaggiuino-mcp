@@ -2,6 +2,7 @@
 paths:
   - "apps/server/src/oauth/**"
   - "apps/server/src/mcpAuth*.ts"
+  - "apps/server/src/{http,server,tools}*.ts"
   - "apps/server/scripts/hash-passphrase.ts"
 ---
 

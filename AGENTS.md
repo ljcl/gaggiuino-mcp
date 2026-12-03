@@ -9,15 +9,17 @@ are in the `AGENTS.md` file of that package. The records for a topic whose
 files share folders with other files are in `.claude/rules/`. Before you
 change a file, read the file that this table names for it.
 
-| Before you change a file in | Read |
+| Before you change | Read |
 | --- | --- |
-| `apps/server/` | [`apps/server/AGENTS.md`](apps/server/AGENTS.md), and the topic files that it names |
-| `docs/upstream/` | [`.claude/rules/server/upstream.md`](.claude/rules/server/upstream.md) |
-| `scripts/fake-machine.ts` | [`.claude/rules/server/fake-machine.md`](.claude/rules/server/fake-machine.md) |
-| `packages/shot-graph/` | [`packages/shot-graph/AGENTS.md`](packages/shot-graph/AGENTS.md) |
-| `packages/ui/` | [`packages/ui/AGENTS.md`](packages/ui/AGENTS.md) |
-| `packages/design-system/` | [`packages/design-system/AGENTS.md`](packages/design-system/AGENTS.md) |
-| `apps/storybook/`, or a story or an MDX page in any package | [`.claude/rules/storybook.md`](.claude/rules/storybook.md) |
+| a file in `apps/server/` | [`apps/server/AGENTS.md`](apps/server/AGENTS.md), and the topic files that it names |
+| a file in `docs/upstream/` | [`.claude/rules/server/upstream.md`](.claude/rules/server/upstream.md) |
+| `scripts/fake-machine.ts` or `scripts/fake-machine.test.ts` | [`.claude/rules/server/fake-machine.md`](.claude/rules/server/fake-machine.md) |
+| `scripts/test-auth.sh` | [`.claude/rules/server/http.md`](.claude/rules/server/http.md) |
+| a file in `packages/shot-graph/` | [`packages/shot-graph/AGENTS.md`](packages/shot-graph/AGENTS.md) |
+| a file in `packages/ui/` | [`packages/ui/AGENTS.md`](packages/ui/AGENTS.md), and the two sections of [`packages/shot-graph/AGENTS.md`](packages/shot-graph/AGENTS.md) that it names |
+| a file in `packages/design-system/` | [`packages/design-system/AGENTS.md`](packages/design-system/AGENTS.md) |
+| a file in `apps/storybook/`, or a story (`**/*.stories.tsx`) or an MDX page (`**/*.mdx`) in any package | [`.claude/rules/storybook.md`](.claude/rules/storybook.md) |
+| `vitest.stories.config.ts`, `scripts/story-shots*.ts`, `scripts/playwright-chromium.ts` or `.github/workflows/storybook.yml` | [`.claude/rules/storybook.md`](.claude/rules/storybook.md) |
 
 Claude Code loads these files by itself, but only on demand:
 
@@ -31,10 +33,13 @@ Claude Code loads these files by itself, but only on demand:
   its `paths` list.
 - A file that loads on demand gives only its first 40,000 characters on a 200K
   context window. `bun run size` keeps each one under that limit, and this
-  file under its own budget.
+  file under its own budget. It also fails when a note does not load where it
+  should. "Bundle size budget" lists the checks.
 
 Other agents load none of these files, so follow the table. A quoted section
 name with no file named is in the same file or in this one.
+`bun scripts/agent-notes.ts --for <file>` lists the notes that Claude Code
+loads for one file.
 
 ## Architecture
 
@@ -361,6 +366,15 @@ import the module until shot-graph has been built. Without the dependency,
 `turbo run test build` is free to start `test` first and fail on a clean
 checkout.
 
+Every cached package task, `topo` included, leaves `AGENTS.md` and `CLAUDE.md`
+out of its inputs. A package's notes sit in its folder, so without that a notes
+edit moves the hash of every task in the package, and through `topo` and
+`^build` every task after it. One line added to
+`packages/design-system/AGENTS.md` moved all twenty package task hashes. With
+the excludes it moves none. `--affected` still schedules those tasks, because it
+picks packages by the files that changed, but a warm cache answers them.
+`scripts/agent-notes.ts` fails a cached task that drops the excludes.
+
 Biome runs as a root task (`//#lint`) — fast enough not to need decomposing.
 Knip runs as a root task (`//#knip`) too: it is a whole-graph dead-code
 analyzer, not something that decomposes per-package. `.github/workflows/ci.yml` runs knip as
@@ -541,7 +555,7 @@ a weekly schedule. `test` and `stories` run side by side, and `check` reports bo
   run `turbo run test typecheck build --affected` against the PR's base commit
   (`TURBO_SCM_BASE`), then knip unscoped, plus `turbo boundaries`; pushes to `main` run the same
   tasks unscoped (full check). Both continue with `bun run test:scripts`,
-  `turbo run test:coverage`, an upload of the coverage reports, the bundle size budget, and an
+  `turbo run test:coverage`, an upload of the coverage reports, the bundle and agent-notes budgets, and an
   informational knip JSON summary into the job summary.
 - **`stories`** — the setup action, Playwright Chromium setup, `turbo run test:stories:coverage`,
   and an upload of its coverage report.
@@ -684,14 +698,30 @@ bundle in a browser: Storybook does not build with `mcpAppConfig`.
 Why recharts is not being replaced, with the measured per-dependency split, is recorded in
 `docs/plans/2026-07-27-shot-graph-bundle-budget.md`.
 
-The same script measures the agent notes. The root `AGENTS.md` loads in
-every session, so it has a budget like the bundle's. Each file that Claude Code
-loads on demand, a nested `AGENTS.md` or a file in `.claude/rules/`, must stay
-under 40,000 characters, because past that limit Claude Code gives only the
-start of the file. The script also fails when a nested `AGENTS.md` has no
-`CLAUDE.md` link to it, or when a pattern in the `paths` of a rule matches no
-tracked file. Either fault stops a file from loading, and nothing else reports
-it.
+The same script checks the agent notes, through `scripts/agent-notes.ts`,
+which also runs alone. The root `AGENTS.md` loads in every session, so it has a
+budget like the bundle's. Each file that Claude Code loads on demand, a nested
+`AGENTS.md` or a file in `.claude/rules/`, must stay under 40,000 characters,
+because past that limit Claude Code gives only the start of the file. The other
+checks each find a note that does not load where it should. Nothing else
+reports that fault, because the agent works on without the record. The script
+fails when:
+
+- a nested `AGENTS.md` has no `CLAUDE.md` link to it;
+- the frontmatter of a rule does not parse, or has no `paths`, so Claude Code
+  loads the rule into every session. `paths` may be a list or a comma-separated
+  string, the two forms Claude Code accepts;
+- a pattern in `paths`, or one alternative of a brace group in it, matches no
+  file;
+- a rule names a source file in backticks, and its `paths` do not load the rule
+  for that file. A record that binds a file must load for it. When a mention
+  binds nothing in the file, the rule lists it under `not-loaded-for` in its
+  frontmatter, with the reason. Claude Code reads only `paths` and strips the
+  frontmatter, so the reason costs no context;
+- a note loads for a file, and no row of the index at the top of this file
+  leads to the note for that file;
+- a cached turbo task, or a workflow path filter, counts the notes files (see
+  "Turborepo").
 
 ### Required status checks
 
