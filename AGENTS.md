@@ -506,14 +506,15 @@ case fails without its limit.
 **Four tools print the events, and all four read them off the phase
 breakdown.** `get_shot_data` and `view_shot_graph` list each event under its
 phase. `get_latest_shot_id` and `list_recent_shots` print the same sentence
-with its phase, through `shotEvents` in `analysis.ts`. `get_latest_shot_id` says it is
-the only call needed for "how was my last shot", so a collapse has to reach
-its answer. No tool runs the detector outside the breakdown. So a profile
-that names no phases reports no events on any tool, and no tool sends the model
-to a breakdown that cannot show the event it named. The chart follows the same
-rule and draws no band for such a profile. The events are in the text
-only. A structured `events` field would change the output schema of both
-tools and re-key their permission grants.
+with its phase, through `shotEvents` in `analysis.ts`. `get_latest_shot_id`
+says it is the only call needed for "how was my last shot", so a collapse has
+to reach its answer. No tool runs the detector outside the breakdown. So a
+profile that names no phases reports no events on any tool, and no tool sends
+the model to a breakdown that cannot show the event it named. The chart follows
+the same rule and draws no band for such a profile. The events are in the text
+only. A structured `events` field would change the output schema of
+`get_latest_shot_id` and `list_recent_shots` and re-key their permission
+grants.
 
 `SCALE_BY_10` and `normalizeValue` live in `@gaggiuino/shot-graph/scaling`,
 which the chart imports too (see "Data Format").
@@ -642,10 +643,11 @@ cannot catch every false start. `londiniumShot32` steps to 5.0 g at 0.8 s, at
 
 "First drip agrees with the chart" in `analysis.test.ts` runs both sides over
 the two captures and both tare shapes, and fails when either side stops calling
-the shared function. The `timeToFirstDripSec` description says the scale "first
-read above 0.5 g", and `prompts.yaml` says the weight "first exceeds 0.5g".
-Neither changed. The description is a grant key for three tools, and a
-`prompts.yaml` edit moves the skill digest.
+the shared function. The `timeToFirstDripSec` description still says the
+scale "first read above 0.5 g". It is a grant key for three tools, so the
+rewording waits for a release that re-keys them on purpose. `prompts.yaml` says
+the rule as it runs: the weight "last rose above 0.5g". That edit moved the
+skill digest, in a release that moved it already.
 
 ### The machine owns what exists; the YAML owns what it means
 
@@ -2947,10 +2949,11 @@ Five things are load-bearing.
   This is one of two exceptions to "expected failures are results, not
   exceptions", and the only exception to "`handleToolCall` is the only dispatch
   point". The other exception to the first rule is an unknown tool name, which
-  is a `-32602`. This one is a protocol fact rather than a style choice: a `200` carrying `isError: true`
-  produces **no auth prompt at all** — Claude passes the text to the model as a
-  tool result and moves on. Turning the 401 or the 403 back into an `isError`
-  would be correct by house style and would silently break the connector.
+  is a `-32602`. This one is a protocol fact rather than a style choice: a `200`
+  carrying `isError: true` produces **no auth prompt at all** — Claude passes
+  the text to the model as a tool result and moves on. Turning the 401 or the
+  403 back into an `isError` would be correct by house style and would silently
+  break the connector.
 - **The scope gate therefore lives in `handleMcp`, before `mcp.fetch`.** Once a
   tool handler is running its return value is already destined to be wrapped in
   a `200`. The protected set is *derived* from the annotations, so a new write
