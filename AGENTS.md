@@ -270,9 +270,9 @@ Each unreachable result starts the window again. Any HTTP answer ends it, so
 5xx, 408 and 429 keep their retries, and a non-JSON 200 or an HTTP error can
 never start it. Nor can a call whose headers arrived and whose body then broke
 off: that is still a retried network failure, but something answered. A cache
-hit does not touch it. Only a call that may retry starts
-the window: a write with `maxAttempts: 1` does not, because the check after a
-failed write needs its full ladder. The call still makes a real attempt and
+hit does not touch it. Only a call that may retry starts the window: a write
+with `maxAttempts: 1` does not, because the check after a failed write needs
+its full ladder. The call still makes a real attempt and
 does not answer from memory. A memo would refuse a machine the user switched on
 inside the window, and `/health` would report something nobody observed.
 There is deliberately no shorter timer on that one attempt. A machine that is
@@ -721,11 +721,11 @@ it is deliberate at four independent points, and no two of them fail together:
   an edit starts and the wrong base is the harm. The one exception is a copy it
   cannot see: when an entry it could not read may share the name, it answers
   with the copy it can read and a note. That is safe because the edit cannot be
-  uploaded: `upload_profile` refuses while the list holds that entry. `upload_profile` closes the
-  other end: it refuses a name the machine already holds (the cached list,
-  which `createProfile` evicts after every attempt, reads in flight included,
-  and failing closed when the list cannot be read), which also turns a blind
-  retry after an ambiguous
+  uploaded: `upload_profile` refuses while the list holds that entry.
+  `upload_profile` closes the other end: it refuses a name the machine already
+  holds (the cached list, which `createProfile` evicts after every attempt,
+  reads in flight included, and failing closed when the list cannot be read),
+  which also turns a blind retry after an ambiguous
   upload failure into a refusal instead of a second copy. The lookup sees only
   the entries it can read, so all three writes refuse while the list holds one
   it cannot (see "One entry the server cannot read does not hide the rest").
@@ -2687,9 +2687,10 @@ Five things about the gate are load-bearing:
   a challenge it cannot answer. That includes the Host refusal: an allowed
   origin, and under `MCP_ALLOWED_ORIGINS=*` any origin, can read that its Host
   was refused. It learns nothing more, and the request is still refused. An
-  origin off the allowlist still gets no headers, so its 403 stays unreadable. `handlePreflight` answers `OPTIONS` — an
-  unanswered preflight is a 405 and a dead browser client — and allows `POST`
-  only, since `GET` and `DELETE` always answer 405.
+  origin off the allowlist still gets no headers, so its 403 stays unreadable.
+  `handlePreflight` answers `OPTIONS` — an unanswered preflight is a 405 and a
+  dead browser client — and allows `POST` only, since `GET` and `DELETE`
+  always answer 405.
   `Access-Control-Expose-Headers: WWW-Authenticate` is mandatory. It is not
   CORS-safelisted, and it carries the 401's metadata pointer and the 403's
   scope step-up, so a page that cannot read it cannot authenticate. The list
