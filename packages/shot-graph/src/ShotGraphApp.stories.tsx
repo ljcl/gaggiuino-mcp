@@ -367,6 +367,39 @@ export const ToolCancelled: Story = {
 };
 
 /**
+ * The host cancelled the call while the card was in fullscreen. The notice is
+ * final, so it keeps the card and its fullscreen toggle: without the toggle,
+ * the user has no way out of fullscreen.
+ */
+export const CancelledInFullscreen: Story = {
+  ...hosted({
+    hostContext: {
+      availableDisplayModes: ["inline", "fullscreen"],
+      displayMode: "fullscreen",
+    },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await canvas.findByText("Waiting for shot data…");
+
+    fake.cancelTool();
+    await waitFor(() =>
+      expect(canvas.getByRole("status")).toHaveTextContent(
+        "The tool call was cancelled, so there is no shot to show.",
+      ),
+    );
+    const exit = canvas.getByRole("button", { name: "Exit fullscreen" });
+    await expect(exit).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(exit);
+    await expect(fake.spies.requestDisplayMode).toHaveBeenLastCalledWith({
+      mode: "inline",
+    });
+  },
+};
+
+/**
  * A cancel that arrives after the arguments changes nothing. The app already
  * has the shot id, and it fetches the shot itself.
  */
@@ -862,6 +895,45 @@ export const DismissBeforeTheHostAnswers: Story = {
     );
     await settle();
     await expect(fake.spies.sendMessage).not.toHaveBeenCalled();
+  },
+};
+
+/**
+ * The user switches to the pressure-against-flow view while "Compare
+ * previous" waits on the machine. The context the app sends before its
+ * message describes the view on screen when the shot arrives, not the view
+ * the user clicked in. The debounce window never closes, so the one update is
+ * the app's own send for the message.
+ */
+export const SwitchViewDuringCompare: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  args: { contextDebounceMs: UNREACHED_WINDOW_MS },
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    await userEvent.click(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    const previous = await fake.nextToolCall("get_previous_shot_json");
+
+    await userEvent.click(
+      canvas.getByRole("button", { name: "Show pressure against flow" }),
+    );
+    await canvas.findByRole("button", {
+      name: "Show pressure and flow over time",
+    });
+
+    previous.resolve(jsonResult(londiniumShot32));
+    await waitFor(() => expect(fake.spies.sendMessage).toHaveBeenCalledOnce());
+    const updates = contextUpdates(fake);
+    await expect(updates).toHaveLength(1);
+    await expect(updates[0]).toContain(COMPARISON_CONTEXT);
+    await expect(updates[0]).toContain(
+      "switched to its pressure-against-flow view",
+    );
   },
 };
 

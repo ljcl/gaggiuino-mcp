@@ -1265,7 +1265,10 @@ The `view_shot_graph` tool renders an interactive Recharts chart in MCP-compatib
   the message has gone.
   `flush` records what it sent, so the sync does not send it again, and it
   never rejects, so a refused update does not stop the message.
-  `CompareWaitsForContext` holds the host's answer and pins the order.
+  `CompareWaitsForContext` holds the host's answer and pins the order. The
+  summary describes the view on screen when the shot arrives, not when the
+  user clicked: the lookup can take seconds, and the user can switch the view
+  meanwhile. `SwitchViewDuringCompare` pins it.
 - Fits the window in fullscreen. `AppShell`'s card is then one viewport tall
   and a flex column, and both views take the height the header leaves. The
   chart's ratio is CSS `aspect-ratio`, not recharts' `aspect`: `aspect` sizes
@@ -1529,8 +1532,9 @@ Four rules the shell exists to enforce:
     neither its context nor its message.
   - The wait for tool input ends when the host cancels the call or sends
     arguments `parseToolInput` refuses (`toolInputEnd`). Both end in a final
-    notice with no Retry: with no shot id there is nothing to fetch. Input the
-    app can render wins over a later cancel or bad payload.
+    notice with no Retry: with no shot id there is nothing to fetch. Both
+    notices keep the card and its fullscreen toggle, like the error views.
+    Input the app can render wins over a later cancel or bad payload.
   - A server call the host never answers ends 60 s after it was sent. It lands
     in the error state with Retry, like any transport fault. ext-apps'
     `callServerTool` restarts its timeout on every progress notification, so

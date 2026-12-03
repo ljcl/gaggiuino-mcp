@@ -207,6 +207,11 @@ function AppContent({
     DEFAULT_HIDDEN_SERIES,
   );
   const [viewMode, setViewMode] = useState<ViewMode>("timeline");
+  // The view on screen now. "Compare previous" reads it when the shot
+  // arrives, not when the user clicked. The lookup can take seconds, and the
+  // user can switch the view or hide a series while it runs.
+  const onScreen = useRef({ hiddenSeries, viewMode });
+  onScreen.current = { hiddenSeries, viewMode };
 
   const primaryShot = primary.data;
   const comparisonShot = comparisonDismissed
@@ -286,8 +291,8 @@ function AppContent({
           comparisonAnnotations: extractAnnotations(shot),
           comparisonMeta: extractMeta(shot),
         },
-        hiddenSeries,
-        viewMode,
+        onScreen.current.hiddenSeries,
+        onScreen.current.viewMode,
       ),
     );
     // The user dismissed the comparison, or the chart went, while the host
@@ -304,7 +309,7 @@ function AppContent({
         role: "user",
       })
       .catch(() => {});
-  }, [app, view, hiddenSeries, viewMode, flushContext]);
+  }, [app, view, flushContext]);
 
   const handleDismissCompare = useCallback(() => {
     compareRequest.current += 1;
@@ -542,14 +547,24 @@ function RenderFailure({
 }
 
 /**
- * Full-bleed message for the states before the chart can exist at all. It is
- * one live region, so a screen reader hears the wait end.
+ * A message for the states before the chart can exist at all. It is one live
+ * region, so a screen reader hears the wait end. On its own it pads itself.
+ * In a card, `AppShell` gives the padding.
  */
-function Notice({ children }: { children: ReactNode }) {
+function Notice({
+  children,
+  inCard = false,
+}: {
+  children: ReactNode;
+  inCard?: boolean;
+}) {
   return (
     <div
       role="status"
-      style={{ color: "var(--color-text-secondary)", padding: "24px" }}
+      style={{
+        color: "var(--color-text-secondary)",
+        padding: inCard ? 0 : "24px",
+      }}
     >
       {children}
     </div>
@@ -614,14 +629,17 @@ export function ShotGraphApp({
   if (!app) return <Notice>Connecting…</Notice>;
   if (!toolInput) {
     // Nothing can be retried here: with no shot id there is nothing to fetch.
+    // Both ends are final, so both keep the card and its fullscreen toggle.
     if (toolInputEnd?.kind === "cancelled") {
       return (
-        <Notice>
-          The tool call was cancelled, so there is no shot to show.
-          {toolInputEnd.reason && (
-            <> The host gave this reason: {toolInputEnd.reason}</>
-          )}
-        </Notice>
+        <AppShell {...shell}>
+          <Notice inCard>
+            The tool call was cancelled, so there is no shot to show.
+            {toolInputEnd.reason && (
+              <> The host gave this reason: {toolInputEnd.reason}</>
+            )}
+          </Notice>
+        </AppShell>
       );
     }
     if (toolInputEnd?.kind === "invalid") {
