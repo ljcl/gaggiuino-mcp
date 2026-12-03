@@ -1900,6 +1900,10 @@ Where an assertion lives depends on what it needs, not on which package it is in
   `@gaggiuino/design-system/color` — would pick the package by what is convenient
   rather than by what the assertion needs, which is the one thing this section says not to do.
 
+- **What a build config does to the bundle** runs under a plain `vitest run` in
+  `packages/vite-config`. `mcp-app.test.ts` runs real Vite builds of ext-apps in Node and
+  checks what lands in the chunk. It needs no DOM, and it has no coverage script.
+
 - **What a root dev script prints at the terminal** is tested on a real `bun` process, with
   `bun run test:scripts` (`vitest.scripts.config.ts`, `scripts/*.test.ts`). A stack trace and
   an exit status exist only at the process boundary, and root `scripts/` is in no workspace.
@@ -2398,7 +2402,13 @@ this app never runs. `extAppsZodShim` in `packages/vite-config/mcp-app.ts` sends
 import to `toJSONSchema` alone (#255). `mcp-app.test.ts` builds the real ext-apps. It checks
 that the locales stay out and the conversion still works, and it fails when ext-apps stops
 importing zod dynamically, which is when the shim can go. If the shim stops matching, the
-bundle grows by ~290 kB and the budget fails.
+bundle grows by ~290 kB and the budget fails. The test builds both ext-apps entries, the main
+one and the `/react` one the shot graph imports, because each carries its own copy of the
+import. It builds them from `packages/vite-config`'s own ext-apps pin, so that pin must move
+with the ones in `packages/shot-graph` and `packages/ui`. Nothing checks that. In vite-config
+ext-apps is a development dependency, and in the other two a production one. Dependabot
+groups the two types apart, so one bump may not move all three. No test runs the shimmed
+bundle in a browser: Storybook does not build with `mcpAppConfig`.
 
 Why recharts is not being replaced, with the measured per-dependency split, is recorded in
 `docs/plans/2026-07-27-shot-graph-bundle-budget.md`.

@@ -22,6 +22,18 @@ const ENTRY = join(import.meta.dirname, "entry.js");
 
 const APP_ENTRY = 'export { App } from "@modelcontextprotocol/ext-apps";';
 
+/**
+ * The entry the shot graph imports. It is a separate bundle in ext-apps, with
+ * its own copy of the dynamic import, so the shim has to match it too.
+ */
+const REACT_ENTRY =
+  'export { useApp } from "@modelcontextprotocol/ext-apps/react";';
+
+const ENTRIES = [
+  ["ext-apps", APP_ENTRY],
+  ["ext-apps/react", REACT_ENTRY],
+] as const;
+
 /** Builds `code` into one ES chunk, with dynamic imports inlined as the single-file build does. */
 async function bundle(
   code: string,
@@ -74,17 +86,23 @@ function foreignLocales(chunk: Rolldown.OutputChunk): string[] {
 // Each test runs a real Vite build: about half a second alone, and several
 // seconds on a loaded runner, past vitest's 5 s default.
 describe("extAppsZodShim", { timeout: 30_000 }, () => {
-  it("is needed: without it, ext-apps inlines every zod locale", async () => {
-    // If this fails, ext-apps no longer imports zod dynamically, and the shim
-    // can go.
-    const chunk = await bundle(APP_ENTRY, []);
-    expect(foreignLocales(chunk).length).toBeGreaterThan(40);
-  });
+  it.each(ENTRIES)(
+    "is needed: without it, %s inlines every zod locale",
+    async (_name, entry) => {
+      // If this fails, ext-apps no longer imports zod dynamically, and the
+      // shim can go.
+      const chunk = await bundle(entry, []);
+      expect(foreignLocales(chunk).length).toBeGreaterThan(40);
+    },
+  );
 
-  it("keeps every locale but English out of the bundle", async () => {
-    const chunk = await bundle(APP_ENTRY, [extAppsZodShim()]);
-    expect(foreignLocales(chunk)).toEqual([]);
-  });
+  it.each(ENTRIES)(
+    "keeps every locale but English out of the %s bundle",
+    async (_name, entry) => {
+      const chunk = await bundle(entry, [extAppsZodShim()]);
+      expect(foreignLocales(chunk)).toEqual([]);
+    },
+  );
 
   it("still converts the schema of a tool the app registers", async () => {
     const built = await run<{ App: typeof App }>(
