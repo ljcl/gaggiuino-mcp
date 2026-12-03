@@ -343,6 +343,10 @@ export const ToolInputArrivesLater: Story = {
 /**
  * The host cancelled the tool call before it sent the arguments. The app stops
  * waiting and says so. It has no shot id, so there is nothing to retry.
+ *
+ * The cancel changes the text of the live region that said it was waiting. A
+ * new region added with the text already in it may go unannounced, so the
+ * story checks that the node is the same one.
  */
 export const ToolCancelled: Story = {
   ...hosted({ tools: SERVER_TOOLS }),
@@ -354,6 +358,7 @@ export const ToolCancelled: Story = {
         "Waiting for shot data…",
       ),
     );
+    const waiting = canvas.getByRole("status");
 
     fake.cancelTool("user action");
     await waitFor(() =>
@@ -361,15 +366,16 @@ export const ToolCancelled: Story = {
         "The tool call was cancelled, so there is no shot to show. The host gave this reason: user action",
       ),
     );
+    await expect(canvas.getByRole("status")).toBe(waiting);
     await expect(canvas.queryByRole("button")).toBeNull();
     await expect(fake.spies.callServerTool).not.toHaveBeenCalled();
   },
 };
 
 /**
- * The host cancelled the call while the card was in fullscreen. The notice is
- * final, so it keeps the card and its fullscreen toggle: without the toggle,
- * the user has no way out of fullscreen.
+ * The host cancelled the call while the card was in fullscreen. The wait and
+ * the notice that ends it keep the card and its fullscreen toggle: without the
+ * toggle, the user has no way out of fullscreen.
  */
 export const CancelledInFullscreen: Story = {
   ...hosted({
@@ -383,6 +389,9 @@ export const CancelledInFullscreen: Story = {
     const fake = fakeOf(loaded);
     const canvas = within(canvasElement);
     await canvas.findByText("Waiting for shot data…");
+    await expect(
+      await canvas.findByRole("button", { name: "Exit fullscreen" }),
+    ).toBeVisible();
 
     fake.cancelTool();
     await waitFor(() =>

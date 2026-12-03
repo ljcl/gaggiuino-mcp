@@ -20,6 +20,7 @@ import {
   type ShellHostContext,
   Skeleton,
   ToolbarButton,
+  type ToolInputEnd,
   type UseHostRootOptions,
   useDisplayMode,
   useFocusHandoff,
@@ -566,28 +567,35 @@ function RenderFailure({
 }
 
 /**
- * A message for the states before the chart can exist at all. It is one live
- * region, so a screen reader hears the wait end. On its own it pads itself.
- * In a card, `AppShell` gives the padding.
+ * The message for the states before the chart can exist at all: connecting,
+ * a failed connection, waiting, and a cancelled call. It is a live region.
+ * Each of those states renders it at the same place in one `AppShell`, so
+ * React keeps the one node and changes only its text. A screen reader
+ * announces that change. It does not reliably announce a live region that is
+ * added with its text already in it, so a new node for the cancel could go
+ * unheard.
  */
-function Notice({
-  children,
-  inCard = false,
-}: {
-  children: ReactNode;
-  inCard?: boolean;
-}) {
+function Notice({ children }: { children: ReactNode }) {
   return (
-    <div
-      role="status"
-      style={{
-        color: "var(--color-text-secondary)",
-        padding: inCard ? 0 : "24px",
-      }}
-    >
+    <div role="status" style={{ color: "var(--color-text-secondary)" }}>
       {children}
     </div>
   );
+}
+
+/** The text of the `Notice` that stands in for the chart before it exists. */
+function noticeText(
+  connectError: Error | null,
+  app: McpApp | null,
+  end: ToolInputEnd | null,
+): string {
+  if (connectError) return `Connection error: ${connectError.message}`;
+  if (!app) return "Connecting…";
+  if (end?.kind !== "cancelled") return "Waiting for shot data…";
+  const cancelled = "The tool call was cancelled, so there is no shot to show.";
+  return end.reason
+    ? `${cancelled} The host gave this reason: ${end.reason}`
+    : cancelled;
 }
 
 export interface ShotGraphAppProps {
@@ -649,25 +657,12 @@ export function ShotGraphApp({
     safeAreaInsets: hostContext.safeAreaInsets,
   };
 
-  if (connectError)
-    return <Notice>Connection error: {connectError.message}</Notice>;
-  if (!app) return <Notice>Connecting…</Notice>;
-  if (!toolInput) {
-    // Nothing can be retried here: with no shot id there is nothing to fetch.
-    // Both ends are final, so both keep the card and its fullscreen toggle.
-    if (toolInputEnd?.kind === "cancelled") {
-      return (
-        <AppShell {...shell}>
-          <Notice inCard>
-            The tool call was cancelled, so there is no shot to show.
-            {toolInputEnd.reason && (
-              <> The host gave this reason: {toolInputEnd.reason}</>
-            )}
-          </Notice>
-        </AppShell>
-      );
-    }
+  // Every state before the chart keeps the card and its fullscreen toggle.
+  // Nothing here can be retried: with no shot id there is nothing to fetch.
+  if (connectError || !app || !toolInput) {
     if (toolInputEnd?.kind === "invalid") {
+      // `role="alert"` is announced when it is added, so this one can replace
+      // the notice.
       return (
         <AppShell {...shell}>
           <ErrorState
@@ -677,7 +672,11 @@ export function ShotGraphApp({
         </AppShell>
       );
     }
-    return <Notice>Waiting for shot data…</Notice>;
+    return (
+      <AppShell {...shell}>
+        <Notice>{noticeText(connectError, app, toolInputEnd)}</Notice>
+      </AppShell>
+    );
   }
 
   // The key is the input. New arguments from the host mount the chart from

@@ -1538,6 +1538,13 @@ Four rules the shell exists to enforce:
     notice with no Retry: with no shot id there is nothing to fetch. Both
     notices keep the card and its fullscreen toggle, like the error views.
     Input the app can render wins over a later cancel or bad payload.
+  - Connecting, waiting and the cancel are one `role="status"` node, at one
+    place in one `AppShell`. React changes only its text. A screen reader
+    announces a change to a live region's text, but not reliably a region
+    that is added with its text already in it, so a new node could hide the
+    cancel. `ToolCancelled` checks that the node is the same one. Refused
+    arguments show `ErrorState` instead, and its `role="alert"` is announced
+    when it is added.
   - A server call the host never answers ends 60 s after it was sent. It lands
     in the error state with Retry, like any transport fault. ext-apps'
     `callServerTool` restarts its timeout on every progress notification, so
@@ -1615,12 +1622,12 @@ The rules:
 
 - **Focus never falls to `<body>` in the compare flow, or across the error
   boundary.** Each step removes the button the user pressed. `useFocusHandoff`
-  moves focus to the control that replaced it. That is "Dismiss comparison" when a comparison arrives, and the
-  compare button after a dismissal or a banner Retry. When the compare fails,
-  it is the banner's Retry, or the banner itself when the failure is final
-  (`ErrorState` takes `tabIndex={-1}` for this). "Compare #N" and "Dismiss
-  comparison" hand focus to each other the same way for a comparison the host
-  asked for.
+  moves focus to the control that replaced it. That is "Dismiss comparison"
+  when a comparison arrives, and the compare button after a dismissal or a
+  banner Retry. When the compare fails, it is the banner's Retry, or the
+  banner itself when the failure is final (`ErrorState` takes `tabIndex={-1}`
+  for this). "Compare #N" and "Dismiss comparison" hand focus to each other
+  the same way for a comparison the host asked for.
   - While the shot loads, the compare button is `aria-disabled`, not
     `disabled`, and ignores presses. A disabled button loses focus.
   - The hook moves focus only when the focused element left the page and focus

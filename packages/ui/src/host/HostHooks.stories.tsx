@@ -20,6 +20,11 @@ const meta: Meta = {
 export default meta;
 type Story = StoryObj;
 
+/**
+ * The fake host a loader put in `loaded.fake`. Storybook runs the loaders
+ * again when a story re-renders, so each probe is keyed on its fake: a new
+ * fake mounts a new probe, because a hook cannot change its `useConnect`.
+ */
 function fakeOf(loaded: Record<string, unknown>): FakeApp {
   return loaded.fake as FakeApp;
 }
@@ -76,9 +81,10 @@ async function expectLine(
  */
 export const UsableInputClearsTheEnd: Story = {
   loaders: [() => ({ fake: createFakeApp() })],
-  render: (_args, { loaded }) => (
-    <HostRootProbe useConnect={fakeOf(loaded).useConnect} />
-  ),
+  render: (_args, { loaded }) => {
+    const fake = fakeOf(loaded);
+    return <HostRootProbe key={fake.id} useConnect={fake.useConnect} />;
+  },
   play: async ({ canvasElement, loaded }) => {
     const fake = fakeOf(loaded);
     await expectLine(canvasElement, "connected", true);
@@ -125,9 +131,10 @@ function ContextSyncProbe({ app, summary }: { app: App; summary: string }) {
  */
 export const FlushDropsThePendingUpdate: Story = {
   loaders: [() => ({ fake: createFakeApp() })],
-  render: (_args, { loaded }) => (
-    <ContextSyncProbe app={fakeOf(loaded).app} summary="Shot #33" />
-  ),
+  render: (_args, { loaded }) => {
+    const fake = fakeOf(loaded);
+    return <ContextSyncProbe app={fake.app} key={fake.id} summary="Shot #33" />;
+  },
   play: async ({ canvasElement, loaded }) => {
     const fake = fakeOf(loaded);
     await expect(fake.spies.updateModelContext).not.toHaveBeenCalled();
