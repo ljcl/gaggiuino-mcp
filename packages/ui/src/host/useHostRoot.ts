@@ -104,10 +104,10 @@ export interface HostRoot<TInput> {
   /** Tool arguments once the host has sent them, `null` until then. */
   toolInput: TInput | null;
   /**
-   * Set when `toolInput` is `null` and will stay so, so the app can stop
-   * waiting. Always `null` once `toolInput` is set: input the app can render
-   * wins over a later cancel or a later bad payload. Valid input that arrives
-   * after a cancel or a bad payload is used, and clears this.
+   * Set while `toolInput` is `null` because the host cancelled the call or
+   * sent arguments the app cannot use, so the app can stop waiting. Cleared
+   * if usable input arrives later. Always `null` while `toolInput` is set:
+   * input the app can render wins over a later cancel or a later bad payload.
    */
   toolInputEnd: ToolInputEnd | null;
   /** Host context, seeded at connect and kept current by host notifications. */

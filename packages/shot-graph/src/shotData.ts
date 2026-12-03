@@ -7,22 +7,6 @@ import {
 } from "@gaggiuino/ui";
 import { type ShotData, type ShotDatapoints } from "./types";
 
-/**
- * The check `readToolJson` runs on every shot the app loads.
- *
- * It applies the same rule to each field that `apps/server`'s `ShotDataSchema`
- * applies, so every shot the server can send passes. `id`, `duration`,
- * `datapoints` and `profile` are required: without them the header reads
- * "NaN g in NaN s" or render throws. Every other field may be absent, but a
- * field that is present must have the declared type. Keys the type does not
- * declare are kept and not checked.
- *
- * A sample that arrives as a string, such as "0", is refused. Most of the app
- * would coerce it and look fine. But `phases.ts` finds a flow target switching
- * off with `=== 0`, and `"0" === 0` is false, so a fill-to-extraction boundary
- * would quietly disappear from the chart.
- */
-
 type Check = (value: unknown, path: string) => unknown;
 
 /** Check `object[key]` when it is present. An absent key passes. */
@@ -116,8 +100,22 @@ function assertShotData(value: unknown): asserts value is ShotData {
 }
 
 /**
- * Return the document as a `ShotData`, or throw `ShapeError` naming the first
- * value that is wrong. The document is returned as it is, not copied.
+ * The check `readToolJson` runs on every shot the app loads. Return the
+ * document as a `ShotData`, or throw `ShapeError` naming the first value that
+ * is wrong. The document is returned as it is, not copied.
+ *
+ * It applies the same rule to each field that `apps/server`'s `ShotDataSchema`
+ * applies, so every shot the server can send passes. `id`, `duration`,
+ * `datapoints` and `profile` are required. Without `duration` the header
+ * reads a time of "NaNs", such as "37.6g in NaNs". Without `datapoints` or
+ * `profile`, render throws. Every other field may be absent, but a field that
+ * is present must have the declared type. Keys the type does not declare are
+ * kept and not checked.
+ *
+ * A sample that arrives as a string, such as "0", is refused. Most of the app
+ * would coerce it and look fine. But `phases.ts` finds a flow target switching
+ * off with `=== 0`, and `"0" === 0` is false, so a fill-to-extraction boundary
+ * would quietly disappear from the chart.
  */
 export function checkShotData(value: unknown): ShotData {
   assertShotData(value);

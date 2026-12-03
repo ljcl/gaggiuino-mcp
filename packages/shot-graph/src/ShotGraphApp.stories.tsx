@@ -623,7 +623,7 @@ export const CallTimesOutThenRetry: Story = {
 
 /**
  * The tool succeeded, but the shot has no `duration`. The app says so in its
- * own words, naming the field, instead of drawing "NaN g in NaN s". It does not
+ * own words, naming the field, instead of drawing "37.6g in NaNs". It does not
  * borrow the server's voice: the server did not write this message.
  */
 export const UnexpectedShape: Story = {

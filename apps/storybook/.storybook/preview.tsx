@@ -59,8 +59,10 @@ export default definePreview({
      * "error" makes it fail `bun run test:stories`, so an accessibility
      * regression is caught the same way a broken render is.
      *
-     * This gates every story in the repo, design-system docs included — a
-     * story added without a label or with unreadable contrast fails CI.
+     * This gates every CSF story in the repo, the design-system docs stories
+     * included — a story added without a label or with unreadable contrast
+     * fails CI. MDX and autodocs pages are not stories, so it does not cover
+     * them (see AGENTS.md).
      */
     a11y: { test: "error" },
     layout: "padded",

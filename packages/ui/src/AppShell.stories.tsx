@@ -130,8 +130,8 @@ export const Loading: Story = {
 };
 
 /**
- * The failure composition `main.tsx` actually mounts: the shell, holding an
- * `ErrorState` carrying the server's own diagnostic.
+ * The failure composition `ShotGraphApp` actually renders: the shell, holding
+ * an `ErrorState` carrying the server's own diagnostic.
  */
 export const WithError: Story = {
   args: {

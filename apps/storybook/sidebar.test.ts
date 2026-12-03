@@ -12,6 +12,8 @@
  * Run it with this package's `test` script. Storybook resolves the config
  * directory and each entry's `importPath` against the working directory.
  */
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { buildIndex } from "storybook/internal/core-server";
 import { beforeAll, expect, test } from "vitest";
 
@@ -43,9 +45,11 @@ test("the roots follow the package layering, and every root is placed", () => {
 test("every story that the review page links to exists", async () => {
   const page = index.entries["introduction--docs"];
   if (!page) throw new Error("introduction--docs is not in the index");
-  const file = new URL(page.importPath, import.meta.url);
-  const { default: source }: { default: string } = await import(
-    /* @vite-ignore */ `${decodeURIComponent(file.pathname)}?raw`
+  // Storybook resolves `importPath` against the working directory, and so
+  // does this read.
+  const source = await readFile(
+    resolve(process.cwd(), page.importPath),
+    "utf8",
   );
 
   const links = [...source.matchAll(/\]\(\?path=\/(story|docs)\/([^)\s]+)\)/g)];

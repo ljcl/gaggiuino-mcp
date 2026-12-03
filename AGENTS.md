@@ -1558,8 +1558,9 @@ so an app that only listens for the notification never offers fullscreen.
 ### Every document is checked where it is read
 
 `readToolJson` takes a required `check`, and nothing else turns tool-result JSON
-into a typed value. Before the check, a shot with no `duration` drew "NaN g in
-NaN s", and a shot with no `profile` threw inside render and blanked the card.
+into a typed value. Before the check, a shot with no `duration` drew its time
+as "NaNs" ("37.6g in NaNs"), and a shot with no `profile` threw inside render
+and blanked the card.
 Four things are load-bearing:
 
 - **The checks are hand-written.** A schema library would do the same job, but
