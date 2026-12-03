@@ -2360,9 +2360,12 @@ Two workflows are split for this, and each split names what it protects:
 BuildKit `RUN` steps, which see none of the runner's environment, files, or login. That is the
 exception the rule allows, and a `run: bun ...` step added to those legs would break it.
 
-`publish-mcp.yml` holds `id-token: write` and must run one binary it did not build,
-mcp-publisher, because that binary is what spends the token. It checks the binary's signed
-checksum first. "Releases" has the steps.
+`publish-mcp.yml` holds `id-token: write` and must run two binaries it did not build.
+mcp-publisher spends the token, and the job checks its signed checksum first. cosign does that
+check. It comes from `sigstore/cosign-installer`, which is pinned by SHA and checks the cosign
+binary against a digest the action holds. Both run in the job that holds the token, so both
+can reach it. The job runs only on a `v*` tag, so no CI run tries a Dependabot bump of that
+action before a release does. "Releases" has the steps.
 
 `codeql.yml` analyses the `actions` language too, which flags a privileged checkout of PR code
 statically.
@@ -3500,7 +3503,9 @@ Releases are automated by release-please (`.github/workflows/release-please.yml`
   this repo would be stronger against a bad registry release, but it would break the
   publish each time the registry moved on. If the registry changes how it names or signs a
   release, the step fails and the binary does not run. The fix is an edit to the step and a
-  new tag, because a re-run uses the workflow as it was at the tag.
+  new tag, because a re-run uses the workflow as it was at the tag. A failed download is
+  usually not that: the registry uploads a release's files some minutes after the release
+  is published, and a re-run fixes it. The step's error says so.
 - **`latest` moves only on a `v*` tag push.** A main push publishes `edge` and
   `main-<sha>`. `latest` is what the README and `docker-compose.yml` default to, and it
   used to be the main build: the `refactor!` that became 5.0.0 was `latest` before any

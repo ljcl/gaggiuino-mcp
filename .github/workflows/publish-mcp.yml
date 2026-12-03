@@ -134,7 +134,9 @@ jobs:
       - name: Install cosign
         # Verifies the mcp-publisher release below. The action checks the
         # cosign binary it downloads against a digest held in the action
-        # itself, and Dependabot keeps this pin current.
+        # itself, and Dependabot keeps this pin current. Both run in the job
+        # that holds the OIDC token, and this workflow runs only on a tag, so
+        # a bump of this pin is first run by a release.
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Install mcp-publisher
@@ -150,10 +152,15 @@ jobs:
         #   3. sha256sum checks the tarball against that checksums file.
         #
         # A swapped tarball fails step 3. A swapped checksums file fails
-        # step 2. A failure here means do not run the binary. If the registry
-        # changes how it names or signs a release, this step needs an edit,
-        # and the publish needs a new tag, because a re-run uses this file
-        # as it was at the tag.
+        # step 2. A failure here means do not run the binary.
+        #
+        # A download that fails is usually not a change. The registry's
+        # release workflow runs on `release: published`, so for some minutes
+        # after a release appears as latest its files are still uploading. A
+        # re-run fixes that. Only a failure that persists means the registry
+        # changed how it names or signs a release. Then this step needs an
+        # edit, and the publish needs a new tag, because a re-run uses this
+        # file as it was at the tag.
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: modelcontextprotocol/registry
@@ -172,7 +179,10 @@ jobs:
           dir="$RUNNER_TEMP/mcp-publisher"
           mkdir -p "$dir"
           for file in "$tarball" "$checksums" "$checksums.sigstore.json"; do
-            curl -fsSL -o "$dir/$file" "https://github.com/$REPO/releases/download/$tag/$file"
+            if ! curl -fsSL -o "$dir/$file" "https://github.com/$REPO/releases/download/$tag/$file"; then
+              echo "::error::Could not download $file from the $REPO $tag release. A release that was just published may still be uploading its files: re-run this workflow in a few minutes. If it still fails, the registry changed how it names its release files, and this step needs an edit." >&2
+              exit 1
+            fi
           done
 
           identity="https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$tag"
