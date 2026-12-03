@@ -16,8 +16,9 @@ read it first, then open the reference that matches your task. Examples use the
 official MCP TypeScript SDK (`@modelcontextprotocol/sdk`); the principles apply to
 any SDK. Examples target `@modelcontextprotocol/sdk` v1.x; v2 wraps tool input/output schemas in `z.object()`.
 
-v1.x speaks only the 2025 protocol revisions; its newest is 2025-11-25. A server
-that serves only the 2026-07-28 revision refuses every request from a v1 client.
+v1.x (as of 1.32) speaks only the revisions that open with `initialize`, from
+2024-11-05 to 2025-11-25. A server that serves only the 2026-07-28 revision
+refuses every request from a v1 client.
 Test such a server with a client that speaks 2026-07-28; see
 [references/testing-and-evaluation.md](references/testing-and-evaluation.md).
 

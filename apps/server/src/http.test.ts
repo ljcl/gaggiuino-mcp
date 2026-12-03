@@ -715,7 +715,7 @@ describe("browser origins", () => {
   });
 });
 
-describe("tools/list over the real transport", () => {
+describe("tools/list on a gated /mcp", () => {
   /**
    * `server.test.ts` reads this list through `mcpTestClient.ts` on an open
    * `/mcp`. This reads the raw response again on a gated `/mcp`, with a bearer
@@ -736,8 +736,8 @@ describe("tools/list over the real transport", () => {
   }
 
   /** Duplicated from `server.test.ts` on purpose — this file asserts the same
-   *  facts over the real transport, and sharing the sets would let one edit
-   *  satisfy both assertions. */
+   *  facts on a gated `/mcp` with a bearer token, and sharing the sets would
+   *  let one edit satisfy both assertions. */
   const WRITE_TOOLS = new Set([
     "delete_profile",
     "select_profile",

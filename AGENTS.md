@@ -62,7 +62,8 @@ via symlinks in `.claude/skills/`. Externally-sourced skills are tracked in `ski
   servers and apps (primitives, tool schema design, MCP App UI, testing). Use it when changing
   server tools, resources, or the shot-graph MCP App. To exercise this server, use
   `apps/server/src/mcpTestClient.ts` in a test or the curl recipe in "Testing the MCP
-  endpoint" below: a v1 SDK client speaks only 2025 revisions and gets `-32022`.
+  endpoint" below: a v1 SDK client speaks only the revisions that open with `initialize`
+  (newest 2025-11-25) and gets `-32022`.
 - `backlog-sweep` — locally-authored procedure for re-verifying open GitHub issues against the
   current code and fixing drift. Run it after an epic, breaking change, or wide refactor merges.
 - `bun` — Bun runtime, package manager, test runner, and bundler usage (well-known source).
@@ -188,9 +189,10 @@ annotations, and the handler. Nothing about a tool is declared twice.
   new write tool is a deliberate edit and a read tool that quietly loses
   `readOnlyHint` fails; `NON_IDEMPOTENT_TOOLS`, `IDEMPOTENCE_UNSTATED`,
   `DESTRUCTIVE_TOOLS` and `ALWAYS_PROMPT_TOOLS` sit beside it for the same
-  reason. `http.test.ts` re-asserts all of it over the real transport, since
-  `annotations` and `_meta` are exactly what a transport is free to drop — and it
-  keeps its own copies on purpose, so one edit cannot satisfy both files.
+  reason. `http.test.ts` re-asserts all of it on a gated `/mcp` with a bearer
+  token, since `annotations` and `_meta` are exactly what a transport is free to
+  drop — and it keeps its own copies on purpose, so one edit cannot satisfy both
+  files.
 - **Expected failures are results, not exceptions.** `errors.ts` defines the
   three upstream failure classes (`UpstreamUnreachableError`,
   `UpstreamHttpError`, `MalformedUpstreamError`) and `describeUpstreamError`
@@ -2981,10 +2983,10 @@ Five things are load-bearing.
   tool handler is running its return value is already destined to be wrapped in
   a `200`. The protected set is *derived* from the annotations, so a new write
   tool inherits the gate; `scopeGate.test.ts` pins the derived set so the
-  inheritance stays visible. The derivation **fails closed**: every tool that does not say
-  `readOnlyHint: true` is protected, so a tool that omits the hint is gated as
-  a write. That is also how the MCP spec defaults the hint, so the gate and the
-  host's approval prompt read an absent hint the same way.
+  inheritance stays visible. The derivation **fails closed**: every tool that
+  does not say `readOnlyHint: true` is protected, so a tool that omits the hint
+  is gated as a write. That is also how the MCP spec defaults the hint, so the
+  gate and the host's approval prompt read an absent hint the same way.
 - **Both scopes are named on an `insufficient_scope` 403**, never just the
   missing one — scopes from an earlier step-up are not reliably carried forward,
   and the value is cached per user per server for about fifteen minutes.

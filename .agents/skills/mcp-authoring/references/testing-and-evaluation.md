@@ -12,10 +12,10 @@ For repeatable checks, drive the server from a small script: list tools, call a 
 
 **Use a client that speaks the revision the server serves.** The two eras work differently:
 
-- **2025 revisions** (newest 2025-11-25): the client sends `initialize` first, and the server may hold a session.
+- **Revisions that open with `initialize`** (2024-11-05 to 2025-11-25): the client sends `initialize` first, and the server may hold a session.
 - **2026-07-28**: there is no `initialize` and no session. Every request stands alone and carries its own protocol version, client info and client capabilities. A server that serves only this revision answers a 2025-era request with HTTP 400 and error `-32022`, and lists the versions it supports in `data.supported`.
 
-The v1.x TypeScript SDK client speaks only the 2025 revisions, so it suits a 2025-era server and cannot test a 2026-07-28-only one.
+The v1.x TypeScript SDK client (as of 1.32) speaks only the revisions that open with `initialize`, so it suits a 2025-era server and cannot test a 2026-07-28-only one.
 
 ### A 2025-era server, with the v1 SDK client
 
