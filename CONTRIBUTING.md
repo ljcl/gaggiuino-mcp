@@ -1,9 +1,9 @@
 # Contributing
 
-[AGENTS.md](AGENTS.md) is the full reference for this repo. This page is the
-short path through it: the loop to run before a pull request, and the rules
-that catch people out. Each section links to the part of AGENTS.md that says
-why. The day-to-day commands are in the README's
+[AGENTS.md](AGENTS.md) and the files it points to are the full reference for
+this repo. This page is the short path through them: the loop to run before a
+pull request, and the rules that catch people out. Each section links to the
+part that says why. The day-to-day commands are in the README's
 [Development](README.md#development) section.
 
 ## Before you open a pull request
@@ -31,13 +31,14 @@ hand. See
 
 `bun run shots <story-id>` saves a story as a PNG under `story-shots/`, and
 `bun run shots --list` prints the ids. The PNGs are for review only, and
-nothing compares them. See [Story screenshots](AGENTS.md#story-screenshots).
+nothing compares them. See
+[Story screenshots](.claude/rules/storybook.md#story-screenshots).
 
 ## Work without the machine
 
 `bun run fake-machine` serves recorded machine payloads on port 8080. Start
 the server with `GAGGIUINO_URL=http://localhost:8080 bun run dev`. See
-[Running without the machine](AGENTS.md#running-without-the-machine).
+[Running without the machine](.claude/rules/server/fake-machine.md#running-without-the-machine).
 
 ## The pull request title is the release
 

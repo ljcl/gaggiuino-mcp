@@ -79,7 +79,8 @@ describe("with the dial-in prompt missing from prompts.yaml", () => {
   it("lists no skill, and answers -32602 for the skill and its files", async () => {
     // skills/list is part of discovery once the extension is declared, so an
     // empty list is the answer; an error there is the failed-discovery case
-    // AGENTS.md "Answer every method the advertised capabilities imply" names.
+    // apps/server/AGENTS.md "Answer every method the advertised capabilities
+    // imply" names.
     const client = await connectTestClient();
     const list = await client.send("skills/list");
     expect((list.result as { skills: unknown[] }).skills).toEqual([]);

@@ -61,7 +61,7 @@ a fallback and the hosted surfaces rely on the header. Closed as not planned.
 The single most important implementation constraint, and the one most likely to
 be "fixed" back by a future contributor following this repo's own conventions.
 
-AGENTS.md says expected failures are results rather than exceptions, and that
+`apps/server/AGENTS.md` says expected failures are results rather than exceptions, and that
 `handleToolCall` is the only dispatch point. Authentication is the exception to
 both, because a `200` carrying `isError: true` produces **no auth prompt at
 all** — Claude passes the text to the model as a tool result and moves on. The

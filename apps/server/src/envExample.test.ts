@@ -236,7 +236,7 @@ describe(".env.example", () => {
   it("ships a template that parses to the documented server defaults", () => {
     // Not just valid — equal to the defaults the code itself declares, so the
     // template cannot quietly ship a different machine URL or port than the
-    // one AGENTS.md advertises.
+    // one the root AGENTS.md advertises.
     expect(loadServerConfig(activeSettings())).toEqual({
       host: DEFAULT_HOST,
       machineUrl: DEFAULT_MACHINE_URL,

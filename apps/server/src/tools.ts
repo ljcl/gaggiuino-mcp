@@ -1119,8 +1119,9 @@ const CONFIRM_DELETE_KEY = "confirm_delete";
  * - **No state, form-capable client** — round 1. Send the form, signed for
  *   this profile id, and delete nothing.
  * - **No state, no form** — the host cannot ask. Go ahead: the four gates
- *   in AGENTS.md "Deleting is four gates" are what they were before this
- *   step existed, and a host without forms keeps exactly that behaviour.
+ *   in .claude/rules/server/profiles.md "Deleting is four gates" are what
+ *   they were before this step existed, and a host without forms keeps
+ *   exactly that behaviour.
  * - **A verified state** — round 2. It must name this tool and this profile
  *   id, and the user's answer must be the name, or nothing is deleted.
  *

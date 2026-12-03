@@ -17,8 +17,8 @@ answer, so the question is not asked again from scratch. It follows
 | Elicitation: the user picks between same-named profiles | #305 ([#314](https://github.com/ljcl/gaggiuino-mcp/pull/314)) |
 | Tasks: decision to build `wait_for_shot`, behind two live checks | #306 ([#315](https://github.com/ljcl/gaggiuino-mcp/pull/315)), build in #307 |
 
-AGENTS.md describes each one; `2026-11-27-tasks-and-live-telemetry.md` holds the
-Tasks decision.
+`apps/server/AGENTS.md` and the topic files it lists describe each one;
+`2026-11-27-tasks-and-live-telemetry.md` holds the Tasks decision.
 
 ## 1. File Uploads — declined, blocked by access rules
 
@@ -74,7 +74,7 @@ sees tool names and the server's instructions and little else
 (<https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool>).
 This server already plans for that: `SERVER_INSTRUCTIONS` says what the server
 is, where to start (`get_latest_shot_id`, `get_dial_in_guidance`), and that an
-unreachable machine means stop and ask. AGENTS.md "One protocol revision" records
+unreachable machine means stop and ask. `.claude/rules/server/http.md` "One protocol revision" records
 why, and `modern.test.ts` holds the text under the 2,048-character limit hosts
 truncate at.
 

@@ -147,7 +147,7 @@ Five services with dual shots/days thresholds and an 80% "due soon" gate, plus
 cumulative grinder throughput since the last burr swap.
 
 `get_maintenance_status` (#100) already reports the service log the machine
-keeps itself, and AGENTS.md records why its schema describes the *shape* of a
+keeps itself, and `apps/server/AGENTS.md` records why its schema describes the *shape* of a
 service record rather than enumerating known services — so a firmware that
 starts logging water-filter changes is carried through with no schema change.
 

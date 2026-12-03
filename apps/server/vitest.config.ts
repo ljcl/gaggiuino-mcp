@@ -21,7 +21,7 @@ export default defineConfig({
       // `autoUpdate`. Values are floored to a tenth of a point so an edit
       // that moves one line out of the covered set cannot fail a re-run
       // against a threshold the previous run wrote sixty seconds earlier.
-      // See AGENTS.md "Test coverage".
+      // See "Test coverage" in the root AGENTS.md.
       thresholds: {
         branches: 96.2,
         functions: 100,

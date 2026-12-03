@@ -24,8 +24,13 @@
  * The default is lenient so `check:affected` does not fail when turbo
  * legitimately skipped the shot-graph build. CI passes --strict, having built
  * the bundle immediately beforehand, so there the artifact is never optional.
+ *
+ * It also prints the agent notes' sizes and fails on their faults
+ * (scripts/agent-notes.ts). Those need no build, so `--strict` does not
+ * change them.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { checkAgentNotes } from "./agent-notes";
 
 interface Budget {
   /** Path to the built artifact, relative to the repo root. */
@@ -131,4 +136,27 @@ for (const row of breached) {
   );
 }
 
-if (breached.length > 0 || (strict && missing.length > 0)) process.exit(1);
+// The agent notes are text an agent loads, not a bundle, but they are the
+// other thing in this repo that grows a little at a time until it costs too
+// much. scripts/agent-notes.ts says why each limit is what it is.
+const notes = checkAgentNotes();
+console.log("");
+console.log("## Agent notes");
+console.log("");
+console.log("| File | Characters | Limit | Headroom |");
+console.log("| ---- | ---------- | ----- | -------- |");
+for (const row of notes.rows) {
+  const status = row.chars > row.max ? " **over the limit**" : "";
+  console.log(
+    `| \`${row.path}\` | ${row.chars.toLocaleString("en-US")} | ${row.max.toLocaleString("en-US")} | ${headroom(row.chars, row.max)}${status} |`,
+  );
+}
+for (const error of notes.errors) console.error(`::error::${error}`);
+
+if (
+  breached.length > 0 ||
+  (strict && missing.length > 0) ||
+  notes.errors.length > 0
+) {
+  process.exit(1);
+}

@@ -62,7 +62,7 @@ export default definePreview({
      * This gates every CSF story in the repo, the design-system docs stories
      * included — a story added without a label or with unreadable contrast
      * fails CI. MDX and autodocs pages are not stories, so it does not cover
-     * them (see AGENTS.md).
+     * them (see .claude/rules/storybook.md).
      */
     a11y: { test: "error" },
     layout: "padded",

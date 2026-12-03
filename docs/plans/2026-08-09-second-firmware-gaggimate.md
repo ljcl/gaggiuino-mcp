@@ -84,7 +84,7 @@ Those costs land differently on this server, and mostly harder.
   espresso firmware can answer. So the honest statement is: the cost is zero if
   the gaps fall inside the already-nullable five, and a re-key of every
   installation's permission grant if they do not, because the advertised schema
-  is a permission-grant key (AGENTS.md, "The advertised surface is a
+  is a permission-grant key (`apps/server/AGENTS.md`, "The advertised surface is a
   permission-grant key"). Nobody has established which, and that is itself a
   reason not to start.
 - **There is a cheaper answer that costs nothing.** `GAGGIUINO_URL` is

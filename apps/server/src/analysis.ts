@@ -144,8 +144,8 @@ export type ShotSummary = z.output<typeof ShotSummarySchema>;
  * just after the target steps, when the measured value is still catching up. A
  * ramp is part of what the profile asks for, and a reading that lags it did not
  * hit the target. On the captured Londinium shots that lag, on the ramp up out
- * of the soak, is most of the pressure number. AGENTS.md ("A spread is not an
- * accuracy") records the measurement.
+ * of the soak, is most of the pressure number. "A spread is not an accuracy" in
+ * .claude/rules/server/shot-analysis.md records the measurement.
  */
 function meanDeviationFromTarget(samples: PairedSample[]): number | null {
   let total = 0;
