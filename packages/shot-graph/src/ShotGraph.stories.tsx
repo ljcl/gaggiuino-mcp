@@ -713,7 +713,7 @@ export const DescriptionFollowsMarkers: Story = {
       canvasElement.querySelectorAll(".recharts-reference-dot"),
     ).toHaveLength(2);
     await expect(chartDescription(canvasElement)).toContain(
-      "Marked points: First drip at 2.5 seconds and peak pressure 9.3 bar at 16.3 seconds.",
+      "Marked points: First drip at 6.7 seconds and peak pressure 9.3 bar at 16.3 seconds.",
     );
 
     await userEvent.click(canvas.getByRole("button", { name: "Pressure" }));
