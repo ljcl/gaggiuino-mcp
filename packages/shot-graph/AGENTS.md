@@ -122,9 +122,13 @@ load-bearing:
   span the sentence gives as "in 0.7s from 11.1s". Both are sample times, which
   matters because the time axis is categorical: an edge that is not one of the
   chart's own times has no position, and recharts drops the band.
-- **A profile that names no phases gets no band.** The server reports events
-  phase by phase, so it reports none for such a shot. A band the text never
-  mentions is a fall the model cannot explain.
+- **A band falls only in a PRESSURE phase.** A FLOW phase's pressure value is
+  a ceiling, and pressure follows the flow down when the phase lowers it. So
+  the detector reports a fall only where a PRESSURE phase held a target, on
+  both sides. It takes the phases as a `PhaseLayout`. The chart builds it from
+  `phaseStartIndexes` in `phases.ts`, the segmentation the phase regions use.
+  A profile that names no phases has no PRESSURE phase, so it gets no band. A
+  band the text never mentions is a fall the model cannot explain.
 - **A fill, never a stroke.** The band is a `ReferenceArea` in the pressure
   colour at low opacity. The Chart accessibility story has no new stroke to
   measure. The bundle gains only the detector and its pairing, about 2.4 kB.
@@ -137,7 +141,8 @@ each one in the tool text's own sentence, on the time view only, so the model
 can match a band on screen to an event it has read. "Collapse bands agree with
 the chart" in `analysis.test.ts` requires the chart's bands and the server's
 events to read as the same sentences, over the captures, a synthetic collapse,
-a fall in each phase, and a profile with no phases. The `CollapseBand` story
+a fall in each of two PRESSURE phases, a fall in a FLOW phase, a commanded flow
+step, and a profile with no phases. The `CollapseBand` story
 finds the band's edges on the pressure line at 11.1 s and 11.8 s.
 
 ## The second view: pressure against flow

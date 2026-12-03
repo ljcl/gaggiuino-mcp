@@ -258,6 +258,27 @@ describe("tool dispatch", () => {
         expect(result.text).not.toContain("pressure fell");
         expect(result.text).not.toContain("=== Events ===");
       });
+
+      it("reports no event in a FLOW phase, where the pressure value is a limit", async () => {
+        // The same fall, with both phases FLOW. The headline says no PRESSURE
+        // phase had a target, so an event saying a target held at 9.0 bar
+        // would contradict it in the same answer.
+        const shot = {
+          ...collapseShot,
+          profile: {
+            ...collapseShot.profile,
+            phases: [{ type: "FLOW" }, { type: "FLOW" }],
+          },
+        };
+        latestShotIs(shot);
+        const result = await handleToolCall("get_latest_shot_id", {});
+
+        expect(result.text).toContain(
+          "Pressure vs target: not measured, no PRESSURE phase with a target was found",
+        );
+        expect(result.text).not.toContain("pressure fell");
+        expect(result.text).not.toContain("=== Events ===");
+      });
     });
 
     it("stringifies a numeric id from the machine", async () => {

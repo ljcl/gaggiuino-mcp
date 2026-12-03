@@ -59,6 +59,31 @@ They overlap deliberately, and the docblock says which regime each one is the
 only defence for, because three of the four survive being deleted individually
 against the current suite.
 
+**A fall counts only in a PRESSURE phase.** A FLOW phase still sends a
+`targetPressure`, and that value is its pressure limit (see
+"`pressureDeviationBar` counts only PRESSURE phases" below). A steady limit
+passes all four gates: it is commanded, it does not move, pressure under it
+tracks it, and pressure ends below it. Only the rate is left. So when a FLOW
+phase lowered its flow, pressure followed the flow down, and the detector
+reported `pressure fell 4.0 bar in 1.0s from 10.0s while the target held at
+9.0 bar`. `get_latest_shot_id` printed it under a headline that said no
+PRESSURE phase had a target, and the dial-in policy then had the model discard
+the shot as a puck failure. `pressureDrivenSamples` in
+`@gaggiuino/shot-graph/pairing` now keeps a pressure target only in a PRESSURE
+phase. A sample in any other phase has a `null` target, as the soak does. So
+the commanded gate refuses a window that starts or ends there, and `fallOnset`
+stops there. Both ends of every window that counts, and the reading an event
+begins at, are in a PRESSURE phase. The detector takes the phases as a
+`PhaseLayout`. Each side passes its own segmentation, and "Collapse bands agree
+with the chart" in `analysis.test.ts` runs both over a FLOW-phase fall and a
+flow step.
+
+The cost is a fall in a FLOW phase while the flow target held. Under a flow
+target, that is how a puck that gives way shows, and it is no longer reported.
+Reporting it needs its own gates, on the flow target and not on the limit, and
+its own words, because "the target held at 9.0 bar" would name the limit. No
+capture has either shape: the Londinium fills only rise.
+
 The series' **final sample is never a window end**. A shot finishing dumps
 pressure at 5.8 bar/s, twice the threshold; that is the stop condition being
 met, not the puck failing.
@@ -101,8 +126,9 @@ with its phase, through `shotEvents` in `analysis.ts`. `get_latest_shot_id`
 says it is the only call needed for "how was my last shot", so a collapse has
 to reach its answer. No tool runs the detector outside the breakdown. So a
 profile that names no phases reports no events on any tool, and no tool sends
-the model to a breakdown that cannot show the event it named. The chart follows
-the same rule and draws no band for such a profile. The events are in the text
+the model to a breakdown that cannot show the event it named. The detector
+itself reports nothing for such a profile, because it has no PRESSURE phase, so
+the chart draws no band for it either. The events are in the text
 only. A structured `events` field would change the output schema of
 `get_latest_shot_id` and `list_recent_shots` and re-key their permission
 grants.
@@ -114,10 +140,11 @@ which the chart imports too (see "Data Format").
 because the detector needs it and the chart runs the detector too. It pairs a
 measured series with its target series. This detector and the deviation metrics
 below both read a shot through it, so the two cannot disagree about what a
-sample is. An instant is a sample only when its time, reading and target all
-exist. A target of `0` or less comes back as `null`. Each sample keeps its wire
-`index`, so a caller that filters the list can still find the phase that holds
-it. Before the extraction the deviation loop did not require a time. It counted
+sample is. `pressureDrivenSamples` is there too, so they also cannot disagree
+about where the profile drove pressure. An instant is a sample only when its
+time, reading and target all exist. A target of `0` or less comes back as
+`null`. Each sample keeps its wire `index`, so a caller can still find the
+phase that holds it. Before the extraction the deviation loop did not require a time. It counted
 readings past the end of a short `timeInShot` series. Now it does not, which is
 the rule the detector always used. A record with no `timeInShot` at all gives no
 samples, so both deviations are `null`. Their descriptions read `null` as "no
@@ -162,10 +189,15 @@ quantity and limits the other. A FLOW phase still sends a `targetPressure`, and
 that value is its pressure limit. Londinium's fill has a 4 bar limit, and
 pressure climbs under it from 0.3 to 3.8 bar. Counted as a target, the fill was
 70–74% of the old answer: 0.99 and 1.12 bar on the two captures, for a machine
-that held its PRESSURE phase to 0.34 and 0.46. `pressureDrivenSamples` finds
-each sample's phase from `phaseStartIndexes`, the same segmentation the phase
-breakdown and the chart use, and keeps the sample only in a `PRESSURE` phase.
-The `> 0` rule still applies, because the segmentation puts the soak inside the
+that held its PRESSURE phase to 0.34 and 0.46. `phaseLayout` in `analysis.ts`
+takes each phase's start from `phaseStartIndexes`, the same segmentation the
+phase breakdown uses, and its type from the profile. `pressureDrivenSamples` in
+`@gaggiuino/shot-graph/pairing` then keeps a sample's target only in a
+`PRESSURE` phase, and the metric averages only the samples with a target. The
+collapse detector reads pressure through the same function and the same layout,
+so a fall in a FLOW phase is not an event either. The chart passes the detector
+a layout from its own segmentation (see "The collapse bands" in
+`packages/shot-graph/AGENTS.md`). The `> 0` rule still applies, because the segmentation puts the soak inside the
 PRESSURE phase.
 
 - **A profile that names no phases gets `null`.** There is no type to read, so
@@ -176,8 +208,9 @@ PRESSURE phase.
   that line without the breakdown, and the server cannot tell.
 - **The metric inherits the segmentation's labels, mistakes included.** A
   boundary in the wrong place, such as after a phase the machine skipped
-  (#267), moves samples between phases. That changes this number in all three
-  tools, not only the breakdown, so a fix there must check this metric too.
+  (#267), moves samples between phases. That changes this number and the
+  events in all three tools, not only the breakdown, so a fix there must check
+  both, and the chart's bands too.
 - **The description did not change, and it still holds.** A limit is not a
   commanded target, and an all-FLOW profile reports `null`, as the description
   says. The schema and `tool-contract.json` did not move, so no grant was lost.

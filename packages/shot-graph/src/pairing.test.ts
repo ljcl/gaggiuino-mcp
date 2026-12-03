@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pairedSamples } from "./pairing";
+import { pairedSamples, pressureDrivenSamples } from "./pairing";
 
 describe("pairedSamples", () => {
   it("pairs a reading with its target, in real units", () => {
@@ -77,5 +77,62 @@ describe("pairedSamples", () => {
     expect(
       pairedSamples({ pressure: [90], targetPressure: [90] }, "pressure"),
     ).toEqual([]);
+  });
+});
+
+describe("pressureDrivenSamples", () => {
+  /** A FLOW phase with a 4 bar limit, then a PRESSURE phase at 9 bar. */
+  const fillThenExtract = {
+    timeInShot: [0, 10, 20, 30, 40],
+    pressure: [10, 30, 38, 85, 90],
+    targetPressure: [40, 40, 40, 90, 90],
+  };
+
+  it("keeps a target only in a PRESSURE phase", () => {
+    // The FLOW phase's 4 bar is a limit, not a target, so its samples have
+    // none. They stay in the list, so a window cannot skip the phase.
+    const samples = pressureDrivenSamples(fillThenExtract, {
+      startIndexes: [0, 3],
+      types: ["FLOW", "PRESSURE"],
+    });
+
+    expect(samples.map((sample) => sample.target)).toEqual([
+      null,
+      null,
+      null,
+      9,
+      9,
+    ]);
+    expect(samples.map((sample) => sample.measured)).toEqual([
+      1, 3, 3.8, 8.5, 9,
+    ]);
+  });
+
+  it("keeps the soak's null in a PRESSURE phase", () => {
+    // The segmentation puts a soak inside the PRESSURE phase that follows it.
+    // A target of 0 there is still not a target.
+    const samples = pressureDrivenSamples(
+      { ...fillThenExtract, targetPressure: [0, 0, 90, 90, 90] },
+      { startIndexes: [0], types: ["PRESSURE"] },
+    );
+
+    expect(samples.map((sample) => sample.target)).toEqual([
+      null,
+      null,
+      9,
+      9,
+      9,
+    ]);
+  });
+
+  it("gives no sample a target when the profile names no phases", () => {
+    // No phase type means no sample can be shown to be in a PRESSURE phase.
+    const samples = pressureDrivenSamples(fillThenExtract, {
+      startIndexes: [],
+      types: [],
+    });
+
+    expect(samples).toHaveLength(5);
+    expect(samples.every((sample) => sample.target === null)).toBe(true);
   });
 });

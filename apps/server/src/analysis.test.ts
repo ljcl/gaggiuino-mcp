@@ -21,6 +21,7 @@ import {
 import {
   extractOutcomeMetrics,
   formatOutcomeMetrics,
+  formatShotHeadline,
   formatShotLine,
   formatShotSummary,
   generateShotSummary,
@@ -690,11 +691,13 @@ describe("phase segmentation agrees with the chart", () => {
 });
 
 /**
- * Two falls, one in each phase of a two-phase profile. Raw x10 units, at the
- * machine's ~0.15 s cadence. The flow target switches off at sample 16, between
- * the falls, so that is the only phase boundary.
+ * Two falls, one in each phase of a two-phase profile with these phase types.
+ * Raw x10 units, at the machine's ~0.15 s cadence. The flow target switches off
+ * at sample 16, between the falls, so that is the only phase boundary. The
+ * pressure value is 9 bar throughout: a target in a PRESSURE phase, and a limit
+ * in a FLOW phase.
  */
-const twoPhaseFalls = (() => {
+function fallInEachPhase(types: [string, string]) {
   const pressure = [
     ...Array<number>(8).fill(9),
     ...[8.4, 7.6, 6.8, 6.2],
@@ -715,24 +718,59 @@ const twoPhaseFalls = (() => {
     },
     profile: {
       name: "Two falls",
-      phases: [{ type: "FLOW" }, { type: "PRESSURE" }],
+      phases: types.map((type) => ({ type })),
     },
+  };
+}
+
+/**
+ * A FLOW phase that lowers its flow from 4 ml/s to 2 at 10 s, under a steady
+ * 9 bar pressure limit. Pressure follows the flow from 8 bar down to 4 in one
+ * second, at 0.2 s cadence. The machine did what the profile told it to, and
+ * nothing collapsed.
+ */
+const flowStepShot = (() => {
+  const time = Array.from({ length: 100 }, (_, i) => i * 2);
+  const flow = time.map((t) => (t < 100 ? 40 : 20));
+  return {
+    id: "46",
+    duration: 198,
+    datapoints: {
+      timeInShot: time,
+      pressure: time.map((t) =>
+        t < 100 ? 80 : t >= 110 ? 40 : Math.round(80 - ((t - 100) / 10) * 40),
+      ),
+      targetPressure: time.map(() => 90),
+      targetPumpFlow: flow,
+      pumpFlow: flow,
+      shotWeight: time.map((t) => Math.max(0, t - 40)),
+    },
+    profile: { name: "Flow step", phases: [{ type: "FLOW" }] },
   };
 })();
 
 /**
  * The chart shades a band over each pressure fall, and the server reports each
- * fall in its tool text. Both sides run `@gaggiuino/shot-graph/collapse`, but
- * each side decides which falls it shows. The server reports a fall under the
- * phase it began in. The chart draws none for a profile that names no phases.
- * These tests fail when either side changes that rule alone, or measures a fall
- * some other way: the band and the event must read as the same sentence.
+ * fall in its tool text. Both sides run `@gaggiuino/shot-graph/collapse`, and
+ * each side gives it its own phase segmentation. The detector reports a fall
+ * only in a PRESSURE phase, so a profile that names no phases gets none, and
+ * the server reports each fall under the phase it began in. These tests fail
+ * when either side changes the phases it passes, or measures a fall some other
+ * way: the band and the event must read as the same sentence.
  */
 describe("collapse bands agree with the chart", () => {
   const shots = [
     ...capturedShots,
     ["a synthetic collapse", collapseShot],
-    ["a fall in each phase", twoPhaseFalls],
+    [
+      "a fall in each of two PRESSURE phases",
+      fallInEachPhase(["PRESSURE", "PRESSURE"]),
+    ],
+    [
+      "a fall in a FLOW phase, then one in a PRESSURE phase",
+      fallInEachPhase(["FLOW", "PRESSURE"]),
+    ],
+    ["a commanded flow step under a pressure limit", flowStepShot],
     [
       "a collapse on a profile that names no phases",
       { ...collapseShot, profile: { name: "Manual" } },
@@ -764,10 +802,38 @@ describe("collapse bands agree with the chart", () => {
     ).toEqual([[11.1, 11.8]]);
   });
 
-  it("reports a fall in each phase, so a phase filter on either side shows", () => {
-    const summary = generateShotSummary(ShotDataSchema.parse(twoPhaseFalls));
+  it("reports a fall in each PRESSURE phase, so a phase filter on either side shows", () => {
+    const summary = generateShotSummary(
+      ShotDataSchema.parse(fallInEachPhase(["PRESSURE", "PRESSURE"])),
+    );
 
     expect(summary.phases.map((phase) => phase.events.length)).toEqual([1, 1]);
+  });
+
+  it("reports no fall in a FLOW phase, whose pressure value is a limit", () => {
+    // The same two falls. The first is in a FLOW phase now, so only the second
+    // is reported, on both sides.
+    const shot = fallInEachPhase(["FLOW", "PRESSURE"]);
+    const summary = generateShotSummary(ShotDataSchema.parse(shot));
+
+    expect(summary.phases.map((phase) => phase.events.length)).toEqual([0, 1]);
+    expect(extractCollapses(shot)).toHaveLength(1);
+  });
+
+  it("reports no collapse for a flow step, so the answer does not contradict itself", () => {
+    // The headline says no PRESSURE phase had a target. An event saying that a
+    // target held would contradict it in the same answer, and the dial-in
+    // policy would throw the shot away as a puck failure.
+    const summary = generateShotSummary(ShotDataSchema.parse(flowStepShot));
+
+    expect(shotEvents(summary)).toEqual([]);
+    expect(extractCollapses(flowStepShot)).toEqual([]);
+    const headline = formatShotHeadline(summary);
+    expect(headline).toContain(
+      "Pressure vs target: not measured, no PRESSURE phase with a target was found",
+    );
+    expect(headline).not.toContain("=== Events ===");
+    expect(headline).not.toContain("pressure fell");
   });
 });
 

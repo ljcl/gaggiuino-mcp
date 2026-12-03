@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { londiniumShot32, londiniumShot33 } from "./__fixtures__/chart-data";
+import {
+  collapseShot,
+  londiniumShot32,
+  londiniumShot33,
+} from "./__fixtures__/chart-data";
 import { flat, series } from "./__fixtures__/pressureSeries";
 import { describePressureCollapse, detectPressureCollapses } from "./collapse";
+import { type PhaseLayout } from "./pairing";
+
+/** One PRESSURE phase for the whole shot: every commanded target holds. */
+const PRESSURE_PHASE: PhaseLayout = { startIndexes: [0], types: ["PRESSURE"] };
 
 /** Raw x10 units, with the sample times stated rather than derived. */
 function atTimes(
@@ -21,8 +29,12 @@ describe("detectPressureCollapses", () => {
     // londiniumShot33 lowers its own target from 8.8 bar to 6.3 across the
     // shot. A detector that compared pressure against a fixed band, or that
     // ignored the target, would report this shot as failing continuously.
-    expect(detectPressureCollapses(londiniumShot33.datapoints)).toEqual([]);
-    expect(detectPressureCollapses(londiniumShot32.datapoints)).toEqual([]);
+    expect(
+      detectPressureCollapses(londiniumShot33.datapoints, PRESSURE_PHASE),
+    ).toEqual([]);
+    expect(
+      detectPressureCollapses(londiniumShot32.datapoints, PRESSURE_PHASE),
+    ).toEqual([]);
   });
 
   it("finds a sustained fall the profile did not command", () => {
@@ -44,6 +56,7 @@ describe("detectPressureCollapses", () => {
     ];
     const collapses = detectPressureCollapses(
       series(pressure, flat(9, pressure.length)),
+      PRESSURE_PHASE,
     );
 
     expect(collapses).toHaveLength(1);
@@ -80,6 +93,7 @@ describe("detectPressureCollapses", () => {
     ];
     const collapses = detectPressureCollapses(
       series(pressure, flat(9, pressure.length)),
+      PRESSURE_PHASE,
     );
 
     expect(collapses).toHaveLength(1);
@@ -115,6 +129,7 @@ describe("detectPressureCollapses", () => {
     ];
     const collapses = detectPressureCollapses(
       series(pressure, flat(9, pressure.length)),
+      PRESSURE_PHASE,
     );
 
     expect(collapses.map(describePressureCollapse)).toEqual([
@@ -136,14 +151,15 @@ describe("detectPressureCollapses", () => {
     ];
 
     expect(
-      detectPressureCollapses(series(spike, target)).map(
+      detectPressureCollapses(series(spike, target), PRESSURE_PHASE).map(
         describePressureCollapse,
       ),
     ).toEqual(expected);
     expect(
-      detectPressureCollapses(series(uncommanded, noTargetAt6)).map(
-        describePressureCollapse,
-      ),
+      detectPressureCollapses(
+        series(uncommanded, noTargetAt6),
+        PRESSURE_PHASE,
+      ).map(describePressureCollapse),
     ).toEqual(expected);
   });
 
@@ -155,6 +171,7 @@ describe("detectPressureCollapses", () => {
     const pressure = [...flat(9, 6), 8, 7, 6, 5, 9.6, 5.2, ...flat(5.6, 7)];
     const collapses = detectPressureCollapses(
       series(pressure, flat(9, pressure.length)),
+      PRESSURE_PHASE,
     );
 
     expect(collapses.map(describePressureCollapse)).toEqual([
@@ -179,6 +196,7 @@ describe("detectPressureCollapses", () => {
     ];
     const collapses = detectPressureCollapses(
       series(pressure, flat(9, pressure.length)),
+      PRESSURE_PHASE,
     );
 
     expect(collapses.map(describePressureCollapse)).toEqual([
@@ -204,7 +222,7 @@ describe("detectPressureCollapses", () => {
     const target = [...flat(9.6, 4), ...flat(9, pressure.length - 4)];
 
     expect(
-      detectPressureCollapses(series(pressure, target)).map(
+      detectPressureCollapses(series(pressure, target), PRESSURE_PHASE).map(
         describePressureCollapse,
       ),
     ).toEqual([
@@ -218,7 +236,10 @@ describe("detectPressureCollapses", () => {
     // The fall begins at 11.1s, where it is already 8.9.
     const pressure = [...flat(9, 8), 8.4, 7.6, 6.8, 6.2, ...flat(6, 8)];
     const target = [...flat(9, 7), ...flat(8.9, pressure.length - 7)];
-    const collapses = detectPressureCollapses(series(pressure, target));
+    const collapses = detectPressureCollapses(
+      series(pressure, target),
+      PRESSURE_PHASE,
+    );
 
     expect(collapses[0]?.targetBar).toBeCloseTo(8.9);
     expect(collapses.map(describePressureCollapse)).toEqual([
@@ -244,9 +265,10 @@ describe("detectPressureCollapses", () => {
     ];
 
     expect(
-      detectPressureCollapses(series(pressure, flat(9, pressure.length))).map(
-        describePressureCollapse,
-      ),
+      detectPressureCollapses(
+        series(pressure, flat(9, pressure.length)),
+        PRESSURE_PHASE,
+      ).map(describePressureCollapse),
     ).toEqual([
       "pressure fell 4.0 bar in 1.2s from 10.8s while the target held at 9.0 bar",
     ]);
@@ -270,7 +292,7 @@ describe("detectPressureCollapses", () => {
     const target = [...flat(9.6, 4), ...flat(9, pressure.length - 4)];
 
     expect(
-      detectPressureCollapses(series(pressure, target)).map(
+      detectPressureCollapses(series(pressure, target), PRESSURE_PHASE).map(
         describePressureCollapse,
       ),
     ).toEqual([
@@ -295,9 +317,10 @@ describe("detectPressureCollapses", () => {
     ];
 
     expect(
-      detectPressureCollapses(series(pressure, flat(9, pressure.length))).map(
-        describePressureCollapse,
-      ),
+      detectPressureCollapses(
+        series(pressure, flat(9, pressure.length)),
+        PRESSURE_PHASE,
+      ).map(describePressureCollapse),
     ).toEqual([
       "pressure fell 3.8 bar in 0.9s from 10.8s while the target held at 9.0 bar",
     ]);
@@ -330,9 +353,10 @@ describe("detectPressureCollapses", () => {
     ];
 
     expect(
-      detectPressureCollapses(series(pressure, flat(9, pressure.length))).map(
-        describePressureCollapse,
-      ),
+      detectPressureCollapses(
+        series(pressure, flat(9, pressure.length)),
+        PRESSURE_PHASE,
+      ).map(describePressureCollapse),
     ).toEqual([
       "pressure fell 2.2 bar in 0.6s from 10.8s while the target held at 9.0 bar",
       "pressure fell 3.7 bar in 1.4s from 11.5s while the target held at 9.0 bar",
@@ -353,7 +377,9 @@ describe("detectPressureCollapses", () => {
     ];
     const target = [...flat(6, 6), ...flat(2.5, pressure.length - 6)];
 
-    expect(detectPressureCollapses(series(pressure, target))).toEqual([]);
+    expect(
+      detectPressureCollapses(series(pressure, target), PRESSURE_PHASE),
+    ).toEqual([]);
   });
 
   it("ignores a fall while the profile sets no pressure target", () => {
@@ -364,7 +390,10 @@ describe("detectPressureCollapses", () => {
     const pressure = [...flat(4, 6), 3.2, 2.4, 1.6, 1, 0.6, ...flat(0.5, 8)];
 
     expect(
-      detectPressureCollapses(series(pressure, flat(0, pressure.length))),
+      detectPressureCollapses(
+        series(pressure, flat(0, pressure.length)),
+        PRESSURE_PHASE,
+      ),
     ).toEqual([]);
   });
 
@@ -391,7 +420,9 @@ describe("detectPressureCollapses", () => {
     ];
     const target = [...flat(9, 6), ...flat(0, 5), ...flat(9, 11)];
 
-    expect(detectPressureCollapses(series(pressure, target))).toEqual([]);
+    expect(
+      detectPressureCollapses(series(pressure, target), PRESSURE_PHASE),
+    ).toEqual([]);
   });
 
   it("ignores the pressure release as the shot ends", () => {
@@ -406,6 +437,7 @@ describe("detectPressureCollapses", () => {
     expect(
       detectPressureCollapses(
         atTimes([10, 10.2, 10.4, 10.6], [9, 9, 9, 3], flat(9, 4)),
+        PRESSURE_PHASE,
       ),
     ).toEqual([]);
   });
@@ -421,6 +453,7 @@ describe("detectPressureCollapses", () => {
           [9, 9, 8, 6.5, 5.5, 5.5],
           [9, 6, 6, 6, 6, 6],
         ),
+        PRESSURE_PHASE,
       ),
     ).toEqual([]);
   });
@@ -433,18 +466,96 @@ describe("detectPressureCollapses", () => {
     ];
 
     expect(
-      detectPressureCollapses(series(pressure, flat(9, pressure.length))),
+      detectPressureCollapses(
+        series(pressure, flat(9, pressure.length)),
+        PRESSURE_PHASE,
+      ),
     ).toEqual([]);
   });
 
-  it("returns nothing when a series is too short or absent", () => {
-    expect(detectPressureCollapses({})).toEqual([]);
+  it("ignores a fall in a FLOW phase, whose pressure value is a limit", () => {
+    // A FLOW phase lowers its flow at 10 s under a steady 9 bar limit, and
+    // pressure follows the flow from 8 bar down to 4. Under a limit every
+    // other gate passes: the limit does not move, pressure tracks it and ends
+    // below it. The same series in a PRESSURE phase is a collapse, so the
+    // phase type is what refuses it.
+    const pressure = [...flat(8, 50), 7.2, 6.4, 5.6, 4.8, ...flat(4, 46)];
+    const flowStep = series(pressure, flat(9, pressure.length), 0, 0.2);
+
     expect(
-      detectPressureCollapses({
-        timeInShot: [0, 1],
-        pressure: [90, 20],
-        targetPressure: [90, 90],
+      detectPressureCollapses(flowStep, {
+        startIndexes: [0],
+        types: ["FLOW"],
       }),
+    ).toEqual([]);
+    expect(
+      detectPressureCollapses(flowStep, PRESSURE_PHASE).map(
+        describePressureCollapse,
+      ),
+    ).toEqual([
+      "pressure fell 4.0 bar in 1.0s from 9.8s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("measures a fall only from where its PRESSURE phase begins", () => {
+    // Pressure falls through a FLOW-to-PRESSURE boundary at sample 10 (11.5s).
+    // The part in the FLOW phase had no target, so the event starts at the
+    // first PRESSURE sample. It does not walk back to the plateau at 11.1s, as
+    // the same fall does when every sample is in a PRESSURE phase.
+    const pressure = [
+      ...flat(9, 8),
+      8.6,
+      8.2,
+      7.8,
+      7.4,
+      7,
+      6.6,
+      6.2,
+      ...flat(5.8, 9),
+    ];
+    const fall = series(pressure, flat(9, pressure.length));
+
+    expect(
+      detectPressureCollapses(fall, {
+        startIndexes: [0, 10],
+        types: ["FLOW", "PRESSURE"],
+      }).map(describePressureCollapse),
+    ).toEqual([
+      "pressure fell 2.0 bar in 0.8s from 11.5s while the target held at 9.0 bar",
+    ]);
+    expect(
+      detectPressureCollapses(fall, PRESSURE_PHASE).map(
+        describePressureCollapse,
+      ),
+    ).toEqual([
+      "pressure fell 3.2 bar in 1.2s from 11.1s while the target held at 9.0 bar",
+    ]);
+  });
+
+  it("reports nothing for a profile that names no phases", () => {
+    // No phase type means no sample can be shown to be in a PRESSURE phase.
+    expect(
+      detectPressureCollapses(collapseShot.datapoints, {
+        startIndexes: [],
+        types: [],
+      }),
+    ).toEqual([]);
+    expect(
+      detectPressureCollapses(collapseShot.datapoints, PRESSURE_PHASE),
+    ).toEqual([expect.objectContaining({ startSec: 11.1 })]);
+  });
+
+  it("returns nothing when a series is too short or absent", () => {
+    expect(detectPressureCollapses({}, PRESSURE_PHASE)).toEqual([]);
+    expect(
+      detectPressureCollapses(
+        {
+          timeInShot: [0, 1],
+          pressure: [90, 20],
+          targetPressure: [90, 90],
+        },
+        PRESSURE_PHASE,
+      ),
     ).toEqual([]);
   });
 
@@ -456,7 +567,10 @@ describe("detectPressureCollapses", () => {
     const full = series(pressure, flat(9, pressure.length));
 
     expect(
-      detectPressureCollapses({ ...full, pressure: [90, 90, 90] }),
+      detectPressureCollapses(
+        { ...full, pressure: [90, 90, 90] },
+        PRESSURE_PHASE,
+      ),
     ).toEqual([]);
   });
 
@@ -466,7 +580,10 @@ describe("detectPressureCollapses", () => {
     const full = series(pressure, flat(9, pressure.length));
 
     expect(
-      detectPressureCollapses({ ...full, targetPressure: [90, 90, 90] }),
+      detectPressureCollapses(
+        { ...full, targetPressure: [90, 90, 90] },
+        PRESSURE_PHASE,
+      ),
     ).toEqual([]);
   });
 });

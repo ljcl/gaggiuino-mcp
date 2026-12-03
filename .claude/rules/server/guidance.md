@@ -167,9 +167,9 @@ Three details are load-bearing:
   what the model will actually *see* — an event beginning `pressure fell` — not
   an internal concept. `phases[].events` is `string[]` with no discriminator
   field, so there is nothing else to key on. The converse is stated too: no
-  event is not proof the puck held, and a shot whose profile names no phases
-  produces no events at all because `extractPhaseSummary` returns before the
-  detector runs.
+  event is not proof the puck held. The detector reports no fall in a FLOW
+  phase, and a shot whose profile names no phases produces no events at all
+  because `extractPhaseSummary` returns before the detector runs.
 - **The numbers are defaults, not the server's opinion.** Band, dose and grinder
   resolution are equipment-specific, which is what `user_context` already exists
   to override.

@@ -19,7 +19,8 @@
  */
 import {
   type PairedSample,
-  pairedSamples,
+  type PhaseLayout,
+  pressureDrivenSamples,
   type TargetedSeries,
 } from "./pairing";
 
@@ -143,6 +144,11 @@ function windowEnd(
  *   start of the soak, where pressure genuinely drops fast, to the rate test as
  *   a fall against a held target. The end-below-target gate refuses it too,
  *   because pressure never reads below zero (see the last paragraph).
+ *   Outside a PRESSURE phase the target is `null` as well, because
+ *   `pressureDrivenSamples` reads a FLOW phase's value as a limit. A steady
+ *   limit passes every other gate: pressure under it tracks it and ends below
+ *   it. So the `null` is what keeps a commanded flow step from reading as a
+ *   collapse.
  * - **The target must not have moved.** When a profile commands a large
  *   mid-shot step, pressure follows it down fast; the machine did what it was
  *   told and nothing collapsed.
@@ -336,10 +342,21 @@ function measureFall(
   };
 }
 
+/**
+ * The pressure collapses in a shot, one per fall.
+ *
+ * `phases` says where each profile phase begins and what it drives. A fall is
+ * reported only where a PRESSURE phase held a target: every window that counts
+ * starts and ends in one, and so does the reading an event begins at. A
+ * profile that names no phases reports nothing, because no sample can be shown
+ * to be in a PRESSURE phase. `pressureDrivenSamples` in `./pairing` says why,
+ * and the server's deviation metric reads pressure through the same function.
+ */
 export function detectPressureCollapses(
   datapoints: TargetedSeries,
+  phases: PhaseLayout,
 ): PressureCollapse[] {
-  const samples = pairedSamples(datapoints, "pressure");
+  const samples = pressureDrivenSamples(datapoints, phases);
   const windows = mergeOverlapping(findFallingWindows(samples));
   return windows.map((window, i) =>
     measureFall(

@@ -4,6 +4,7 @@ import {
   londiniumShot32,
   londiniumShot33,
 } from "./__fixtures__/chart-data";
+import { flat, series } from "./__fixtures__/pressureSeries";
 import { detectPressureCollapses } from "./collapse";
 import {
   extractAnnotations,
@@ -351,14 +352,43 @@ describe("extractCollapses", () => {
   });
 
   it("bands nothing on a profile that names no phases", () => {
-    // The detector still finds the fall. The server reports events phase by
-    // phase, so it reports none here, and the chart must not draw one either.
+    // The detector finds the fall when it is told the shot is one PRESSURE
+    // phase. With no phase type to read, it finds none, as the server does,
+    // and the chart must not draw one either.
     const manual = { ...collapseShot, profile: { name: "Manual" } };
-    expect(detectPressureCollapses(manual.datapoints)).toHaveLength(1);
+    expect(
+      detectPressureCollapses(manual.datapoints, {
+        startIndexes: [0],
+        types: ["PRESSURE"],
+      }),
+    ).toHaveLength(1);
     expect(extractCollapses(manual)).toEqual([]);
     expect(extractCollapses({ ...manual, profile: { phases: [] } })).toEqual(
       [],
     );
+  });
+
+  it("bands nothing in a FLOW phase, whose pressure value is a limit", () => {
+    // A FLOW phase lowers its flow at 10 s under a steady 9 bar limit, and
+    // pressure follows it from 8 bar to 4. The same fall in a PRESSURE phase
+    // is banded, so the phase type is what keeps the band off the chart.
+    const pressure = [...flat(8, 50), 7.2, 6.4, 5.6, 4.8, ...flat(4, 46)];
+    const flowStep = {
+      ...collapseShot,
+      datapoints: {
+        ...series(pressure, flat(9, pressure.length), 0, 0.2),
+        targetPumpFlow: pressure.map((_, i) => (i < 50 ? 40 : 20)),
+      },
+      profile: { phases: [{ type: "FLOW" }] },
+    };
+
+    expect(extractCollapses(flowStep)).toEqual([]);
+    expect(
+      extractCollapses({
+        ...flowStep,
+        profile: { phases: [{ type: "PRESSURE" }] },
+      }),
+    ).toHaveLength(1);
   });
 
   it("bands nothing on the real captures", () => {

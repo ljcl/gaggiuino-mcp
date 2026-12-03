@@ -6,7 +6,9 @@ import {
 import { findFirstDrip } from "@gaggiuino/shot-graph/firstDrip";
 import {
   type PairedSample,
+  type PhaseLayout,
   pairedSamples,
+  pressureDrivenSamples,
 } from "@gaggiuino/shot-graph/pairing";
 import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
 import { z } from "zod";
@@ -125,10 +127,10 @@ export type ShotSummary = z.output<typeof ShotSummarySchema>;
  * and averaging those samples in reports a shot as off target for doing what
  * it was told.
  *
- * The caller decides which samples to pass. For temperature that is every
- * sample. For pressure it is only the samples in a PRESSURE phase, because a
- * FLOW phase's pressure value is a limit and not a target: see
- * `pressureDrivenSamples`.
+ * The caller decides which samples have a target. For temperature that is
+ * every sample the profile commanded. For pressure it is only the samples in a
+ * PRESSURE phase, because a FLOW phase's pressure value is a limit and not a
+ * target: see `pressureDrivenSamples` in `@gaggiuino/shot-graph/pairing`.
  *
  * `null` also covers a record with no `timeInShot`. `pairedSamples` needs a
  * time for each sample, so such a record gives none. The advertised
@@ -161,39 +163,43 @@ function meanDeviationFromTarget(samples: PairedSample[]): number | null {
 }
 
 /**
- * The pressure samples taken while the profile was driving pressure.
+ * Where each profile phase begins, and its type, for the two readings that
+ * need to know where the profile drove pressure: `pressureDeviationBar` and
+ * the collapse events.
  *
  * A phase drives one quantity and limits the other. A FLOW phase still sends a
  * `targetPressure`, but that value is the phase's pressure limit. Pressure is
  * meant to stay at or under it, and it sits well under it whenever the puck
  * offers little resistance. Falling short of a limit is not a missed target.
  * Londinium's fill shows it: a 4 bar limit, and pressure that climbs from 0.3
- * to 3.8 bar under it. So a sample counts only when the phase that holds it is
- * a PRESSURE phase.
+ * to 3.8 bar under it. Pressure also follows the flow down when a FLOW phase
+ * lowers its flow, and that fall is not a collapse. So both readings pass this
+ * layout to `pressureDrivenSamples`, which keeps a pressure target only in a
+ * PRESSURE phase.
  *
- * The phase comes from `phaseStartIndexes`, the same segmentation the phase
- * breakdown and the chart use, so this metric and the breakdown agree on which
- * phase each sample is in. Each sample's wire `index` finds its phase.
+ * The starts come from `phaseStartIndexes`, the same segmentation the phase
+ * breakdown and the chart use, so the metric, the events and the breakdown
+ * agree on which phase each sample is in. Each sample's wire `index` finds its
+ * phase.
  *
- * A profile that names no phases gives no type to read. None of its samples
- * count, so the metric is `null`, and the phase breakdown says the phases are
- * not available. A number that might include a fill's pressure limit would be
- * repeated as fact, and that is worse than no number.
+ * A profile that names no phases gives no type to read. No sample has a
+ * target, so the metric is `null`, no event is reported, and the phase
+ * breakdown says the phases are not available. A number that might include a
+ * fill's pressure limit would be repeated as fact, and that is worse than no
+ * number.
  *
- * So the metric inherits the segmentation's labels, and its mistakes. A
+ * So both readings inherit the segmentation's labels, and its mistakes. A
  * boundary the segmentation puts in the wrong place, such as after a phase
- * the machine skipped, moves samples into the wrong phase. That changes this
- * number in all three shot tools, not only the breakdown.
+ * the machine skipped, moves samples into the wrong phase. That changes the
+ * metric and the events in all three shot tools, not only the breakdown.
  */
-function pressureDrivenSamples(shotData: ShotData): PairedSample[] {
+function phaseLayout(shotData: ShotData): PhaseLayout {
   const { datapoints, profile } = shotData;
   const profilePhases = profile.phases ?? [];
-  const startIndexes = phaseStartIndexes(datapoints, profilePhases.length);
-
-  return pairedSamples(datapoints, "pressure").filter((sample) => {
-    const phase = startIndexes.findLastIndex((start) => start <= sample.index);
-    return profilePhases[phase]?.type === "PRESSURE";
-  });
+  return {
+    startIndexes: phaseStartIndexes(datapoints, profilePhases.length),
+    types: profilePhases.map((phase) => phase.type),
+  };
 }
 
 export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
@@ -235,7 +241,7 @@ export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
       pairedSamples(datapoints, "temperature"),
     ),
     pressureDeviationBar: meanDeviationFromTarget(
-      pressureDrivenSamples(shotData),
+      pressureDrivenSamples(datapoints, phaseLayout(shotData)),
     ),
     targetWeightG: targetWeight,
   };
@@ -316,9 +322,10 @@ function findPhaseCandidates(
  * phase begins at `0`, and position `i` holds the start of `phases[i]`. This is
  * the selection half of the rule `findPhaseCandidates` describes.
  *
- * The phase breakdown and `pressureDeviationBar` both read phases from here,
- * so they cannot place a sample in two different phases. Empty when the profile
- * names no phases: then there is nothing to bound the count, or to name.
+ * The phase breakdown, `pressureDeviationBar` and the collapse events all read
+ * phases from here, so they cannot place a sample in two different phases.
+ * Empty when the profile names no phases: then there is nothing to bound the
+ * count, or to name.
  */
 function phaseStartIndexes(
   datapoints: ShotData["datapoints"],
@@ -348,9 +355,10 @@ function extractPhaseSummary(shotData: ShotData): PhaseSummary[] {
     return [];
   }
 
-  const startIndexes = phaseStartIndexes(datapoints, profilePhases.length);
+  const layout = phaseLayout(shotData);
+  const { startIndexes } = layout;
   const lastIndex = times.length - 1;
-  const collapses = detectPressureCollapses(datapoints);
+  const collapses = detectPressureCollapses(datapoints, layout);
 
   return startIndexes.map((startIdx, i) => {
     const nextStart = startIndexes[i + 1];
