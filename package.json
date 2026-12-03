@@ -35,11 +35,11 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.14",
     "@storybook/addon-vitest": "10.6.2",
-    "@vitest/browser-playwright": "5.0.2",
-    "@vitest/coverage-v8": "5.0.2",
+    "@vitest/browser-playwright": "5.0.5",
+    "@vitest/coverage-v8": "5.0.5",
     "knip": "6.36.0",
     "playwright": "1.63.0",
     "turbo": "2.10.13",
-    "vitest": "5.0.2"
+    "vitest": "5.0.5"
   }
 }
