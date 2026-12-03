@@ -1,4 +1,13 @@
-import { type FocusEvent, useId, useMemo, useState } from "react";
+import {
+  type FocusEvent,
+  type KeyboardEvent,
+  type RefObject,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Area,
   CartesianGrid,
@@ -85,6 +94,16 @@ const MIN_LABELLED_PHASE_WIDTH = 0.08;
 /** How strongly a collapse band tints the plot behind it. */
 const COLLAPSE_BAND_OPACITY = 0.15;
 
+/**
+ * The keys recharts' `accessibilityLayer` handles on the plot. The arrows
+ * move the tooltip one sample, and Enter shows or hides it.
+ */
+const TOOLTIP_KEYS: ReadonlySet<string> = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "Enter",
+]);
+
 export function ShotGraph({
   data,
   primaryMeta,
@@ -168,21 +187,46 @@ export function ShotGraph({
   /*
    * The keyboard readout. `accessibilityLayer` makes the plot a focusable
    * `role="application"`, and the arrow keys move the tooltip along the shot.
-   * The tooltip is only drawn, so its reading also goes to a live region. It
-   * goes there only while the plot has focus: a pointer moving over the chart
-   * would otherwise fill the region, and re-render the chart, on every sample.
+   * The tooltip is only drawn, so its reading also goes to a live region.
+   *
+   * The region speaks only while the keyboard drives the tooltip. Focus alone
+   * does not show that: a click also focuses the plot, and then the pointer
+   * moves the same tooltip. If the region followed the pointer, it would
+   * announce each sample the pointer crossed, and re-render the chart for
+   * each one. So:
+   *
+   * - Focus on the plot turns the readout on, unless the user last pressed a
+   *   pointer rather than a key (`useLastInput`). A click that focuses the
+   *   plot, or a window that gets focus back after one, says nothing.
+   * - A key the plot handles turns it on (`TOOLTIP_KEYS`).
+   * - A pointer press or move anywhere on the chart turns it off.
+   * - Focus that leaves the plot turns it off and clears the reading, so
+   *   focus that comes back does not repeat an old reading.
    */
   const surfaceHintId = useId();
-  const [surfaceFocused, setSurfaceFocused] = useState(false);
+  const lastInput = useLastInput();
+  const [keyboardReadout, setKeyboardReadout] = useState(false);
   const [reading, setReading] = useState<string | null>(null);
+  const stopReadout = () => {
+    // Checked first, because a pointer move fires many times a second.
+    if (!keyboardReadout) return;
+    setKeyboardReadout(false);
+    setReading(null);
+  };
   const handleFocus = (event: FocusEvent) => {
-    if (isPlotSurface(event.target)) setSurfaceFocused(true);
+    if (isPlotSurface(event.target) && lastInput.current === "keyboard") {
+      setKeyboardReadout(true);
+    }
+  };
+  const handleKeyDown = (event: KeyboardEvent) => {
+    // Other keys move nothing. Tab, for one, takes focus off the plot, and
+    // turning the readout on first would announce a reading as focus leaves.
+    if (isPlotSurface(event.target) && TOOLTIP_KEYS.has(event.key)) {
+      setKeyboardReadout(true);
+    }
   };
   const handleBlur = (event: FocusEvent) => {
-    if (!isPlotSurface(event.target)) return;
-    setSurfaceFocused(false);
-    // Cleared, so focusing the plot again does not repeat an old reading.
-    setReading(null);
+    if (isPlotSurface(event.target)) stopReadout();
   };
 
   const showTemperature = show("temperature") || show("temperatureCmp");
@@ -257,7 +301,7 @@ export function ShotGraph({
         read out.
       </p>
       <p className={styles.visuallyHidden} role="status">
-        {surfaceFocused ? reading : null}
+        {keyboardReadout ? reading : null}
       </p>
       {/*
         `group`, not `img`: the container holds the legend's toggle buttons,
@@ -276,6 +320,9 @@ export function ShotGraph({
         height="100%"
         onBlur={handleBlur}
         onFocus={handleFocus}
+        onKeyDown={handleKeyDown}
+        onPointerDown={stopReadout}
+        onPointerMove={stopReadout}
         role="group"
         style={{ aspectRatio: tokens.aspect }}
         width="100%"
@@ -387,7 +434,7 @@ export function ShotGraph({
           <RechartsTooltip
             content={
               <ChartTooltip
-                onReading={surfaceFocused ? setReading : undefined}
+                onReading={keyboardReadout ? setReading : undefined}
               />
             }
             isAnimationActive={false}
@@ -573,6 +620,35 @@ export function ShotGraph({
 /** Whether a focus event is the plot's own surface, not a legend button. */
 function isPlotSurface(target: EventTarget): boolean {
   return target instanceof Element && target.matches("svg.recharts-surface");
+}
+
+/**
+ * How the user last acted on the page: with a key or with a pointer. The plot
+ * reads it when it takes focus, to tell focus from Tab apart from focus from a
+ * click. It starts at "keyboard", so focus that no input caused, such as a
+ * screen reader moving to the plot, turns the readout on.
+ *
+ * It listens on the whole page, in the capture phase, because the key or
+ * press that moves focus to the plot can happen anywhere: Tab on a legend
+ * button, or a tap on the plot itself.
+ */
+function useLastInput(): RefObject<"keyboard" | "pointer"> {
+  const last = useRef<"keyboard" | "pointer">("keyboard");
+  useEffect(() => {
+    const onKey = () => {
+      last.current = "keyboard";
+    };
+    const onPointer = () => {
+      last.current = "pointer";
+    };
+    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("pointerdown", onPointer, true);
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("pointerdown", onPointer, true);
+    };
+  }, []);
+  return last;
 }
 
 /** Total time the phase regions cover; 1 when there are none, to avoid /0. */

@@ -68,10 +68,25 @@ function joinPhrase(parts: string[]): string {
   return `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 }
 
+/**
+ * What a marker marks, said before its label. On screen, the peak-pressure
+ * label is the value alone ("9.3 bar"), and its place on the pressure curve
+ * says what it is. A screen reader gets no place, so the narration names it.
+ * A label that already says what it marks, such as "First drip", needs no
+ * name.
+ */
+const MARKER_NAMES: Readonly<Record<string, string>> = {
+  peakPressure: "peak pressure",
+};
+
 /** Each marker with the time it marks, as one list read aloud. */
 function describeMarkers(markers: readonly Annotation[]): string {
   return joinPhrase(
-    markers.map((marker) => `${marker.label} at ${round(marker.time)} seconds`),
+    markers.map((marker) => {
+      const name = MARKER_NAMES[marker.metric];
+      const phrase = name ? `${name} ${marker.label}` : marker.label;
+      return `${phrase} at ${round(marker.time)} seconds`;
+    }),
   );
 }
 

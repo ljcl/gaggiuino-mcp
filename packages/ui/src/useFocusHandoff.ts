@@ -14,7 +14,9 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
  *
  * - If the user moved focus somewhere else first, it does nothing. So a
  *   change the user did not start, such as a host's comparison that arrives,
- *   cannot take focus from them.
+ *   cannot take focus from them. This includes focus that the user moved to
+ *   `<body>`, which fires no `focusin`: a click on a part of the card that
+ *   takes no focus does this. The hook sees the `focusout` instead.
  * - If the frame does not have focus, it does nothing, so it never takes
  *   focus from the host page.
  * - If no successor is on the page yet, it waits. A control that goes away
@@ -37,8 +39,35 @@ export function useFocusHandoff(
           ? target
           : null;
     };
+    // Focus that leaves for `<body>` fires `focusout` with no related target.
+    // Chromium fires the same event when it removes the focused element, and
+    // that case is the one this hook exists for. So the check waits a
+    // microtask: by then a removed element is off the page. React removes the
+    // element and runs the layout effect below in one commit, so the effect
+    // still sees it. An element still on the page after the microtask lost
+    // focus because the user moved it. The check also needs the frame to
+    // have focus. Focus that left for the host page comes back to the same
+    // element, so the hook keeps it.
+    const forget = (event: FocusEvent) => {
+      const { relatedTarget, target } = event;
+      if (relatedTarget !== null || target !== last.current) return;
+      queueMicrotask(() => {
+        if (
+          last.current === target &&
+          target instanceof Element &&
+          target.isConnected &&
+          document.hasFocus()
+        ) {
+          last.current = null;
+        }
+      });
+    };
     document.addEventListener("focusin", record);
-    return () => document.removeEventListener("focusin", record);
+    document.addEventListener("focusout", forget);
+    return () => {
+      document.removeEventListener("focusin", record);
+      document.removeEventListener("focusout", forget);
+    };
   }, [container]);
 
   useLayoutEffect(() => {

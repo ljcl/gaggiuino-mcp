@@ -582,6 +582,124 @@ export const PointerLeavesReadoutEmpty: Story = {
 };
 
 /**
+ * Every text a live region holds from now on, even for one render. Call the
+ * returned function to stop and read the list. A check after each step would
+ * miss a reading that the next render took out again, and a screen reader
+ * may still have spoken it.
+ */
+function recordSpoken(region: HTMLElement): () => string[] {
+  const spoken: string[] = [];
+  // React puts new text in as a node, and changes text it already put in. A
+  // change keeps the text it replaced, so a text that one render put in and
+  // the next changed is still read here.
+  const read = (records: MutationRecord[]) => {
+    for (const record of records) {
+      if (record.oldValue) spoken.push(record.oldValue);
+      for (const node of record.addedNodes) {
+        if (node.textContent) spoken.push(node.textContent);
+      }
+    }
+  };
+  const observer = new MutationObserver(read);
+  observer.observe(region, {
+    characterData: true,
+    characterDataOldValue: true,
+    childList: true,
+    subtree: true,
+  });
+  return () => {
+    read(observer.takeRecords());
+    observer.disconnect();
+    if (region.textContent) spoken.push(region.textContent);
+    return [...new Set(spoken)];
+  };
+}
+
+/**
+ * A click focuses the plot too, because `accessibilityLayer` makes it
+ * focusable. Focus is therefore not proof of keyboard use.
+ *
+ * - After the click, the pointer moves the tooltip across three readings, and
+ *   the live region says none of them.
+ * - The window loses focus and gets it back, and the plot takes focus again.
+ *   No key was pressed, so the region still says nothing.
+ * - An arrow key hands the readout back to the keyboard, and the next pointer
+ *   move takes it away again.
+ * - Tab from the plot moves no tooltip, so the region says nothing as focus
+ *   leaves. Shift+Tab brings focus back by key, so the region speaks again.
+ */
+export const ClickedPlotLeavesReadoutEmpty: Story = {
+  args: KeyboardReadout.args,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const surface = await plotSurface(canvasElement);
+    const readout = canvas.getByRole("status");
+    const tooltip = () =>
+      canvasElement.querySelector(".recharts-tooltip-wrapper")?.textContent ??
+      "";
+
+    let spoken = recordSpoken(readout);
+    await userEvent.click(surface);
+    await expect(surface).toHaveFocus();
+    await settle();
+    await expect(readout).toBeEmptyDOMElement();
+
+    const box = surface.getBoundingClientRect();
+    const pointAt = (fraction: number) =>
+      userEvent.pointer({
+        coords: {
+          clientX: box.left + box.width * fraction,
+          clientY: box.top + box.height / 2,
+        },
+        target: surface,
+      });
+    const shown = new Set<string>();
+    for (const fraction of [0.25, 0.5, 0.75]) {
+      await pointAt(fraction);
+      await waitFor(() => {
+        expect(tooltip()).toMatch(/bar/);
+        expect([...shown]).not.toContain(tooltip());
+      });
+      shown.add(tooltip());
+      await settle();
+      await expect(readout).toBeEmptyDOMElement();
+    }
+    await expect(surface).toHaveFocus();
+
+    // The user goes to another window and comes back. The plot loses focus
+    // and takes it again, with no key pressed in between.
+    fireEvent.focusOut(surface);
+    fireEvent.focusIn(surface);
+    await settle();
+    await expect(spoken()).toEqual([]);
+
+    await userEvent.keyboard("{ArrowRight}");
+    await waitFor(() =>
+      expect(readout).toHaveTextContent(/^At [\d.]+ seconds: /),
+    );
+
+    await pointAt(0.4);
+    await waitFor(() => expect(readout).toBeEmptyDOMElement());
+    await pointAt(0.6);
+    await settle();
+    await expect(readout).toBeEmptyDOMElement();
+
+    spoken = recordSpoken(readout);
+    await userEvent.tab();
+    await expect(surface).not.toHaveFocus();
+    await settle();
+    await expect(spoken()).toEqual([]);
+
+    // A click came before, but a key brings focus back, so the region speaks.
+    await userEvent.tab({ shift: true });
+    await expect(surface).toHaveFocus();
+    await waitFor(() =>
+      expect(readout).toHaveTextContent(/^At [\d.]+ seconds: /),
+    );
+  },
+};
+
+/**
  * The description names the markers the chart draws, each with its time, and
  * no others. Hide pressure and weight, and both markers leave the plot and
  * the description together.
@@ -595,7 +713,7 @@ export const DescriptionFollowsMarkers: Story = {
       canvasElement.querySelectorAll(".recharts-reference-dot"),
     ).toHaveLength(2);
     await expect(chartDescription(canvasElement)).toContain(
-      "Marked points: First drip at 2.5 seconds and 9.3 bar at 16.3 seconds.",
+      "Marked points: First drip at 2.5 seconds and peak pressure 9.3 bar at 16.3 seconds.",
     );
 
     await userEvent.click(canvas.getByRole("button", { name: "Pressure" }));
@@ -680,10 +798,10 @@ export const MobileMarkers: Story = {
     ).toHaveLength(2);
     const description = chartDescription(canvasElement);
     await expect(description).toContain(
-      "Marked points: 9.3 bar at 16.3 seconds.",
+      "Marked points: peak pressure 9.3 bar at 16.3 seconds.",
     );
     await expect(description).toContain(
-      "Marked on the compared shot: 9.3 bar at 16.2 seconds.",
+      "Marked on the compared shot: peak pressure 9.3 bar at 16.2 seconds.",
     );
     await expect(description).not.toContain("First drip");
   },

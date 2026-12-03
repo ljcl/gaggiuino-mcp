@@ -1,3 +1,4 @@
+import { type LayoutMode } from "@gaggiuino/ui";
 import {
   createFakeApp,
   errorResult,
@@ -1245,21 +1246,36 @@ async function pressEnterOn(button: HTMLElement): Promise<void> {
 }
 
 /**
- * A keyboard user compares two shots, and focus stays with them at each step.
+ * Lay the app out as desktop for one story.
  *
- * - While the shot loads, "Loading..." keeps focus and ignores another press.
- *   A `disabled` button would drop focus onto `<body>`.
- * - When the shot arrives, focus moves to "Dismiss comparison", which
- *   replaced the button the user pressed, and a live region announces the
- *   comparison.
- * - Dismissing it puts focus back on "Compare previous".
+ * The story runner's window is narrower than the mobile breakpoint, and no
+ * host signal can overrule a narrow window. So this reports a wider window
+ * while the story runs, and puts the real width back after it.
  */
-export const KeyboardCompare: Story = {
-  ...hosted({
-    toolInput: { shot_id: "33" },
-    tools: { get_shot_raw_json: rawJson },
-  }),
-  play: async ({ canvasElement, loaded }) => {
+function desktopWindow(): () => void {
+  const own = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: 1024,
+  });
+  window.dispatchEvent(new Event("resize"));
+  return () => {
+    if (own) Object.defineProperty(window, "innerWidth", own);
+    else Reflect.deleteProperty(window, "innerWidth");
+    window.dispatchEvent(new Event("resize"));
+  };
+}
+
+/**
+ * The steps of `KeyboardCompare`, in the header of one layout.
+ *
+ * The two layouts build the header differently, so the flow runs in each.
+ * The mobile header puts the compared shot under this one, after "vs". The
+ * desktop header gives the compared shot a column of its own. The play checks
+ * which header it is in, so a story that lands in the other layout fails.
+ */
+function keyboardCompare(layout: LayoutMode): Story["play"] {
+  return async ({ canvasElement, loaded }) => {
     const fake = fakeOf(loaded);
     const canvas = within(canvasElement);
     await pressEnterOn(
@@ -1282,6 +1298,8 @@ export const KeyboardCompare: Story = {
       name: "Dismiss comparison",
     });
     await waitFor(() => expect(dismiss).toHaveFocus());
+    if (layout === "mobile") await expect(canvas.getByText("vs")).toBeVisible();
+    else await expect(canvas.queryByText("vs")).toBeNull();
     await expect(liveTexts(canvasElement)).toContain(
       `${COMPARISON_SHOWN} Compared with Londinium (38.1 grams in 26.4 ` +
         "seconds): 0.5 grams less and 2.8 seconds more.",
@@ -1294,6 +1312,65 @@ export const KeyboardCompare: Story = {
         canvas.getByRole("button", { name: "Compare previous" }),
       ).toHaveFocus(),
     );
+  };
+}
+
+/**
+ * A keyboard user compares two shots, and focus stays with them at each step.
+ *
+ * - While the shot loads, "Loading..." keeps focus and ignores another press.
+ *   A `disabled` button would drop focus onto `<body>`.
+ * - When the shot arrives, focus moves to "Dismiss comparison", which
+ *   replaced the button the user pressed, and a live region announces the
+ *   comparison.
+ * - Dismissing it puts focus back on "Compare previous".
+ */
+export const KeyboardCompare: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  globals: { viewport: { value: "claudeIosCard" } },
+  play: keyboardCompare("mobile"),
+};
+
+/** The same flow in the desktop header. */
+export const KeyboardCompareDesktop: Story = {
+  ...KeyboardCompare,
+  beforeEach: desktopWindow,
+  globals: {},
+  play: keyboardCompare("desktop"),
+};
+
+/**
+ * The user presses "Compare previous", and then clicks a part of the card
+ * that takes no focus. Focus moves to `<body>`, and no `focusin` says so.
+ * When the comparison arrives, focus stays where the user put it. It does not
+ * move to "Dismiss comparison".
+ */
+export const ClickAwayDuringCompare: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    const page = canvasElement.ownerDocument;
+    await pressEnterOn(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    const previous = await fake.nextToolCall("get_previous_shot_json");
+
+    await userEvent.click(canvas.getByText(SHOT_33));
+    await expect(page.activeElement).toBe(page.body);
+
+    previous.resolve(jsonResult(londiniumShot32));
+    await expect(
+      await canvas.findByRole("button", { name: "Dismiss comparison" }),
+    ).toBeVisible();
+    await settle();
+    await expect(page.activeElement).toBe(page.body);
   },
 };
 

@@ -14,7 +14,7 @@ Remote MCP server for integrating a Gaggiuino espresso machine with AI tools.
 - `apps/server/` - MCP server (tools, prompts, resources, client)
 - `apps/storybook/` - Standalone Storybook app, serves stories from all packages
 - `packages/shot-graph/` - React + Recharts MCP App for interactive shot graphs
-- `packages/ui/` - Shared MCP app shell: host plumbing (`src/host/`) plus presentational components (AppShell, ErrorState, ToolbarButton, Legend, Skeleton, Tooltip) and an `ErrorBoundary`
+- `packages/ui/` - Shared MCP app shell: host plumbing (`src/host/`) plus presentational components (AppShell, ErrorState, ToolbarButton, Legend, Skeleton, Tooltip), an `ErrorBoundary` and the `useFocusHandoff` hook
 - `packages/design-system/` - Shared design tokens, components, and host theme presets
 - `packages/vite-config/` - Shared Vite config helpers for MCP Apps
 - `packages/tsconfig/` - Shared TypeScript configurations
@@ -1413,6 +1413,13 @@ cannot render in a story.
 presentational components. It is the shell's one class component, because React
 has no hook that catches a render error.
 
+`useFocusHandoff` (`packages/ui/src/useFocusHandoff.ts`) sits there too,
+because it reads the page and not the host. When a render removes the control
+that has focus, it moves focus to the first successor that exists, so a
+keyboard user does not land on `<body>`. `AppShell` takes a `ref` to its card,
+which the hook takes as the container to watch. "Keyboard focus and narration
+keep up with the view" has the rules.
+
 Four rules the shell exists to enforce:
 
 - **Never invent an error message.** `readToolJson` throws `ServerToolError`
@@ -1521,45 +1528,75 @@ Four things are load-bearing:
 ### Keyboard focus and narration keep up with the view
 
 The axe gate checks the markup. It does not check what a keyboard or screen
-reader user meets when the view changes. Four rules cover that. Stories pin
-each one with `userEvent.keyboard`: `KeyboardCompare`,
-`KeyboardCompareFailsThenRetry`, `KeyboardNoOlderShot`,
-`KeyboardRestoreHostComparison` and `HostComparisonLeavesFocusAlone` in
-`ShotGraphApp.stories.tsx`, and `KeyboardReadout` in `ShotGraph.stories.tsx`.
+reader user meets when the view changes. Four rules cover that, and stories
+pin each one:
+
+- In `ShotGraphApp.stories.tsx`, `KeyboardCompare`, `KeyboardCompareDesktop`,
+  `KeyboardCompareFailsThenRetry`, `KeyboardNoOlderShot` and
+  `KeyboardRestoreHostComparison` press keys with `userEvent.keyboard` and
+  check focus after each step. `HostComparisonLeavesFocusAlone` and
+  `ClickAwayDuringCompare` put focus somewhere else first.
+- In `ShotGraph.stories.tsx`, `KeyboardReadout`, `PointerLeavesReadoutEmpty`,
+  `ClickedPlotLeavesReadoutEmpty`, `DescriptionFollowsMarkers` and
+  `MobileMarkers` pin the readout and the description.
+
+The rules:
 
 - **Focus never falls to `<body>` in the compare flow.** Each step removes the
-  button the user pressed. `useFocusHandoff`
-  (`packages/ui/src/useFocusHandoff.ts`) moves focus to the control that
+  button the user pressed. `useFocusHandoff` moves focus to the control that
   replaced it. That is "Dismiss comparison" when a comparison arrives, and the
   compare button after a dismissal or a banner Retry. When the compare fails,
   it is the banner's Retry, or the banner itself when the failure is final
-  (`ErrorState` takes `tabIndex={-1}` for this).
+  (`ErrorState` takes `tabIndex={-1}` for this). "Compare #N" and "Dismiss
+  comparison" hand focus to each other the same way for a comparison the host
+  asked for.
   - While the shot loads, the compare button is `aria-disabled`, not
     `disabled`, and ignores presses. A disabled button loses focus.
   - The hook moves focus only when the focused element left the page and focus
     is on `<body>`. So a comparison the host asked for cannot take focus from
     the user. An `autoFocus` on "Dismiss comparison" fails
     `HostComparisonLeavesFocusAlone`.
+  - Focus the user moved to `<body>` stays there. A click on a part of the
+    card that takes no focus does this, and fires `focusout` but no `focusin`.
+    Chromium fires the same `focusout` when it removes the focused element. So
+    the hook waits a microtask, and forgets the element only if it is still on
+    the page.
   - The hook runs on every render of the chart's view, so a primary Retry also
     lands on the compare button when the chart arrives.
+  - The two layouts build the header differently, so the flow runs in each.
+    The story frame is narrower than the mobile breakpoint, and no host signal
+    overrules a narrow window. So `KeyboardCompareDesktop` reports a wider
+    `window.innerWidth` while it runs.
 - **A comparison is said aloud.** A polite live region in `ShotGraphApp`
   announces each comparison (`describeComparisonShown`). It stays mounted
   across both views, so a view switch does not announce it again. A failure is
   the banner's `role="alert"` to announce.
-- **The keyboard readout is spoken.** `accessibilityLayer` makes the plot a
-  focusable `role="application"`, and its arrow keys move the tooltip. The plot
-  has a name ("Shot readings"), and its description says what the keys do.
-  `ChartTooltip` reports its reading (`describeReading`) to a live region. The
-  region speaks only while the plot has focus. A pointer that moves over the
-  chart would otherwise fill it, and re-render the chart, on every sample.
-  `PointerLeavesReadoutEmpty` pins that. Recharts puts the legend before the
-  plot in the page, so Tab reaches the legend buttons first.
+- **The keyboard readout is spoken, and only for the keyboard.**
+  `accessibilityLayer` makes the plot a focusable `role="application"`, and its
+  arrow keys move the tooltip. The plot has a name ("Shot readings"), and its
+  description says what the keys do. `ChartTooltip` reports its reading
+  (`describeReading`) to a live region.
+  - Focus does not show that the keyboard drives the tooltip. A click focuses
+    the plot too, and then the pointer moves the same tooltip. A region that
+    followed the pointer would announce each sample the pointer crossed, and
+    re-render the chart for each one.
+  - So the region speaks only after keyboard input. Focus on the plot turns it
+    on when the last input on the page was a key (`useLastInput` in
+    `ShotGraph.tsx`), and so does a key the plot handles. A pointer press or
+    move on the chart, or focus that leaves the plot, turns it off. A window
+    that gets focus back after a click says nothing.
+  - `ClickedPlotLeavesReadoutEmpty` records every text the region holds. A
+    reading that one render put in and the next took out still fails it.
+  - Recharts puts the legend before the plot in the page, so Tab reaches the
+    legend buttons first.
 - **The description names only the markers that are drawn.** `drawnMarkers`
   (`markers.ts`) decides which markers the chart draws. A marker goes with its
   series, and mobile drops "First drip". `ShotGraph` passes the one result to
   `renderAnnotations` and to `describeChart`, so the two cannot disagree. The
   description names each marker with its time, and names the compared shot's
-  markers too.
+  markers too. The peak's label on screen is its value alone ("9.3 bar"), and
+  its place on the pressure curve says what it marks. So the description says
+  "peak pressure 9.3 bar".
 
 ### Stories run the whole app against a fake host
 

@@ -68,8 +68,34 @@ describe("describeChart", () => {
       primary: PRIMARY,
     });
     expect(desc).toContain(
-      "Marked points: First drip at 6.6 seconds and 9.1 bar at 12 seconds.",
+      "Marked points: First drip at 6.6 seconds and peak pressure 9.1 bar at 12 seconds.",
     );
+  });
+
+  // The peak's label is the value alone. On screen, its place on the pressure
+  // curve says what it marks. Read aloud, only the words can say it.
+  it("says what a value-only marker marks", () => {
+    const { desc } = describeChart({
+      data: DATA,
+      markers: { comparison: [], primary: [PEAK] },
+      primary: PRIMARY,
+    });
+    expect(desc).toContain(
+      "Marked points: peak pressure 9.1 bar at 12 seconds.",
+    );
+    expect(desc).not.toContain("Marked points: 9.1 bar");
+  });
+
+  it("reads a marker it has no name for by its label alone", () => {
+    const { desc } = describeChart({
+      data: DATA,
+      markers: {
+        comparison: [],
+        primary: [{ ...PEAK, label: "Channel", metric: "channel", time: 5 }],
+      },
+      primary: PRIMARY,
+    });
+    expect(desc).toContain("Marked points: Channel at 5 seconds.");
   });
 
   it("names the compared shot's markers after the comparison", () => {
@@ -84,7 +110,7 @@ describe("describeChart", () => {
     });
     expect(desc).not.toContain("Marked points:");
     expect(desc).toMatch(
-      /Compared with Turbo .*\. Marked on the compared shot: 8\.7 bar at 11\.4 seconds\./,
+      /Compared with Turbo .*\. Marked on the compared shot: peak pressure 8\.7 bar at 11\.4 seconds\./,
     );
   });
 
@@ -282,7 +308,7 @@ describe("describeChart's marked points", () => {
 
   it("names both markers while their series are drawn", () => {
     expect(describeDrawn(DEFAULT_HIDDEN_SERIES, "desktop")).toContain(
-      "Marked points: First drip at 6.6 seconds and 9.1 bar at 12 seconds.",
+      "Marked points: First drip at 6.6 seconds and peak pressure 9.1 bar at 12 seconds.",
     );
   });
 
@@ -296,7 +322,7 @@ describe("describeChart's marked points", () => {
 
   it("keeps the peak when only weight is hidden", () => {
     expect(describeDrawn(new Set(["shotWeight"]), "desktop")).toContain(
-      "Marked points: 9.1 bar at 12 seconds.",
+      "Marked points: peak pressure 9.1 bar at 12 seconds.",
     );
   });
 
@@ -304,9 +330,11 @@ describe("describeChart's marked points", () => {
   // description name it.
   it("leaves out first drip on mobile", () => {
     const desc = describeDrawn(DEFAULT_HIDDEN_SERIES, "mobile", true);
-    expect(desc).toContain("Marked points: 9.1 bar at 12 seconds.");
     expect(desc).toContain(
-      "Marked on the compared shot: 9.1 bar at 12 seconds.",
+      "Marked points: peak pressure 9.1 bar at 12 seconds.",
+    );
+    expect(desc).toContain(
+      "Marked on the compared shot: peak pressure 9.1 bar at 12 seconds.",
     );
     expect(desc).not.toContain("First drip");
   });
