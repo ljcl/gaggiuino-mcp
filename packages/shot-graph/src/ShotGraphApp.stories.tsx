@@ -95,10 +95,16 @@ const SERVER_TOOLS = {
   get_shot_raw_json: rawJson,
 };
 
-/** Render the app against the fake host that a loader put in `loaded.fake`. */
-const renderHosted: Story["render"] = (args, { loaded }) => (
-  <ShotGraphApp {...args} useConnect={fakeOf(loaded).useConnect} />
-);
+/**
+ * Render the app against the fake host that a loader put in `loaded.fake`.
+ * Storybook runs the loaders again when a story re-renders, for example when
+ * a control or the theme changes. The key then mounts a new app on the new
+ * fake, because an app cannot change its `useConnect`.
+ */
+const renderHosted: Story["render"] = (args, { loaded }) => {
+  const fake = fakeOf(loaded);
+  return <ShotGraphApp {...args} key={fake.id} useConnect={fake.useConnect} />;
+};
 
 /**
  * Render the app against a new fake host. A loader makes the fake, so each
@@ -268,6 +274,26 @@ export const Ready: Story = {
 
     await waitFor(() => expect(contextUpdates(fake)).toHaveLength(1));
     await expect(contextUpdates(fake)[0]).toContain("Shot #33 (Londinium)");
+  },
+};
+
+/**
+ * The handshake names the app and declares both display modes. `ui/initialize`
+ * sends the declaration as `appCapabilities`. The spec lets a host decline a
+ * mode the app did not declare, and then the fullscreen button would do
+ * nothing.
+ */
+export const DeclaresDisplayModes: Story = {
+  ...hosted({ toolInput: { shot_id: "33" }, tools: SERVER_TOOLS }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    await within(canvasElement).findByText(SHOT_33);
+    await expect(fake.connectOptions?.appInfo).toMatchObject({
+      name: "Shot Graph",
+    });
+    await expect(fake.connectOptions?.capabilities).toEqual({
+      availableDisplayModes: ["inline", "fullscreen"],
+    });
   },
 };
 

@@ -1688,6 +1688,18 @@ stories. The slow story shortens the first so it does not wait four seconds.
 The context stories lengthen the second so that two clicks always land inside
 one window, even on a loaded CI runner.
 
+The fake also records the options the app passed to `useConnect`
+(`connectOptions`), so `DeclaresDisplayModes` checks the `capabilities` that
+`ui/initialize` sends. Each fake has an `id`, and the stories key the app on it.
+Storybook runs the loaders again when a story re-renders, and an app cannot
+change its `useConnect`, so a new fake must mount a new app.
+
+An app reads only part of what a hook returns, so its stories cannot pin a
+hook's own contract. `packages/ui/src/host/HostHooks.stories.tsx` renders a
+hook alone against the fake and reads its return value: `toolInputEnd` is
+`null` whenever `toolInput` is set, and `flush` drops the pending debounced
+update.
+
 ## Design tokens and theming
 
 `packages/design-system/src/tokens.css` is the **single source of truth** for token
@@ -1878,7 +1890,8 @@ Where an assertion lives depends on what it needs, not on which package it is in
   the rule — they assert what the *browser* computes for a token, which no headless runner can
   answer. The same goes for component behaviour: the retry loop in `ErrorState`, the
   visibility callback in `ShotGraph`, and the host hooks (through the fake host in
-  `ShotGraphApp.stories.tsx`) are `play` functions for exactly this reason.
+  `ShotGraphApp.stories.tsx` and `HostHooks.stories.tsx`) are `play` functions for exactly
+  this reason.
 - **Pure functions with no DOM** run under a plain `vitest run`. `packages/ui` and
   `packages/shot-graph` each have one, covering `layoutMode`, `toolResult`, `shape`, `download`,
   `describeRenderError`, `csv`, `shotData`, `contextSummary`, and `a11y` (the generated chart name

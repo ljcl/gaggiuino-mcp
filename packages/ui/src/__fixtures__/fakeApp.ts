@@ -116,8 +116,20 @@ export interface FakeAppOptions {
 }
 
 export interface FakeApp {
+  /**
+   * Different for each fake. Key the app on it, so a new fake mounts a new
+   * app. `useConnect` must not change for the life of a component, and
+   * Storybook runs the loaders again when a story re-renders.
+   */
+  id: number;
   /** The stand-in `App`. `useConnect` hands it to the shell. */
   app: App;
+  /**
+   * The options the app passed to `useConnect` when it mounted: the
+   * `appInfo` and the `capabilities` that `ui/initialize` sends to a real
+   * host. `undefined` until the app mounts.
+   */
+  readonly connectOptions: UseAppOptions | undefined;
   /** Every request and answer, in the order they happened. */
   events: HostEvent[];
   /** Every server tool call, oldest first, answered or not. */
@@ -187,8 +199,13 @@ const DEFAULT_RESPONDERS: Required<NonNullable<FakeAppOptions["respond"]>> = {
 
 type Listener = (params: never) => void;
 
+let fakeCount = 0;
+
 /** Build a fake host. Make a new one per story render. */
 export function createFakeApp(options: FakeAppOptions = {}): FakeApp {
+  fakeCount += 1;
+  const id = fakeCount;
+  let connectOptions: UseAppOptions | undefined;
   const respond = { ...DEFAULT_RESPONDERS, ...options.respond };
   const hostCapabilities = options.hostCapabilities ?? {};
   let hostContext: McpUiHostContext = { ...options.hostContext };
@@ -327,7 +344,7 @@ export function createFakeApp(options: FakeAppOptions = {}): FakeApp {
     emit("toolinput", { arguments: args });
   }
 
-  function useConnect({ onAppCreated }: UseAppOptions): AppState {
+  function useConnect(connect: UseAppOptions): AppState {
     const [state, setState] = useState<AppState>({
       app: null,
       error: null,
@@ -338,7 +355,8 @@ export function createFakeApp(options: FakeAppOptions = {}): FakeApp {
     // biome-ignore lint/correctness/useExhaustiveDependencies: mount only
     useEffect(() => {
       let live = true;
-      onAppCreated?.(app);
+      connectOptions = connect;
+      connect.onAppCreated?.(app);
       const connection = options.connection ?? "connect";
       if (connection instanceof Error) {
         setState({ app: null, error: connection, isConnected: false });
@@ -366,7 +384,11 @@ export function createFakeApp(options: FakeAppOptions = {}): FakeApp {
       hostContext = { ...hostContext, ...change };
       emit("hostcontextchanged", change);
     },
+    get connectOptions() {
+      return connectOptions;
+    },
     events,
+    id,
     nextToolCall: (name, timeoutMs = 5000) => {
       const ready = toolCalls.find(
         (call) =>

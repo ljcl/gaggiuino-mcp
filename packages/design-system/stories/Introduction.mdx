@@ -14,12 +14,15 @@ The sidebar has one root for each package, from the bottom layer up.
 
 - **Design System** (`packages/design-system`): the colour, typography and
   spacing tokens, and the host-theme presets.
-- **UI** (`packages/ui`): the app shell and the presentational components in
-  it. They take props and do not talk to the host, so every state can render
-  here.
+- **UI** (`packages/ui`): the app shell, the presentational components in it,
+  and the error boundary. They take props and do not talk to the host, so
+  every state can render here. _Host hooks_ runs two of the host hooks against
+  a fake host.
 - **Shot Graph** (`packages/shot-graph`): the MCP App itself. This is the time
   chart, the pressure-against-flow plot, the chart tooltip and the chart's
-  accessibility contract.
+  accessibility contract. _ShotGraphApp_ is the whole app, run against a fake
+  host: the handshake, loading and errors, the compare flow, and what the app
+  tells the model.
 
 Each component also has a **Docs** page. Storybook makes it from the
 component's stories and prop types.
@@ -44,8 +47,8 @@ controls simulate that. Open a story to use them.
   - _iPhone 16 Pro_, 402 × 874: a phone at full screen width.
   - _Narrowest desktop_, 640 × 800: the narrowest window that gets the desktop
     layout. A narrower window gets the mobile layout.
-  - _Desktop 1280×720_: a laptop window. The fullscreen stories use it, and
-    the chart must fit the window height.
+  - _Desktop 1280×720_: a laptop window. The `InAppShellFullscreen` stories
+    use it, and the chart must fit the window height.
 
 A colour that works on the default palette can fail on a host's palette. So
 look at a change in light and in dark, and under each host theme.
@@ -64,7 +67,7 @@ request. A story fails the run when:
 The run checks stories only. Docs pages, this one included, are not stories,
 so the run does not render them or check them with axe.
 
-Some stories exist mainly for their `play` function. These are the gates:
+Some stories exist mainly for their `play` function. The gates include:
 
 - [Design System / Colors](?path=/story/design-system-colors--light): in light
   and in dark, the browser resolves every token to the value that `tokens.css`
@@ -77,6 +80,10 @@ Some stories exist mainly for their `play` function. These are the gates:
   every chart line has at least 3:1 contrast against the background. Lines for
   two different metrics differ in colour under protan and deutan simulation,
   or else in dash pattern.
+- Shot Graph / PressureFlowPlot /
+  [AccessibleDescription](?path=/story/shot-graph-pressureflowplot--accessible-description):
+  the plot has its own description, which does not narrate a time axis, and
+  it is not a focusable `role="application"`.
 - Shot Graph / ShotGraph /
   [MobileSingle](?path=/story/shot-graph-shotgraph--mobile-single),
   [MobileComparison](?path=/story/shot-graph-shotgraph--mobile-comparison),
@@ -99,6 +106,12 @@ Some stories exist mainly for their `play` function. These are the gates:
   the plot draws no line that the Chart accessibility story does not measure,
   every colour token it uses resolves, it plots the comparison against the
   comparison's own flow, and it breaks the line where a sample has no flow.
+- Shot Graph / ShotGraphApp, for example
+  [CompareWaitsForContext](?path=/story/shot-graph-shotgraphapp--compare-waits-for-context)
+  and [KeyboardCompare](?path=/story/shot-graph-shotgraphapp--keyboard-compare):
+  the whole app against a fake host. The play functions answer the host's
+  requests and check what the app sends, in order: the model context before
+  the compare message, and keyboard focus after each step.
 - Behaviour stories, for example UI /
   [ErrorState / RetrySucceeds](?path=/story/ui-errorstate--retry-succeeds) and
   Shot Graph /
