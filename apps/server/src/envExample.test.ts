@@ -65,19 +65,31 @@ const COMPOSE = fileURLToPath(
 );
 
 /**
- * Every variable `docker-compose.yml` interpolates, scanned out of the file
- * for the same reason the source is scanned. Comment lines are skipped, and
- * `$$` is compose's escape for a literal `$`, so it names no variable.
+ * Every variable a compose file interpolates, as `$NAME` or `${NAME...}`.
+ * Comment lines are skipped. A name is any compose accepts, lower case
+ * included. `$$` is compose's escape for a literal `$`, so the scan consumes
+ * it as a pair: `$$NAME` names nothing, and `$$$NAME` is a `$` and then a
+ * variable.
  */
-function variablesReadByCompose(): Set<string> {
+function composeVariables(text: string): Set<string> {
   const names = new Set<string>();
-  for (const line of readFileSync(COMPOSE, "utf-8").split("\n")) {
+  for (const line of text.split("\n")) {
     if (line.trimStart().startsWith("#")) continue;
-    for (const [, name] of line.matchAll(/(?<!\$)\$\{?([A-Z][A-Z0-9_]*)/g)) {
+    for (const [, name] of line.matchAll(
+      /\$(?:\$|\{?([A-Za-z_][A-Za-z0-9_]*))/g,
+    )) {
       if (name) names.add(name);
     }
   }
   return names;
+}
+
+/**
+ * Every variable `docker-compose.yml` interpolates, scanned out of the file
+ * for the same reason the source is scanned.
+ */
+function variablesReadByCompose(): Set<string> {
+  return composeVariables(readFileSync(COMPOSE, "utf-8"));
 }
 
 /** What the server's source reads, plus what the compose file reads. */
@@ -91,11 +103,14 @@ function variablesRead(): Map<string, string[]> {
 
 const template = readFileSync(TEMPLATE, "utf-8");
 
-/** Variable names the template mentions, whether commented out or set. */
+/**
+ * Variable names the template mentions, whether commented out or set. Lower
+ * case is accepted, because a compose variable can be lower case.
+ */
 function documentedVariables(): Set<string> {
   return new Set(
-    [...template.matchAll(/^#?([A-Z][A-Z0-9_]*)=/gm)].flatMap(([, name]) =>
-      name ? [name] : [],
+    [...template.matchAll(/^#?([A-Za-z_][A-Za-z0-9_]*)=/gm)].flatMap(
+      ([, name]) => (name ? [name] : []),
     ),
   );
 }
@@ -115,6 +130,24 @@ describe(".env.example", () => {
     // An empty scan would pass the next two assertions for every compose
     // variable.
     expect(variablesReadByCompose().size).toBeGreaterThan(0);
+  });
+
+  it("scans every compose variable form, and no escaped one", () => {
+    // A name the scan misses is a variable the template need not document.
+    const scanned = composeVariables(
+      [
+        `image: ghcr.io/\${ghcr_owner:-ljcl}/gaggiuino-mcp:\${TAG:-latest}`,
+        `command: echo $PLAIN $_lead $$$AFTER_ESCAPE $$ESCAPED $\${ESCAPED_BRACED}`,
+        `# \${COMMENTED_OUT}`,
+      ].join("\n"),
+    );
+    expect([...scanned].sort()).toEqual([
+      "AFTER_ESCAPE",
+      "PLAIN",
+      "TAG",
+      "_lead",
+      "ghcr_owner",
+    ]);
   });
 
   it("documents every variable the server or docker-compose.yml reads", () => {

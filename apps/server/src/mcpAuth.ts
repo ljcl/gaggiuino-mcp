@@ -444,10 +444,10 @@ const FULL_GRANT: readonly string[] = ALL_SCOPES;
 /**
  * Authenticate a request. Never throws; an unusable credential is a refusal.
  *
- * There is one credential: OAuth. A request-header secret cannot serve here
- * because a connector is added at the account level and that dialog offers an
- * OAuth client id and secret and no request-header field — a token that cannot
- * leave the client would leave the write tools permanently refused.
+ * There is one credential: OAuth. The shared secret went in 2.0.0, when the
+ * personal-plan connector dialog had no request-header field, so no Claude
+ * connector could send it. The dialog has one now, and #278 tracks accepting a
+ * bearer token from it.
  */
 export async function authenticate(
   req: Request,

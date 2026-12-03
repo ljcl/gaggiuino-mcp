@@ -9,7 +9,8 @@
 
 **Upgrade note.** The advertised input schema of `upload_profile` changed: `recipe` and
 `globalStopConditions` now accept `null`. A host that stored "always allow" for `upload_profile`
-asks you to approve it again. No other tool's approval moves. See README > Upgrading.
+asks you to approve it again. No other tool's approval moves. A move from 6.0 to the `4.0` pin,
+and the move back, change it the same way. See README > Upgrading.
 
 ### Features
 

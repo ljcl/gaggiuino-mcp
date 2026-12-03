@@ -2842,14 +2842,19 @@ Things worth not re-breaking:
 
 ### OAuth, and why an auth refusal is not a tool result
 
-**OAuth is the only credential.** A shared-secret header is a control the owner
-could not use: the connector is added at the account level so it works on
-claude.ai, Desktop and iOS, and on a personal plan the "Add custom connector"
-dialog exposes only an OAuth Client ID and Secret — there is no request-header
-field, and a local stdio bridge cannot run on iOS. A token that can never leave
-the client leaves the write tools permanently refused on the one deployment
-this repo is built for, so `authenticate` has one credential path rather than a
-precedence rule between two.
+**OAuth is the only credential.** The 2.0.0 decision rested on one premise: on
+a personal plan, the "Add custom connector" dialog offered an OAuth Client ID
+and Secret and no request-header field, and a local stdio bridge cannot run on
+iOS. A shared-secret header was then a control the owner could not use, and it
+left the write tools permanently refused on the one deployment this repo is
+built for.
+
+**That premise no longer holds.** The dialog now has a **Request headers** field
+for a fixed credential
+(<https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp>),
+and #278 tracks accepting a bearer token from it. Until that ships, the README says the
+server reads no credential from that field, and `authenticate` has one
+credential path rather than a precedence rule between two.
 
 (`MCP_AUTH_TOKEN` was that shared secret, removed in 2.0.0. Nothing reads it —
 a value still set today is somebody's stale `.env` line, and the only remaining

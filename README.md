@@ -124,7 +124,9 @@ speaks it only from a recent version, and not while `MCP_SDK_GENERATION=v1` or
 `MCP_PROTOCOL_NEGOTIATION=legacy` is set, whatever its version. [Claude Code](#claude-code) has
 the details. If you cannot update the client, set `GAGGIUINO_MCP_TAG=4.0`. The 4.0 line is the
 last one that serves both revisions. Like every older line, it gets no fixes, security fixes
-included, so use it only until the client catches up.
+included, so use it only until the client catches up. From 6.x, the move to 4.0 and the move
+back each change what the server advertises for `upload_profile`, so each time the host asks
+you to approve that tool again.
 
 **A major release can ask you to approve a tool again.** A host stores an "always allow" choice
 for a tool against what this server advertises for it: its description, annotations and
@@ -260,16 +262,19 @@ wrong.
 
 #### Why OAuth and not a shared token
 
-OAuth is the only credential this server accepts, because **it is the only one
-a Claude connector can present.** A connector is added at the account level so
-one entry has to work on claude.ai, Claude Desktop and iOS, and on a personal
-plan the "Add custom connector" dialog offers an OAuth Client ID and Secret and
-no request-header field. A local stdio bridge is not a way around it either —
-it cannot run on iOS. A shared-secret header would sit in `.env` with no client
-able to send it, leaving the write tools permanently refused on exactly the
-deployment this project is built for. (If a long-lived `.env` still carries
-`MCP_AUTH_TOKEN` from a pre-2.0 install, delete the line: nothing reads it, and
-it does not gate `/mcp`.)
+OAuth is the only credential this server accepts. It accepts no fixed
+credential in a header, such as an API key or a bearer token that a client
+sends on every request. Claude's "Add custom connector" dialog has a **Request
+headers** field for such a credential, but this server does not read it, so
+leave that field empty (see [Connecting a client](#connecting-a-client)).
+Support for a fixed bearer token is tracked in
+[#278](https://github.com/ljcl/gaggiuino-mcp/issues/278).
+
+The server dropped its shared secret in 2.0.0. At that time the dialog on a
+personal plan offered an OAuth client ID and secret and no request-header
+field, so no Claude connector could send the secret. (If a long-lived `.env`
+still carries `MCP_AUTH_TOKEN` from a pre-2.0 install, delete the line: nothing
+reads it, and it does not gate `/mcp`.)
 
 When you connect, Claude discovers the endpoint, sends you to a consent page
 served by this server, and you type the passphrase. There is nothing to
@@ -429,7 +434,9 @@ re-add the connector each time.
 Proxy all three paths — `/mcp`, `/.well-known/*` and `/oauth/*` — to the same
 upstream, and set `MCP_PUBLIC_URL` to the public origin. The proxy must not
 canonicalise across hosts (see the redirect note above), and it must pass the
-`Authorization` header through untouched.
+`Authorization` header through untouched. Serve the public origin on port 443:
+a Claude connector cannot reach any other port (see
+[Connecting a client](#connecting-a-client)).
 
 ### Using an external identity provider
 
@@ -520,6 +527,11 @@ The URL to enter is the public origin plus `/mcp`, for example
 `https://your-machine.tail-scale.ts.net/mcp`. The bare origin is not the MCP endpoint, and a
 client that uses it gets `404`. With OAuth on, the origin must be `MCP_PUBLIC_URL` exactly.
 
+claude.ai, Claude Desktop and the mobile apps reach a server only on the standard HTTPS port,
+443. They cannot connect to a URL with another port, such as
+`https://example.com:8443/mcp`. So publish the server on port 443, and leave the port out of the
+URL and out of `MCP_PUBLIC_URL`.
+
 #### claude.ai, Claude Desktop and the mobile apps
 
 1. In claude.ai or Claude Desktop, open **Customize** > **Connectors**, select **+ Add**, then
@@ -549,14 +561,22 @@ the same entry. To use it in a chat, select **+** at the lower left of the chat,
 
 #### Claude Code
 
-On your computer, add the server from a terminal:
+If you sign in to Claude Code with your claude.ai account, the connector you added on claude.ai
+already appears in `/mcp`. Do not add it again. It connects from Anthropic's servers and uses
+the sign-in you gave on claude.ai. If `/mcp` does not list it, run `/status` to see which sign-in
+is active.
+
+Otherwise, for example when Claude Code uses an API key, add the server from a terminal on your
+computer:
 
 ```bash
 claude mcp add --transport http gaggiuino https://your-machine.tail-scale.ts.net/mcp
 ```
 
 Add `--scope user` to use it in every project. Then run `/mcp` in Claude Code, select
-`gaggiuino`, and sign in in the browser window it opens.
+`gaggiuino`, and sign in in the browser window it opens. A server you add this way takes
+precedence over a claude.ai connector with the same URL, and `/mcp` then lists the connector as
+hidden. So keep only one of the two.
 
 Claude Code speaks 2026-07-28 only on its v2 MCP runtime:
 
@@ -574,9 +594,8 @@ The rules come from Anthropic's
 [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp), under "MCP client runtimes
 and protocol versions". Check it there, because the versions move.
 
-In a cloud session (Claude Code on the web), add the server as a claude.ai connector instead, as
-above. The session reaches it through Anthropic's cloud and uses the sign-in you gave on
-claude.ai.
+In a cloud session (Claude Code on the web), use the claude.ai connector, as above. The session
+reaches it through Anthropic's cloud and uses the sign-in you gave on claude.ai.
 
 Claude Code on your computer can also use the LAN address, but only with OAuth off; see
 [Local Network Only](#local-network-only).
