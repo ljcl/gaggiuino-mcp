@@ -58,10 +58,21 @@ function parsePort(argv: string[]): number {
   return value;
 }
 
+/** Why a port could not be bound, with the fix, for the two failures a
+ *  developer causes: a port that is taken, and a port the OS refused. */
+const BIND_FAILURES: Record<string, (port: number) => string> = {
+  EADDRINUSE: (port) =>
+    `Port ${port} is already in use. Stop what is listening there, or pass another port: bun run fake-machine --port N`,
+  EACCES: (port) =>
+    port < 1024
+      ? `Port ${port} needs elevated privileges. Pass --port 1024 or higher: bun run fake-machine --port N`
+      : `The OS refused port ${port}. Pass another port: bun run fake-machine --port N`,
+};
+
 /** Bind the port, or exit with a message that names the fix. `Bun.serve`
- *  throws when the port is taken. Uncaught, that prints a source excerpt and a
- *  stack trace around the one useful fact. Any other bind failure is not a
- *  mistake this script can name, so it propagates as it came. */
+ *  throws when it cannot bind. Uncaught, that prints a source excerpt and a
+ *  stack trace around the one useful fact. A failure `BIND_FAILURES` does not
+ *  name propagates as it came, so a bug keeps its stack. */
 function listen(port: number): ReturnType<typeof Bun.serve> {
   try {
     return Bun.serve({
@@ -74,10 +85,13 @@ function listen(port: number): ReturnType<typeof Bun.serve> {
       port,
     });
   } catch (error) {
-    if ((error as { code?: unknown }).code !== "EADDRINUSE") throw error;
-    console.error(
-      `Port ${port} is already in use. Stop what is listening there, or pass another port: bun run fake-machine --port N`,
-    );
+    const code = (error as { code?: unknown }).code;
+    const describe =
+      typeof code === "string" && Object.hasOwn(BIND_FAILURES, code)
+        ? BIND_FAILURES[code]
+        : undefined;
+    if (describe === undefined) throw error;
+    console.error(describe(port));
     process.exit(1);
   }
 }

@@ -15,8 +15,9 @@ bun run test:stories     # after a change under packages/ or apps/storybook/
 ```
 
 `test:stories` is not part of `check`. It renders every story in headless
-Chromium, so it needs `bunx playwright install chromium` first. The full gate,
-with the Docker build, is in
+Chromium, so it needs `bunx playwright install chromium --with-deps` first.
+`--with-deps` also installs the system libraries Chromium needs on Linux. The
+full gate, with the Docker build, is in
 [Verification sweep](AGENTS.md#verification-sweep).
 
 ## Coverage thresholds go up, never by hand

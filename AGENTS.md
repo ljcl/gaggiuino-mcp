@@ -1905,7 +1905,10 @@ Where an assertion lives depends on what it needs, not on which package it is in
   pass would need an input list for them, kept in step by hand. So `check` and CI's `test`
   job run it in full. Each refused `bun run shots` run also passes `--list --url` at a closed
   port. A script that wrongly accepts its flags then fails on a refused fetch, not on a
-  Storybook build or a browser.
+  Storybook build or a browser. A process test sees only whether a run was refused, so the
+  parser lives in `scripts/story-shots-args.ts`, with no side effects, and the test also
+  imports it and checks the values it returns. The fake machine's refusal of a port below
+  1024 needs a user that is not root, so that one test skips where port 80 binds.
 
 None of them has a `test:coverage` script, so none produces a `coverage/` directory and the
 unthresholded rule above still holds. What does *not* belong anywhere is a jsdom harness for
@@ -2007,7 +2010,7 @@ by heading anchor, so a renamed or moved heading needs its link changed there to
 
 ```bash
 bun run check              # lint + test + typecheck + build + knip + boundaries + size + script tests
-bun run check:affected     # same, package tasks scoped to the diff; lint and knip whole-repo
+bun run check:affected     # same, but only test, typecheck and build are scoped to the diff
 bun run knip               # Dead code / unused export analysis
 bun run test:stories       # Every story renders in headless Chromium (needs Playwright browsers)
 docker compose -f docker-compose.yml -f docker-compose.build.yml build   # Image builds from current sources
@@ -2032,7 +2035,7 @@ bun run lint               # Biome, repo-wide (NOT `turbo run lint` — infinite
 bun run lint:fix           # Biome, applying fixes
 bun run boundaries         # turbo boundaries (tag-based layering check)
 bun run check              # lint + test + typecheck + build + knip + boundaries + size + script tests
-bun run check:affected     # same, package tasks scoped to the diff; lint and knip whole-repo
+bun run check:affected     # same, but only test, typecheck and build are scoped to the diff
 bun run dev                # Dev mode (via Turborepo)
 bun run storybook          # Storybook on port 6006 (via Turborepo)
 bun run build-storybook    # Static Storybook build to apps/storybook/storybook-static/
