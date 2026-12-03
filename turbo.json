@@ -20,6 +20,7 @@
     ".env.local",
     ".env.example",
     ".tool-versions",
+    "docker-compose.yml",
     "package.json",
     "server.json"
   ],

@@ -55,6 +55,40 @@ function variablesReadFromSource(): Map<string, string[]> {
   return readers;
 }
 
+/**
+ * The compose file the Quick Start tells users to download beside the
+ * template. It reads variables of its own, such as the image tag, and docker
+ * compose takes them from the same `.env`.
+ */
+const COMPOSE = fileURLToPath(
+  new URL("../../../docker-compose.yml", import.meta.url),
+);
+
+/**
+ * Every variable `docker-compose.yml` interpolates, scanned out of the file
+ * for the same reason the source is scanned. Comment lines are skipped, and
+ * `$$` is compose's escape for a literal `$`, so it names no variable.
+ */
+function variablesReadByCompose(): Set<string> {
+  const names = new Set<string>();
+  for (const line of readFileSync(COMPOSE, "utf-8").split("\n")) {
+    if (line.trimStart().startsWith("#")) continue;
+    for (const [, name] of line.matchAll(/(?<!\$)\$\{?([A-Z][A-Z0-9_]*)/g)) {
+      if (name) names.add(name);
+    }
+  }
+  return names;
+}
+
+/** What the server's source reads, plus what the compose file reads. */
+function variablesRead(): Map<string, string[]> {
+  const readers = variablesReadFromSource();
+  for (const name of variablesReadByCompose()) {
+    readers.set(name, [...(readers.get(name) ?? []), "docker-compose.yml"]);
+  }
+  return readers;
+}
+
 const template = readFileSync(TEMPLATE, "utf-8");
 
 /** Variable names the template mentions, whether commented out or set. */
@@ -77,9 +111,15 @@ function activeSettings(): Record<string, string> {
 }
 
 describe(".env.example", () => {
-  it("documents every variable the server reads", () => {
+  it("finds the variables docker-compose.yml reads", () => {
+    // An empty scan would pass the next two assertions for every compose
+    // variable.
+    expect(variablesReadByCompose().size).toBeGreaterThan(0);
+  });
+
+  it("documents every variable the server or docker-compose.yml reads", () => {
     const documented = documentedVariables();
-    const missing = [...variablesReadFromSource()]
+    const missing = [...variablesRead()]
       .filter(([name]) => !documented.has(name))
       .map(
         ([name, files]) =>
@@ -88,10 +128,10 @@ describe(".env.example", () => {
     expect(missing).toEqual([]);
   });
 
-  it("documents nothing the server has stopped reading", () => {
+  it("documents nothing the server or docker-compose.yml has stopped reading", () => {
     // The other drift direction: a variable removed from the code but left in
     // the template sends users to configure something that does nothing.
-    const read = variablesReadFromSource();
+    const read = variablesRead();
     expect(
       [...documentedVariables()].filter((name) => !read.has(name)),
     ).toEqual([]);

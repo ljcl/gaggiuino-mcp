@@ -1874,9 +1874,11 @@ is not the thing to edit.
 
 `envExample.test.ts` asserts that every variable the server reads is documented in the
 repo-root `.env.example`, and that the template's own values still parse to the defaults the
-code declares. It exists because PR #75 added four variables, updated README, AGENTS.md,
-SECURITY.md, `server.json`, `turbo.json`, and `docker-compose.yml` — and missed the one file
-the deployment path tells users to copy. Nothing failed; it took a backlog sweep to notice
+code declares. The same goes for each variable the root `docker-compose.yml` interpolates, such
+as `GAGGIUINO_MCP_TAG`: compose reads it from the `.env` beside the compose file, so the
+template must name it too. The test exists because PR #75 added four variables, updated README,
+AGENTS.md, SECURITY.md, `server.json`, `turbo.json`, and `docker-compose.yml` — and missed the
+one file the deployment path tells users to copy. Nothing failed; it took a backlog sweep to notice
 (#77). A variable missing from that template is one most users never learn exists, and in that
 case it was the auth token standing between a tunnelled `/mcp` and the public internet.
 
@@ -1888,8 +1890,9 @@ Two things about it are deliberate:
   A hand-maintained list would be the same thing that drifted, moved one file over.
   `turbo.json`'s `globalPassThroughEnv` looks like a tempting source and is not one — it also
   carries the two `PLAYWRIGHT_*` build variables, so using it would need an exclusion list,
-  which is a hand-maintained list again. The check runs in **both** directions: a documented
-  variable nothing reads fails too, so a removed knob cannot linger in the template.
+  which is a hand-maintained list again. The compose variables are scanned the same way, as
+  each `${NAME` or `$NAME` outside a comment line. The check runs in **both** directions: a
+  documented variable nothing reads fails too, so a removed knob cannot linger in the template.
 - **It lives in `apps/server` rather than in a root script**, against the pull of `.env.example`
   being a root file, because the assertions worth making are `loadSecurityConfig` /
   `loadServerConfig` / `parseLogLevel` actually returning an open `/mcp`, empty allowlists, and
@@ -1904,9 +1907,10 @@ measuring it: with the entry removed, an otherwise-clean tree with a dirty `.env
 key now moves when `.env.example` does, which is a file that changes about twice a year.
 
 The rule is general, and `rootInputs.test.ts` enforces it. `version.test.ts` reads the root
-`package.json` and `server.json`, so both are global dependencies too (#250). The test scans
-`src/` for relative paths that leave the package, the same way `envExample.test.ts` scans for
-variables, and fails for each one `globalDependencies` does not name. A `$TURBO_ROOT$/...` task
+`package.json` and `server.json`, so both are global dependencies too (#250), and so is
+`docker-compose.yml`, which `envExample.test.ts` scans. The test scans `src/` for relative
+paths that leave the package, the same way `envExample.test.ts` scans for variables, and fails
+for each one `globalDependencies` does not name. A `$TURBO_ROOT$/...` task
 input is not the fix: it moves the task's hash, but `--affected` ignores it. Measured with turbo
 2.10: a PR that edits only the root `package.json` schedules `server#test` with the global
 dependency and not with the task input. The cost is small. A release already moves `server.json`,
@@ -2602,7 +2606,7 @@ curl -X POST http://localhost:8000/mcp \
 | `GAGGIUINO_URL`       | `http://gaggiuino.local` | Gaggiuino machine URL                             |
 | `PORT`                | `8000`                   | Server port                                       |
 | `HOST`                | `0.0.0.0`                | Bind address                                      |
-| `MCP_PUBLIC_URL`      | _(unset)_                | Public https origin, no path. With `MCP_OAUTH_SECRET`, enables OAuth and is advertised as the `resource` |
+| `MCP_PUBLIC_URL`      | _(unset)_                | Public https origin, no path. With `MCP_OAUTH_SECRET`, enables OAuth; it plus `/mcp` is advertised as the `resource` |
 | `MCP_OAUTH_SECRET`    | _(unset)_                | ≥32-char signing key for self-issued tokens; keep it stable across restarts |
 | `MCP_OAUTH_PASSPHRASE_HASH` | _(unset)_          | scrypt hash for the consent page. Required when the built-in AS runs; `docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts`, or `bun run hash-passphrase` in a checkout (see Docker) |
 | `MCP_OAUTH_ISSUER`    | _(unset)_                | External issuer to delegate to. Resource-server-only mode; refuses the two above |

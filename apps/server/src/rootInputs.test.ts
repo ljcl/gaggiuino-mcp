@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
  * that reads a file at the repo root replays a cached pass after that file
  * changes, locally and in CI, which now keeps its turbo cache between runs.
  * `version.test.ts` reads the root package.json and server.json, and
- * `envExample.test.ts` reads .env.example (#250).
+ * `envExample.test.ts` reads .env.example (#250) and docker-compose.yml.
  *
  * So each file outside the package that the source reads must be a global
  * dependency in the root turbo.json. A `$TURBO_ROOT$/...` task input is not
