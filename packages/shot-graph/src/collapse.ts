@@ -139,9 +139,10 @@ function windowEnd(
  *
  * - **The target must be commanded at both ends.** `targetPressure` is `0`
  *   where the profile sets no pressure at all, such as a soak after the fill.
- *   Treating `0` as "a steady target of zero" turns the release at the start
- *   of the soak, where pressure genuinely drops fast, into a collapse on every
- *   such shot.
+ *   Treating `0` as "a steady target of zero" would send the release at the
+ *   start of the soak, where pressure genuinely drops fast, to the rate test as
+ *   a fall against a held target. The end-below-target gate refuses it too,
+ *   because pressure never reads below zero (see the last paragraph).
  * - **The target must not have moved.** When a profile commands a large
  *   mid-shot step, pressure follows it down fast; the machine did what it was
  *   told and nothing collapsed.
@@ -248,6 +249,15 @@ function mergeOverlapping(windows: FallingWindow[]): FallingWindow[] {
  *   Two events never report the same samples.
  *
  * With none of these, it returns the first window's start.
+ *
+ * The walk has no lower limit on rate. Any strictly falling run that tracks a
+ * held target joins the event: a slow decline before a fast one, or pressure
+ * above the target settling onto it. The event's time then includes that part,
+ * so its average rate reads lower than the fast part's. A floor on the step
+ * rate was weighed and not taken. The first steps of a fall that builds up
+ * slowly are as slow as a benign decline, so a floor would cut off the
+ * build-up this walk exists to find. On a long slow decline, the previous
+ * event's window is often what stops the walk.
  */
 function fallOnset(
   samples: PairedSample[],

@@ -293,8 +293,11 @@ export const PROMPT_DEFINITIONS: PromptDefinition[] = [
         // model reads. The ask names every rule in the policy that replaces a
         // change: hold, stop, and a shot to treat as a round that did not
         // happen (a collapse or a sensor misread). So it does not overrule
-        // them by coming last.
+        // them by coming last. Its own heading keeps it out of the policy's
+        // section in the rendered markdown.
         ...ADJUSTMENT_POLICY,
+        "",
+        "## What to tell me",
         "",
         "Tell me: the most likely cause, the ONE variable to change next, and which direction to move it — or, if a rule above says to hold, to stop, or to treat this shot as a round that did not happen, say which one applies. If the data contradicts what I tasted, say so.",
       ].join("\n"),

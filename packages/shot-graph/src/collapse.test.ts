@@ -307,7 +307,9 @@ describe("detectPressureCollapses", () => {
     // Two fast falls with a slow, steady fall between them: two events. The
     // second walks back over the slow fall, but it stops where the first
     // event's window ended. Without that stop, both events would start at
-    // 10.8s.
+    // 10.8s. So the second event starts at 11.5s, after the first event's
+    // window, and not at 12.4s, where its own fast fall began: the walk has
+    // no lower limit on rate (see `fallOnset`).
     const pressure = [
       ...flat(9, 6),
       8,
@@ -364,6 +366,32 @@ describe("detectPressureCollapses", () => {
     expect(
       detectPressureCollapses(series(pressure, flat(0, pressure.length))),
     ).toEqual([]);
+  });
+
+  it("ignores a fall in a stretch with no target, between two held targets", () => {
+    // The profile holds 9 bar, sets no pressure for 0.75s while pressure falls
+    // to 3.2 bar, then holds 9 bar again. A window that starts before the gap
+    // ends inside it, where nothing was commanded. That holds only while
+    // `pairedSamples` keeps the uncommanded instants. Without them, a window
+    // would run from 9 bar before the gap to 3 bar after it, against a target
+    // that read as held at 9 bar on both sides.
+    const pressure = [
+      ...flat(9, 6),
+      8,
+      6.5,
+      5,
+      4,
+      3.2,
+      3,
+      4,
+      5.5,
+      7,
+      8.5,
+      ...flat(9, 6),
+    ];
+    const target = [...flat(9, 6), ...flat(0, 5), ...flat(9, 11)];
+
+    expect(detectPressureCollapses(series(pressure, target))).toEqual([]);
   });
 
   it("ignores the pressure release as the shot ends", () => {

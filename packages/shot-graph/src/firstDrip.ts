@@ -17,11 +17,16 @@
  * - **A blip during the fill.** On `londiniumShot33` the scale reads 0.6 g at
  *   2.5 s, during the 0.5 bar fill, and is back at 0 g by 2.8 s. The sustained
  *   rise crosses 0.5 g at 6.7 s. Coffee in the cup does not leave it, so a run
- *   that ends was not coffee.
+ *   that a later run replaces was not coffee. A run that nothing replaces is
+ *   still dated, even when it ends: a cup lifted before the recording stops
+ *   must not lose a real drip.
  *
- * The trade-off: a scale that drops out in the middle of a shot, reads 0.5 g or
- * less and then recovers, moves the drip late, to the recovery. No capture
- * shows one.
+ * The trade-off: the rule has no hysteresis, so anything that takes the
+ * reading to 0.5 g or less and back moves the drip late, to the last rise. A
+ * scale that drops out mid-shot does it. So does a cup lifted and put back, and
+ * so does reading noise of a tenth of a gram while a slow rise passes 0.5 g.
+ * No capture shows one at the threshold. Both captures dip by 0.1 g higher up
+ * the rise, so the noise is real.
  *
  * Weight alone cannot catch everything. On `londiniumShot32` the scale steps
  * from 0.1 g to 5.0 g at 0.8 s, at 0.4 bar, and stays near 6 g. Nothing in the
@@ -31,9 +36,9 @@
  * cannot be placed, so the drip is the first reading in the final run that has
  * one. A final run with no time at all gives `null`.
  *
- * This module imports only `./scaling`. The server's Docker image copies the
- * two files out of the package, and anything else they imported would be
- * missing there.
+ * This module imports only `./scaling`. The server's Docker image copies both
+ * files out of the package, and anything else they imported would be missing
+ * there.
  */
 import { normalizeValue } from "./scaling";
 

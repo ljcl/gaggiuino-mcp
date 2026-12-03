@@ -16,6 +16,7 @@
     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"
   ],
   "globalDependencies": [
+    ".dockerignore",
     ".env",
     ".env.local",
     ".env.example",

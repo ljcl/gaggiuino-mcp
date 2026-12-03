@@ -444,13 +444,15 @@ target-steady fall measured across three real captures on two profiles
 rate: a single noisy sample pair on a Zer0 plateau reaches 2.58 bar/s on its
 own, and half a second is at least three samples at this cadence.
 
-Four gates decide whether a window counts, and **each is kept because a real
-capture fails without it**:
+Four gates decide whether a window counts, and **each was added because a
+real capture failed without it**:
 
 - `targetPressure` must be **commanded** at both ends. It is `0` where the
   profile sets no pressure at all, which is how Londinium spends its soak, from
-  4.9 s to 14.7 s — and reading `0` as "a steady target of zero" turns the
-  release at the start of the soak into a 4.0 bar/s collapse on every shot.
+  4.9 s to 14.7 s. Reading `0` as "a steady target of zero" would send the
+  4.0 bar/s release at the start of the soak to the rate test as a fall against
+  a held target. The end-below-target gate refuses it too today, because
+  pressure never reads below zero.
 - The target must not have **moved**. Zer0 steps its target 6 bar → 2.5 mid-shot
   and the pressure obediently follows.
 - The fall must **begin** from a pressure that was tracking its target, which is
@@ -489,6 +491,10 @@ walks back from the first window's start while each earlier reading is higher
 than the one after it, which finds where a slow fall left the plateau. It stops
 at a flat step, at a reading that did not track its target, at a target that
 moved, and at the previous event's window, so two events never share a sample.
+The walk has no lower limit on rate. A slow decline that runs into the fall
+joins the event, pressure settling onto its target from above included, and
+the event's time includes it. A floor on the step rate would also cut off the
+slow start of a fall that builds up, which is what the walk is for.
 Nothing after the merged window's end counts, so the release as the shot ends
 is never part of an event. `collapse.test.ts` has a case for each limit, and each
 case fails without its limit.
@@ -510,14 +516,14 @@ which the chart imports too (see "Data Format").
 
 `pairedSamples` lives in `@gaggiuino/shot-graph/pairing`, beside the detector,
 because the detector needs it and the chart runs the detector too. It pairs a
-measured series with its target series, and both this detector and the deviation metrics below
-read a shot through it, so the two cannot disagree about what a sample is. An
-instant is a sample only when its time, reading and target all exist. A target
-of `0` or less comes back as `null`. Each sample keeps its wire `index`, so a
-caller that filters the list can still find the phase that holds it. Before
-the extraction the deviation loop did not require a time. It counted readings
-past the end of a short `timeInShot` series. Now it does not, which is the
-rule the detector always used.
+measured series with its target series. This detector and the deviation metrics
+below both read a shot through it, so the two cannot disagree about what a
+sample is. An instant is a sample only when its time, reading and target all
+exist. A target of `0` or less comes back as `null`. Each sample keeps its wire
+`index`, so a caller that filters the list can still find the phase that holds
+it. Before the extraction the deviation loop did not require a time. It counted
+readings past the end of a short `timeInShot` series. Now it does not, which is
+the rule the detector always used.
 
 **There is deliberately no flow-based event**, and
 `docs/plans/2026-08-08-flow-based-extraction-events.md` records why so the
@@ -609,12 +615,17 @@ last upward crossing. The rule handles two shapes the scale produces:
   no upward crossing. So a scale that never reads 0.5 g or less reports `null`.
 - **A blip during the fill.** `londiniumShot33` reads 0.6 g at 2.5 s, during
   the 0.5 bar fill, and 0 g at 2.8 s. The rise that stays crosses at 6.7 s.
-  Coffee in the cup does not leave it, so a run that ends was not coffee.
+  Coffee in the cup does not leave it, so a run that a later run replaces was
+  not coffee. A final run is still dated when it ends, so a cup lifted before
+  the recording stops keeps its drip.
 
-The cost: a scale that drops out mid-shot and recovers moves the drip late, to
-the recovery. No capture shows one. Weight alone also cannot catch every false
-start. `londiniumShot32` steps to 5.0 g at 0.8 s, at 0.4 bar, and stays near
-6 g, so its drip stays at 0.8 s.
+The cost: the rule has no hysteresis, so anything that takes the reading to
+0.5 g or less and back moves the drip late, to the last rise. A scale that drops
+out mid-shot does it, so does a cup lifted and put back, and so does 0.1 g of
+reading noise while a slow rise passes 0.5 g. No capture shows one at the
+threshold, but both captures dip by 0.1 g higher up the rise. Weight alone also
+cannot catch every false start. `londiniumShot32` steps to 5.0 g at 0.8 s, at
+0.4 bar, and stays near 6 g, so its drip stays at 0.8 s.
 
 "First drip agrees with the chart" in `analysis.test.ts` runs both sides over
 the two captures and both tare shapes, and fails when either side stops calling
@@ -1140,12 +1151,13 @@ Three details are load-bearing:
   resolution are equipment-specific, which is what `user_context` already exists
   to override.
 
-In `diagnose_last_shot` the policy sits above the closing ask, so the ask is the
-last thing the model reads. The policy has four rules that replace a change:
-hold, stop, a collapsed shot and a misread one. The last two both say to treat
-the shot as a round that did not happen. The ask names all four in those words,
-so coming last does not let it overrule them. `prompts.test.ts` pins both the
-order and the words.
+In `diagnose_last_shot` the policy sits above the closing ask, so the ask is
+the last thing the model reads. The ask has its own heading, so it is not read
+as part of the policy's last section. The policy has four rules that replace a
+change: hold, stop, a collapsed shot and a misread one. The last two both say
+to treat the shot as a round that did not happen. The ask names all four in
+those words, so coming last does not let it overrule them. `prompts.test.ts`
+pins both the order and the words.
 
 ### Which field to move, and the two levers that do nothing
 
@@ -1753,8 +1765,8 @@ a series the set does not scale does not compile. `analysis.test.ts` and
 `tools.test.ts` run both consumers over the real captures and require the same
 numbers.
 
-The module imports nothing, because the server image copies this one file out
-of the package (see "Docker").
+The module imports nothing, because the server image copies it out of the
+package without the rest of `src/` (see "Docker").
 
 ## Test coverage
 
@@ -1829,6 +1841,14 @@ server that is false should find out at startup.
 unthresholded**. Their coverage is the story render path measured by `bun run
 test:stories:coverage` (see Storybook below), not per-package unit coverage. Do not "fix" this by
 adding empty test files just to get a `coverage/` directory — there is nothing to threshold there.
+
+That has a cost the server feels. The four files the server runs from `packages/shot-graph` —
+`scaling.ts`, `firstDrip.ts`, `pairing.ts` and `collapse.ts` — hold code that used to live in
+`apps/server`, under its threshold. It moved so the chart could share it, and left the gate
+behind. The files' own unit tests still run in `test`, and `analysis.test.ts` runs them through
+the server, but no coverage gate fails on an untested branch in them. Putting them back under
+the server's threshold (`coverage.include` with `allowExternal`) is an open decision, not an
+oversight.
 
 Where an assertion lives depends on what it needs, not on which package it is in:
 
@@ -1934,10 +1954,11 @@ measuring it: with the entry removed, an otherwise-clean tree with a dirty `.env
 key now moves when `.env.example` does, which is a file that changes about twice a year.
 
 The rule is general, and `rootInputs.test.ts` enforces it. `version.test.ts` reads the root
-`package.json` and `server.json`, so both are global dependencies too (#250), and so is
-`docker-compose.yml`, which `envExample.test.ts` scans. The test scans `src/` for relative
-paths that leave the package, the same way `envExample.test.ts` scans for variables, and fails
-for each one `globalDependencies` does not name. A `$TURBO_ROOT$/...` task
+`package.json` and `server.json`, so both are global dependencies too (#250). So are
+`docker-compose.yml`, which `envExample.test.ts` scans, and `.dockerignore`, which
+`runtimeImports.test.ts` reads. The test scans `src/` for relative paths that leave the
+package, the same way `envExample.test.ts` scans for variables, and fails for each one
+`globalDependencies` does not name. A `$TURBO_ROOT$/...` task
 input is not the fix: it moves the task's hash, but `--affected` ignores it. Measured with turbo
 2.10: a PR that edits only the root `package.json` schedules `server#test` with the global
 dependency and not with the task input. The cost is small. A release already moves `server.json`,
@@ -2094,7 +2115,10 @@ The server also imports `@gaggiuino/shot-graph/scaling`, `/firstDrip`,
 must import nothing, `firstDrip.ts` and `pairing.ts` only `scaling.ts`, and
 `collapse.ts` only `pairing.ts`. A new runtime import from the package needs
 its own `COPY`. Without it the server cannot start, and
-`scripts/image-smoke.sh` fails the build leg.
+`scripts/image-smoke.sh` fails the build leg. `runtimeImports.test.ts` fails
+first, in `bun run check`. It follows the imports from the image's entry
+points and checks each file against the Dockerfile's `COPY` lines and
+`.dockerignore`, and each package against the server's `dependencies`.
 
 **The image installs the server's runtime closure and nothing else** — four npm
 packages (`@modelcontextprotocol/server`, `@modelcontextprotocol/core`, `zod`,
@@ -2556,10 +2580,10 @@ tool call, and fills `machine.versions` only once something reads `/api/settings
 - `scripts/fake-machine.ts` — a port and a listener, nothing else. At the
   **repo root**, which is what keeps it out of the image: `apps/server/Dockerfile`
   copies `apps/server/src`, one file from `apps/server/scripts/`
-  (`hash-passphrase.ts`) and `packages/shot-graph/dist`, and root `scripts/` is
-  never in the build context. `apps/server/scripts/` — the intuitive home, next
-  to `generate-schemas.ts` — is in the context, so only that one-file COPY would
-  stand between the fake and every published image.
+  (`hash-passphrase.ts`), and parts of `packages/shot-graph` (see "Docker"), and
+  root `scripts/` is never in the build context. `apps/server/scripts/` — the
+  intuitive home, next to `generate-schemas.ts` — is in the context, so only that
+  one-file COPY would stand between the fake and every published image.
 
 Three rules keep it honest, and each replaced something easier:
 

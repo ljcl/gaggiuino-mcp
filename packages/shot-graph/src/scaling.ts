@@ -17,8 +17,9 @@
  * This is the shot convention only. A profile definition uses the opposite one:
  * real units, milliseconds and degrees (`profileShape.ts` in `apps/server`).
  *
- * This module imports nothing. The server's Docker image copies this one file
- * out of the package, and anything it imported would be missing there.
+ * This module imports nothing. The server's Docker image copies it out of the
+ * package without the rest of `src/`, and anything it imported would be
+ * missing there.
  */
 
 /** Every field the machine sends in tenths. */

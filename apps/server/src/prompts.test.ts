@@ -132,6 +132,8 @@ describe("renderPrompt", () => {
 
     expect(policy).toBeGreaterThan(-1);
     expect(ask).toBe(lines.length - 1);
+    // Under its own heading, so it is not the last paragraph of the policy.
+    expect(lines.slice(ask - 2, ask)).toEqual(["## What to tell me", ""]);
     expect(lines[ask]).toContain(
       "if a rule above says to hold, to stop, or to treat this shot as a round that did not happen",
     );

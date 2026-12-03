@@ -777,8 +777,11 @@ describe("first drip agrees with the chart", () => {
 /**
  * The server and the chart both convert a raw shot through
  * `@gaggiuino/shot-graph/scaling`. These tests run both over the same captures
- * and require the same numbers, so a consumer that divides for itself again
- * fails here. `tools.test.ts` does the same for every series the chart draws.
+ * and require the same numbers, so a consumer whose conversion disagrees with
+ * the other's fails here. A consumer that divides for itself and gets the same
+ * answer passes, and so does a field both read raw: `scaling.test.ts` pins
+ * which fields are scaled. `tools.test.ts` does the same for every series the
+ * chart draws.
  */
 describe("unit conversion agrees with the chart", () => {
   for (const [name, shot] of capturedShots) {
