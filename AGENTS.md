@@ -1479,8 +1479,11 @@ has no hook that catches a render error.
 because it reads the page and not the host. When a render removes the control
 that has focus, it moves focus to the first successor that exists, so a
 keyboard user does not land on `<body>`. `AppShell` takes a `ref` to its card,
-which the hook takes as the container to watch. "Keyboard focus and narration
-keep up with the view" has the rules.
+which `useFocusTracker` takes as the container to watch. `ShotGraphApp` owns
+the tracker above the error boundary, and the chart and the error view each
+call `useFocusHandoff` with it. A render error swaps one for the other, and a
+Retry swaps them back, so the side that takes over must know which control had
+focus. "Keyboard focus and narration keep up with the view" has the rules.
 
 Four rules the shell exists to enforce:
 
@@ -1580,7 +1583,8 @@ Four things are load-bearing:
   coerces `"0"`, but `phases.ts` tests a flow target with `=== 0`, so a
   fill-to-extraction boundary would quietly disappear. `ShotData` declares
   `profile.name` and `profile.phases` optional, as the schema does, so the type
-  promises only what the check proved.
+  promises only what the check proved. No test holds the check to the schema
+  yet, so a change to one must be made to the other by hand.
 - **The compiler holds the check to the type.** `SERIES` is a record keyed by
   every series `ShotDatapoints` names, so a series added to the type and not to
   the check fails `tsc`.
@@ -1598,17 +1602,20 @@ pin each one:
 - In `ShotGraphApp.stories.tsx`, `KeyboardCompare`, `KeyboardCompareDesktop`,
   `KeyboardCompareFailsThenRetry`, `KeyboardNoOlderShot` and
   `KeyboardRestoreHostComparison` press keys with `userEvent.keyboard` and
-  check focus after each step. `HostComparisonLeavesFocusAlone` and
-  `ClickAwayDuringCompare` put focus somewhere else first.
+  check focus after each step. `KeyboardRenderError` and
+  `KeyboardRetryAfterRenderError` do the same across the error boundary.
+  `HostComparisonLeavesFocusAlone` and `ClickAwayDuringCompare` put focus
+  somewhere else first, and `ComparisonArrivesWhileAway` takes it out of the
+  frame.
 - In `ShotGraph.stories.tsx`, `KeyboardReadout`, `PointerLeavesReadoutEmpty`,
   `ClickedPlotLeavesReadoutEmpty`, `DescriptionFollowsMarkers` and
   `MobileMarkers` pin the readout and the description.
 
 The rules:
 
-- **Focus never falls to `<body>` in the compare flow.** Each step removes the
-  button the user pressed. `useFocusHandoff` moves focus to the control that
-  replaced it. That is "Dismiss comparison" when a comparison arrives, and the
+- **Focus never falls to `<body>` in the compare flow, or across the error
+  boundary.** Each step removes the button the user pressed. `useFocusHandoff`
+  moves focus to the control that replaced it. That is "Dismiss comparison" when a comparison arrives, and the
   compare button after a dismissal or a banner Retry. When the compare fails,
   it is the banner's Retry, or the banner itself when the failure is final
   (`ErrorState` takes `tabIndex={-1}` for this). "Compare #N" and "Dismiss
@@ -1626,7 +1633,12 @@ The rules:
     the hook waits a microtask, and forgets the element only if it is still on
     the page.
   - The hook runs on every render of the chart's view, so a primary Retry also
-    lands on the compare button when the chart arrives.
+    lands on the compare button when the chart arrives. A render error moves
+    focus to the error view's Retry, and that Retry lands on the compare button
+    the same way.
+  - A control that goes while the frame has no focus is forgotten. The user is
+    in another window or in the host page. A move on some later render, after
+    they come back, would take focus from wherever they put it.
   - The two layouts build the header differently, so the flow runs in each.
     The story frame is narrower than the mobile breakpoint, and no host signal
     overrules a narrow window. So `KeyboardCompareDesktop` reports a wider
@@ -1648,7 +1660,9 @@ The rules:
     on when the last input on the page was a key (`useLastInput` in
     `ShotGraph.tsx`), and so does a key the plot handles. A pointer press or
     move on the chart, or focus that leaves the plot, turns it off. A window
-    that gets focus back after a click says nothing.
+    that gets focus back after a click says nothing. A modifier key alone is
+    not keyboard input, because the Alt of Alt+Tab reaches the page before
+    the window loses focus.
   - `ClickedPlotLeavesReadoutEmpty` records every text the region holds. A
     reading that one render put in and the next took out still fails it.
   - Recharts puts the legend before the plot in the page, so Tab reaches the

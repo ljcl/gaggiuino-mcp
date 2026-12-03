@@ -12,6 +12,7 @@ import {
   ErrorBoundary,
   ErrorState,
   ExpandIcon,
+  type FocusTracker,
   isRetryable,
   type LayoutMode,
   PressureFlowIcon,
@@ -22,6 +23,7 @@ import {
   type UseHostRootOptions,
   useDisplayMode,
   useFocusHandoff,
+  useFocusTracker,
   useHostRoot,
   useModelContextSync,
   useServerToolData,
@@ -86,6 +88,10 @@ type ViewMode = "timeline" | "pressureFlow";
  *   and the compare button comes back.
  * - The comparison fails, and the banner replaces the compare button. Focus
  *   goes to its Retry, or to the message when the failure is final.
+ *
+ * The same list serves a Retry that mounts the chart again, after a render
+ * error or a failed load. Focus goes to the compare button when the chart
+ * arrives, or to the Retry of an error that comes instead.
  */
 const COMPARE_FOCUS_SUCCESSORS = [
   COMPARE_CONTROLS.dismiss,
@@ -93,6 +99,12 @@ const COMPARE_FOCUS_SUCCESSORS = [
   '[role="alert"] button',
   '[role="alert"]',
 ] as const;
+
+/**
+ * Where keyboard focus goes when a render error replaces the chart: the
+ * error view's Retry.
+ */
+const RENDER_FAILURE_FOCUS_SUCCESSORS = ['[role="alert"] button'] as const;
 
 /** The parts of the view that the model is told about. */
 interface SummarizedView {
@@ -148,6 +160,8 @@ interface AppContentProps {
   app: McpApp;
   toolArgs: ToolArgs;
   display: DisplayModeControl;
+  /** The card's focus tracker. `ShotGraphApp` owns it, above the boundary. */
+  focus: FocusTracker<HTMLDivElement>;
   hostContext: ShellHostContext;
   mode: LayoutMode;
   slowAfterMs?: number;
@@ -158,6 +172,7 @@ function AppContent({
   app,
   toolArgs,
   display,
+  focus,
   hostContext,
   mode,
   slowAfterMs,
@@ -247,8 +262,7 @@ function AppContent({
     contextDebounceMs,
   );
 
-  const cardRef = useRef<HTMLDivElement>(null);
-  useFocusHandoff(cardRef, COMPARE_FOCUS_SUCCESSORS);
+  useFocusHandoff(focus, COMPARE_FOCUS_SUCCESSORS);
 
   const handleRequestCompare = useCallback(async () => {
     if (!view) return;
@@ -375,7 +389,7 @@ function AppContent({
       ) : undefined,
     displayMode: display.displayMode,
     mode,
-    ref: cardRef,
+    ref: focus.container,
     safeAreaInsets: hostContext.safeAreaInsets,
   };
 
@@ -510,6 +524,7 @@ interface RenderFailureProps {
   app: McpApp;
   contextDebounceMs?: number;
   error: Error;
+  focus: FocusTracker<HTMLDivElement>;
   retry: () => void;
   shell: Omit<AppShellProps, "children">;
   shotId: string;
@@ -520,15 +535,19 @@ interface RenderFailureProps {
  * a Retry. It also tells the model that no chart is on screen. The chart's
  * own sync sends nothing when it unmounts, so without this the model keeps a
  * summary of a chart the user cannot see.
+ *
+ * The error removes the control that had focus, so focus moves to the Retry.
  */
 function RenderFailure({
   app,
   contextDebounceMs,
   error,
+  focus,
   retry,
   shell,
   shotId,
 }: RenderFailureProps) {
+  useFocusHandoff(focus, RENDER_FAILURE_FOCUS_SUCCESSORS);
   const message = describeRenderError(error);
   useModelContextSync(
     app,
@@ -611,6 +630,11 @@ export function ShotGraphApp({
   // then keeps the mode the host granted, and the error views below can
   // still leave fullscreen.
   const display = useDisplayMode(app, hostContext);
+  // So does the focus tracker. A render error swaps the chart for the error
+  // view, and Retry swaps it back. Each swap removes the control that had
+  // focus, and the side that takes over must know which one it was.
+  const cardRef = useRef<HTMLDivElement>(null);
+  const focus = useFocusTracker(cardRef);
 
   // The card chrome for the states that have no chart. They keep the
   // fullscreen toggle: a fault that happens only in fullscreen would throw
@@ -621,6 +645,7 @@ export function ShotGraphApp({
     ) : undefined,
     displayMode: display.displayMode,
     mode,
+    ref: cardRef,
     safeAreaInsets: hostContext.safeAreaInsets,
   };
 
@@ -667,6 +692,7 @@ export function ShotGraphApp({
           app={app}
           contextDebounceMs={contextDebounceMs}
           error={error}
+          focus={focus}
           retry={retry}
           shell={shell}
           shotId={toolInput.shot_id}
@@ -678,6 +704,7 @@ export function ShotGraphApp({
         app={app}
         contextDebounceMs={contextDebounceMs}
         display={display}
+        focus={focus}
         hostContext={hostContext}
         mode={mode}
         slowAfterMs={slowAfterMs}

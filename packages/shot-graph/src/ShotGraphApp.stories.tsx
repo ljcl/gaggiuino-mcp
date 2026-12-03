@@ -9,7 +9,7 @@ import {
   textOf,
 } from "@gaggiuino/ui/fake-app";
 import { type Meta, type StoryObj } from "@storybook/react";
-import { expect, userEvent, waitFor, within } from "storybook/test";
+import { expect, spyOn, userEvent, waitFor, within } from "storybook/test";
 import {
   collapseShot,
   londiniumShot32,
@@ -1580,6 +1580,97 @@ export const KeyboardRestoreHostComparison: Story = {
     await waitFor(() =>
       expect(
         canvas.getByRole("button", { name: "Dismiss comparison" }),
+      ).toHaveFocus(),
+    );
+  },
+};
+
+/**
+ * The user presses "Compare previous" and goes to another window before the
+ * shot arrives. The frame has no focus when the compare button goes, so focus
+ * does not move, and the button is forgotten. When the user comes back, a
+ * later render that has nothing to do with the compare does not move focus
+ * either. By then the user may have put it anywhere.
+ */
+export const ComparisonArrivesWhileAway: Story = {
+  ...hosted({
+    toolInput: { shot_id: "33" },
+    tools: { get_shot_raw_json: rawJson },
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const fake = fakeOf(loaded);
+    const canvas = within(canvasElement);
+    const page = canvasElement.ownerDocument;
+    await pressEnterOn(
+      await canvas.findByRole("button", { name: "Compare previous" }),
+    );
+    const previous = await fake.nextToolCall("get_previous_shot_json");
+
+    // The frame loses focus to another window.
+    const away = spyOn(page, "hasFocus").mockReturnValue(false);
+    try {
+      previous.resolve(jsonResult(londiniumShot32));
+      await canvas.findByRole("button", { name: "Dismiss comparison" });
+      await settle();
+    } finally {
+      away.mockRestore();
+    }
+    await expect(page.activeElement).toBe(page.body);
+
+    // The user comes back, and the host changes its context, which renders
+    // the chart again.
+    fake.changeHostContext({
+      safeAreaInsets: { bottom: 0, left: 0, right: 0, top: 8 },
+    });
+    await settle();
+    await expect(page.activeElement).toBe(page.body);
+  },
+};
+
+/**
+ * A key press on a legend entry makes the chart throw. The error view
+ * replaces the chart, and the entry the user pressed goes with it. Focus
+ * moves to the error view's Retry, not onto `<body>`.
+ */
+export const KeyboardRenderError: Story = {
+  ...hostedWithFault(false, {
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByText(SHOT_33);
+
+    faultOf(loaded).set(true);
+    await pressEnterOn(canvas.getByRole("button", { name: "Pressure" }));
+    await expect(await canvas.findByRole("alert")).toHaveTextContent(
+      INJECTED_FAULT,
+    );
+    const retry = canvas.getByRole("button", { name: "Retry" });
+    await waitFor(() => expect(retry).toHaveFocus());
+  },
+};
+
+/**
+ * Retry after a render error mounts the chart again, and the Retry goes. No
+ * successor is on the page while the shot loads, so focus waits. When the
+ * chart arrives, focus moves to "Compare previous".
+ */
+export const KeyboardRetryAfterRenderError: Story = {
+  ...hostedWithFault(true, {
+    toolInput: { shot_id: "33" },
+    tools: SERVER_TOOLS,
+  }),
+  play: async ({ canvasElement, loaded }) => {
+    const canvas = within(canvasElement);
+    await canvas.findByRole("alert");
+
+    faultOf(loaded).set(false);
+    await pressEnterOn(canvas.getByRole("button", { name: "Retry" }));
+    await canvas.findByText(SHOT_33);
+    await waitFor(() =>
+      expect(
+        canvas.getByRole("button", { name: "Compare previous" }),
       ).toHaveFocus(),
     );
   },

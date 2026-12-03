@@ -197,7 +197,8 @@ export function ShotGraph({
    *
    * - Focus on the plot turns the readout on, unless the user last pressed a
    *   pointer rather than a key (`useLastInput`). A click that focuses the
-   *   plot, or a window that gets focus back after one, says nothing.
+   *   plot, or a window that gets focus back after one, says nothing. A
+   *   modifier key alone, such as the Alt of Alt+Tab, is not a key press.
    * - A key the plot handles turns it on (`TOOLTIP_KEYS`).
    * - A pointer press or move anywhere on the chart turns it off.
    * - Focus that leaves the plot turns it off and clears the reading, so
@@ -623,6 +624,20 @@ function isPlotSurface(target: EventTarget): boolean {
 }
 
 /**
+ * Keys that only modify another key. Alt+Tab and Cmd+Tab send their Alt or
+ * Meta keydown to the page before the window loses focus, so a mouse user who
+ * switches windows from the keyboard presses one of these and nothing else.
+ */
+const MODIFIER_KEYS = new Set([
+  "Alt",
+  "AltGraph",
+  "Control",
+  "Meta",
+  "OS",
+  "Shift",
+]);
+
+/**
  * How the user last acted on the page: with a key or with a pointer. The plot
  * reads it when it takes focus, to tell focus from Tab apart from focus from a
  * click. It starts at "keyboard", so focus that no input caused, such as a
@@ -630,13 +645,14 @@ function isPlotSurface(target: EventTarget): boolean {
  *
  * It listens on the whole page, in the capture phase, because the key or
  * press that moves focus to the plot can happen anywhere: Tab on a legend
- * button, or a tap on the plot itself.
+ * button, or a tap on the plot itself. A modifier key on its own does not
+ * count, so a window switch from the keyboard after a click says nothing.
  */
 function useLastInput(): RefObject<"keyboard" | "pointer"> {
   const last = useRef<"keyboard" | "pointer">("keyboard");
   useEffect(() => {
-    const onKey = () => {
-      last.current = "keyboard";
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (!MODIFIER_KEYS.has(event.key)) last.current = "keyboard";
     };
     const onPointer = () => {
       last.current = "pointer";

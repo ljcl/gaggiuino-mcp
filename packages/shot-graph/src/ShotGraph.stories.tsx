@@ -622,7 +622,7 @@ function recordSpoken(region: HTMLElement): () => string[] {
  * - After the click, the pointer moves the tooltip across three readings, and
  *   the live region says none of them.
  * - The window loses focus and gets it back, and the plot takes focus again.
- *   No key was pressed, so the region still says nothing.
+ *   Only the Alt of Alt+Tab was pressed, so the region still says nothing.
  * - An arrow key hands the readout back to the keyboard, and the next pointer
  *   move takes it away again.
  * - Tab from the plot moves no tooltip, so the region says nothing as focus
@@ -666,8 +666,10 @@ export const ClickedPlotLeavesReadoutEmpty: Story = {
     }
     await expect(surface).toHaveFocus();
 
-    // The user goes to another window and comes back. The plot loses focus
-    // and takes it again, with no key pressed in between.
+    // The user switches to another window with Alt+Tab and comes back. The
+    // page sees the Alt keydown before the window loses focus. The plot loses
+    // focus and takes it again, with no other key pressed in between.
+    fireEvent.keyDown(surface, { key: "Alt" });
     fireEvent.focusOut(surface);
     fireEvent.focusIn(surface);
     await settle();
