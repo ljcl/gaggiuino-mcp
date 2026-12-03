@@ -36,6 +36,10 @@ runs:
     # The restore-keys prefix finds this job's most recent entry: on a PR, from
     # the PR's own earlier runs first, then from main. The post step saves the
     # restored entries plus this run's new ones under the new key.
+    #
+    # Every leg of a matrix job has the same `github.job`, so the legs would
+    # race for one key again. No matrix job uses this action. One that does
+    # must pass `turbo-cache: "false"`, or give each leg its own key first.
     - name: Restore Turborepo cache
       if: inputs.turbo-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

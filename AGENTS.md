@@ -2295,7 +2295,9 @@ cache action saves it again when the job succeeds. Cache entries are immutable. 
 be one per commit for every job, so the first job to finish took it and the others logged
 "Unable to reserve cache". That was `audit`, which runs no turbo task, so `check` (now `test`)
 never kept a cache and every task ran cold (#250). `audit` and `check` now pass
-`turbo-cache: "false"`, and a new job gets its own key from `github.job`.
+`turbo-cache: "false"`, and a new job gets its own key from `github.job`. A matrix job does not:
+its legs share one `github.job` and would race for one key. No matrix job uses the setup
+action, and one that does must pass `turbo-cache: "false"` or give each leg its own key first.
 
 Three rules keep a persisted cache honest:
 
@@ -2463,7 +2465,8 @@ a browser. Like the packages' plain vitest runs, it has no `test:coverage` scrip
 ### Story smoke tests
 
 Every story also runs as a Vitest browser-mode smoke test: `bun run test:stories` locally, cached
-as the `//#test:stories` turbo root task (inputs: story/package sources, the Storybook config, and
+as the `//#test:stories` turbo root task (inputs: story/package sources, the Storybook config,
+the `tsconfig.json` chain that Vite's transform reads for `jsx`, and
 `scripts/playwright-chromium.ts`, which the root config imports).
 `.github/workflows/ci.yml`'s `stories` job runs this on every PR and main push. The root
 `vitest.stories.config.ts` (deliberately not `vitest.config.ts` — vitest searches parent
