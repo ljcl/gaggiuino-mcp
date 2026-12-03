@@ -23,10 +23,10 @@ export default defineConfig({
       // against a threshold the previous run wrote sixty seconds earlier.
       // See "Test coverage" in the root AGENTS.md.
       thresholds: {
-        branches: 96.2,
+        branches: 97.3,
         functions: 100,
         lines: 99.9,
-        statements: 99.7,
+        statements: 99.8,
       },
       include: ["src/**/*.ts"],
       exclude: [
