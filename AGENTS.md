@@ -2307,9 +2307,10 @@ cache action saves it again when the job succeeds. Cache entries are immutable. 
 be one per commit for every job, so the first job to finish took it and the others logged
 "Unable to reserve cache". That was `audit`, which runs no turbo task, so `check` (now `test`)
 never kept a cache and every task ran cold (#250). `audit` now passes `turbo-cache: "false"`,
-`check` installs Bun alone, and a new job gets its own key from `github.job`. A matrix job does not:
-its legs share one `github.job` and would race for one key. No matrix job uses the setup
-action, and one that does must pass `turbo-cache: "false"` or give each leg its own key first.
+`check` installs Bun alone, and a new job gets its own key from `github.job`. A matrix job
+does not: its legs share one `github.job` and would race for one key. No matrix job uses the
+setup action, and one that does must pass `turbo-cache: "false"` or give each leg its own key
+first.
 
 Three rules keep a persisted cache honest:
 
