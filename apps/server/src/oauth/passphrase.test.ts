@@ -218,11 +218,17 @@ describe("scripts/hash-passphrase.ts", () => {
     // passphrase.ts/mcpAuth.ts import cycle passes every other test here and
     // kills the script before it prompts.
     const passphrase = "kitchen passphrase";
+    // The vitest timeout cannot stop a synchronous spawn, so the spawn has
+    // its own. A script that never exits then fails here with a reason.
     const run = spawnSync("bun", ["run", "scripts/hash-passphrase.ts"], {
       cwd: PACKAGE_ROOT,
       encoding: "utf-8",
       input: `${passphrase}\n`,
+      killSignal: "SIGKILL",
+      timeout: 20_000,
     });
+    // ETIMEDOUT when the 20 s ran out.
+    expect(run.error?.message).toBeUndefined();
     expect(run.status, run.stderr).toBe(0);
     // Users append stdout to .env: the prompt belongs on stderr, and the
     // passphrase must not appear at all.

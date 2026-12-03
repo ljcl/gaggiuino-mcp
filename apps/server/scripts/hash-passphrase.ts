@@ -36,9 +36,12 @@ if (passphrase.trim().length < 8) {
 // **Single-quoted, and that is not cosmetic.** The hash is
 // `scrypt$16384$8$1$<salt>$<hash>`, so it contains `$16384`, `$8` and `$1` —
 // which read as variable references to a shell and to anything that
-// interpolates an env file. Single quotes are the one form that suppresses
-// substitution everywhere this value travels; docker compose, dotenv loaders
-// and shells all strip them back off. A leading newline guards the other half
+// interpolates an env file. Single quotes suppress substitution for docker
+// compose and for shells, and both strip them back off. Bun's own `.env`
+// loader is the exception: it substitutes inside single quotes too, so under
+// `bun run`, which loads apps/server/.env, this line arrives as `scrypt` and
+// the server refuses it. The documented paths go through compose or a shell.
+// A leading newline guards the other half
 // of the same footgun: appending with `>>` onto a file whose last line has no
 // trailing newline would otherwise splice this onto the end of that line.
 console.log(`\nMCP_OAUTH_PASSPHRASE_HASH='${hashPassphrase(passphrase)}'`);

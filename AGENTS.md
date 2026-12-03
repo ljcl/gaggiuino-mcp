@@ -2223,10 +2223,13 @@ Two things about it are load-bearing:
 
 - **`-i`, never `-t`.** A TTY merges the prompt and the echoed passphrase into
   stdout, so `>> .env` stores the passphrase itself.
-  `HASH_PASSPHRASE_IMAGE_COMMAND` in `mcpAuth.ts` is the one copy of the
+  `HASH_PASSPHRASE_IMAGE_COMMAND` in `mcpAuth.ts` is the canonical copy of the
   command. Both startup refusals quote it, and `oauth/passphrase.test.ts` holds
   `.env.example` and `server.json` to it and checks its image against
-  `server.json`'s OCI identifier.
+  `server.json`'s OCI identifier. The README, this file and
+  `scripts/image-smoke.sh` repeat it, and nothing checks those copies. A test
+  on the README would make it a global dependency, so every README edit would
+  move every task's cache key.
 - **The script loads the modules in a different order from the server.** It
   enters through `oauth/passphrase.ts`, which imports `mcpAuth.ts`, so
   `mcpAuth.ts` runs first. A module-level read of a `passphrase.ts` `const`
@@ -2694,7 +2697,7 @@ curl -X POST http://localhost:8000/mcp \
 | `HOST`                | `0.0.0.0`                | Bind address                                      |
 | `MCP_PUBLIC_URL`      | _(unset)_                | Public https origin, no path. With `MCP_OAUTH_SECRET`, enables OAuth; it plus `/mcp` is advertised as the `resource` |
 | `MCP_OAUTH_SECRET`    | _(unset)_                | ≥32-char signing key for self-issued tokens; keep it stable across restarts |
-| `MCP_OAUTH_PASSPHRASE_HASH` | _(unset)_          | scrypt hash for the consent page. Required when the built-in AS runs; `docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts`, or `bun run hash-passphrase` in a checkout (see Docker) |
+| `MCP_OAUTH_PASSPHRASE_HASH` | _(unset)_          | scrypt hash for the consent page. Required when the built-in AS runs; `docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts`, or `bun run hash-passphrase` in a checkout after `bun install` (see Docker) |
 | `MCP_OAUTH_ISSUER`    | _(unset)_                | External issuer to delegate to. Resource-server-only mode; refuses the two above |
 | `MCP_ALLOWED_ORIGINS` | _(empty)_                | Browser origins allowed on `/mcp`; `*` allows any |
 | `MCP_ALLOWED_HOSTS`   | _(empty)_                | `Host` values to accept; empty disables the check |

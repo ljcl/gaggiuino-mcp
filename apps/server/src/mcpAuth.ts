@@ -98,7 +98,8 @@ const MIN_SECRET_LENGTH = 32;
  * itself, which is what the script exists to prevent.
  *
  * The refusals below, `.env.example` and `server.json` all quote this string,
- * and `oauth/passphrase.test.ts` holds them to it.
+ * and `oauth/passphrase.test.ts` holds them to it. The README repeats it, and
+ * nothing checks that copy.
  *
  * It lives here, not in `oauth/passphrase.ts`, on purpose. The script enters
  * through `passphrase.ts`, which imports this module, so this module runs
@@ -113,7 +114,7 @@ export const HASH_PASSPHRASE_IMAGE_COMMAND =
  * route comes first, because most operators who read these errors installed
  * from the published image and have no checkout.
  */
-const HOW_TO_HASH = `\`${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env\` (\`-i\`, never \`-it\`, or the passphrase itself lands in .env), or from a checkout with \`bun run hash-passphrase\` in apps/server`;
+const HOW_TO_HASH = `\`${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env\` (\`-i\`, never \`-it\`, or the passphrase itself lands in .env), or from a checkout, after \`bun install\`, with \`bun run hash-passphrase\` in apps/server`;
 
 function loadOAuthConfig(
   env: Record<string, string | undefined>,

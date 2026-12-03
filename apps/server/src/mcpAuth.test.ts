@@ -437,7 +437,10 @@ describe("loadSecurityConfig — OAuth", () => {
     expect(() => loadSecurityConfig(env)).toThrow(
       `${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env`,
     );
-    expect(() => loadSecurityConfig(env)).toThrow("bun run hash-passphrase");
+    // A checkout has no dependencies until `bun install` has run.
+    expect(() => loadSecurityConfig(env)).toThrow(
+      "after `bun install`, with `bun run hash-passphrase`",
+    );
   });
 
   it("fails startup when only half of it is configured", async () => {
