@@ -66,6 +66,33 @@ describe("counting failures", () => {
   });
 });
 
+describe("taking a failure back", () => {
+  it("takes back one failure, so the caller is no longer blocked", () => {
+    const limiter = createRateLimiter({ maxAttempts: 2 });
+    limiter.fail("a");
+    limiter.fail("a");
+    expect(limiter.isBlocked("a")).toBe(true);
+
+    limiter.refund("a");
+    expect(limiter.isBlocked("a")).toBe(false);
+    expect(limiter.size).toBe(1);
+  });
+
+  it("forgets a key whose last failure is taken back", () => {
+    const limiter = createRateLimiter({ maxAttempts: 2 });
+    limiter.fail("a");
+    limiter.refund("a");
+    expect(limiter.size).toBe(0);
+  });
+
+  it("does nothing for a key it does not hold", () => {
+    const limiter = createRateLimiter({ maxAttempts: 2 });
+    limiter.refund("a");
+    expect(limiter.size).toBe(0);
+    expect(limiter.isBlocked("a")).toBe(false);
+  });
+});
+
 describe("the window", () => {
   it("frees a blocked caller the moment its window closes", () => {
     const clock = fakeClock();

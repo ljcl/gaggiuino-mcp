@@ -132,10 +132,10 @@ const SKILL_ALTERNATIVE =
  * **The round history is the conversation, so this is text rather than state.**
  * The obvious implementation of a convergence loop is a session object holding
  * the rounds, and there is nowhere here to put one — no database, no persisted
- * user state, and the session TTL evicts anything in memory. None of that is
- * needed: the model already has every shot in context. What was missing is the
- * policy for reading them, which costs one shared constant and re-keys no
- * permission grant.
+ * user state, and no protocol session to tell one conversation's calls from
+ * another's. None of that is needed: the model already has every shot in
+ * context. What was missing is the policy for reading them, which costs one
+ * shared constant and re-keys no permission grant.
  *
  * Shared rather than written into each plan twice, because two copies of a
  * numeric rule drift. A `const` rather than a builder function because there is
@@ -163,7 +163,7 @@ const ADJUSTMENT_POLICY = [
   "",
   "Take the round history from this conversation — the shots already pulled are the record. Do not ask me to repeat them.",
   "",
-  "**A shot that collapsed carries no grind signal.** When `get_shot_data` lists, under one of the phases, an event whose text begins \"pressure fell\", the puck gave way instead of resisting, so that shot's time says nothing about the grind. Do not read a direction from it, and do not let it seed or halve the step — treat it as a round that did not happen, fix the cause (puck prep, distribution, basket, dose) and re-pull. The reverse does not hold: no event is not proof the puck held. It means either that nothing crossed the detector's threshold, or that the shot's profile named no phases at all — in which case the breakdown says so and no event could be reported either way.",
+  "**A shot that collapsed carries no grind signal.** When a shot has an event whose text begins \"pressure fell\" — `get_latest_shot_id`, `list_recent_shots` and `get_shot_data` all print it — the puck gave way instead of resisting, so that shot's time says nothing about the grind. Do not read a direction from it, and do not let it seed or halve the step — treat it as a round that did not happen, fix the cause (puck prep, distribution, basket, dose) and re-pull. The reverse does not hold: no event is not proof the puck held. It means that nothing crossed the detector's threshold, that any fall came in a phase the breakdown labels FLOW, whose pressure value is a ceiling and which reports no events, or that the shot's profile named no phases at all — in which case the breakdown says so and no event could be reported either way.",
   "",
   '**A shot the sensors misreported carries no signal either.** The guidance\'s "When Not to Trust the Data" section says how to recognise one — peak pressure far out of family with other shots on the same profile while the scale describes a normal extraction is the signature. Treat it as a round that did not happen: no direction, no step, and what needs fixing before the next pull is the sensor path, not the puck or the grind.',
   "",
@@ -248,7 +248,7 @@ export const PROMPT_DEFINITIONS: PromptDefinition[] = [
         "3. Call `list_profiles` and choose the profile whose type suits this roast. Recommend only profiles the machine actually holds, and say in one sentence why that one.",
         "4. If it is not the profile already loaded, ask me before calling `select_profile` — that one changes the machine.",
         "5. Give me a starting point: grind direction relative to my usual setting, dose, target yield, and target time.",
-        "6. After I pull the shot, call `get_latest_shot_id` for its id and headline numbers, then `get_shot_data` with that id — the phase breakdown is the only place a pressure-collapse event appears, and the rule below depends on seeing it. Change ONE variable before the next shot and tell me which and why.",
+        "6. After I pull the shot, call `get_latest_shot_id` for its id, its headline numbers and any pressure-collapse event — the rule below depends on seeing one. Then call `get_shot_data` with that id for the phase breakdown. Change ONE variable before the next shot and tell me which and why.",
         "",
         "Do not guess at anything the tools can tell you.",
         ...ADJUSTMENT_POLICY,
@@ -289,9 +289,17 @@ export const PROMPT_DEFINITIONS: PromptDefinition[] = [
         "5. Only if the shape of the curve matters — channeling spikes, pressure oscillation, a flow surge — call `view_shot_graph`. Otherwise stay in text.",
         "6. Only if the numbers point at the machine rather than the coffee — flow that will not reach the profile's targets, or a brew temperature that will not hold, at a grind that used to work — call `get_maintenance_status`. Scale build-up reads as flow and temperature instability, not as a grind problem.",
         "7. If I have pulled several shots on this coffee, call `list_recent_shots` and say whether this one is a trend or a one-off.",
-        "",
-        "Then tell me: the most likely cause, the ONE variable to change next, and which direction to move it. If the data contradicts what I tasted, say so.",
+        // The policy goes above the ask, so the ask is the last thing the
+        // model reads. The ask names every rule in the policy that replaces a
+        // change: hold, stop, and a shot to treat as a round that did not
+        // happen (a collapse or a sensor misread). So it does not overrule
+        // them by coming last. Its own heading keeps it out of the policy's
+        // section in the rendered markdown.
         ...ADJUSTMENT_POLICY,
+        "",
+        "## What to tell me",
+        "",
+        "Tell me: the most likely cause, the ONE variable to change next, and which direction to move it — or, if a rule above says to hold, to stop, or to treat this shot as a round that did not happen, say which one applies. If the data contradicts what I tasted, say so.",
       ].join("\n"),
     title: "Diagnose the last shot",
   }),
@@ -361,7 +369,8 @@ export function advertisedPrompts(): Prompt[] {
 
 /**
  * A rendered prompt, or the refusal text a bad request earns. `invalid` is
- * written for the caller — it is what both eras put in the JSON-RPC error.
+ * written for the caller — it is the message of the JSON-RPC error that the
+ * `prompts/get` handler sends.
  */
 export type PromptRenderOutcome = { text: string } | { invalid: string };
 

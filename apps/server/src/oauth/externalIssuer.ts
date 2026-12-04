@@ -2,6 +2,7 @@ import { webcrypto } from "node:crypto";
 import { checkResourceAllowed } from "@modelcontextprotocol/server";
 import { createCache, type TtlCache } from "../cache";
 import { logger } from "../logging";
+import { type BoundedFetchResult, fetchBoundedJson } from "./boundedFetch";
 import { type TokenFailure } from "./tokens";
 
 /**
@@ -58,7 +59,9 @@ const FETCH_TIMEOUT_MS = 5_000;
  *
  * The IdP is operator-configured and so not hostile by assumption, but it is
  * still a remote host whose response length this process would otherwise
- * allocate on trust. A real JWKS is a few kilobytes.
+ * allocate on trust. A real JWKS is a few kilobytes. `boundedFetch.ts` holds
+ * the cap against the bytes that arrive, and it refuses a compressed body
+ * rather than inflate it.
  */
 const MAX_DOCUMENT_BYTES = 512 * 1024;
 
@@ -148,51 +151,41 @@ async function fetchJson(
   url: string,
   fetchImpl: typeof fetch,
 ): Promise<Record<string, unknown> | undefined> {
-  let response: Response;
+  let result: BoundedFetchResult;
   try {
-    response = await fetchImpl(url, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    result = await fetchBoundedJson(url, {
+      fetchImpl,
+      maxBytes: MAX_DOCUMENT_BYTES,
+      timeoutMs: FETCH_TIMEOUT_MS,
     });
   } catch (error) {
+    // A connection refused, a timeout, or a body that broke mid-read.
     logger.warn("oauth.issuer_unreachable", {
       reason: error instanceof Error ? error.message : String(error),
       url,
     });
     return undefined;
   }
-  if (!response.ok) {
-    logger.warn("oauth.issuer_http_error", { status: response.status, url });
-    return undefined;
-  }
+  if (result.ok) return result.body;
 
-  const declared = Number(response.headers.get("content-length") ?? "0");
-  if (declared > MAX_DOCUMENT_BYTES) {
-    logger.warn("oauth.issuer_document_too_large", { bytes: declared, url });
-    return undefined;
-  }
-
-  let body: string;
-  try {
-    body = await response.text();
-  } catch {
-    return undefined;
-  }
-  // Re-checked after reading, because `content-length` is a claim rather than a
-  // guarantee — a chunked response carries none at all.
-  if (body.length > MAX_DOCUMENT_BYTES) {
-    logger.warn("oauth.issuer_document_too_large", { bytes: body.length, url });
-    return undefined;
-  }
-
-  try {
-    const parsed: unknown = JSON.parse(body);
-    if (typeof parsed !== "object" || parsed === null) return undefined;
-    return parsed as Record<string, unknown>;
-  } catch {
+  if (result.reason === "http-error") {
+    logger.warn("oauth.issuer_http_error", { status: result.status, url });
+  } else if (result.reason === "compressed") {
+    // The IdP, or a proxy in front of it, ignored `accept-encoding:
+    // identity`. Named apart from "malformed", because the fix is there.
+    logger.warn("oauth.issuer_document_compressed", {
+      encoding: result.encoding,
+      url,
+    });
+  } else if (result.reason === "too-large") {
+    logger.warn("oauth.issuer_document_too_large", {
+      bytes: result.bytes,
+      url,
+    });
+  } else {
     logger.warn("oauth.issuer_document_malformed", { url });
-    return undefined;
   }
+  return undefined;
 }
 
 /**

@@ -1,6 +1,6 @@
 /**
- * The released version, advertised in the MCP `initialize` handshake and in the
- * `/health` payload.
+ * The released version. It is advertised as `serverInfo.version` on
+ * `server/discover` and on every result's `_meta`, and in the `/health` payload.
  *
  * release-please rewrites the literal below on every release: the
  * `x-release-please-version` annotation is wired up as a `generic` extra-file in
@@ -12,12 +12,15 @@
  * runtime file read would be one more path assumption to get wrong for no gain
  * — and `version.test.ts` asserts this literal still matches root
  * `package.json`, which is the manifest release-please actually tracks. If the
- * annotation ever stops firing, that test fails instead of the handshake
- * quietly freezing at whatever version last shipped.
+ * annotation ever stops firing, that test fails instead of the advertised
+ * version quietly freezing at whatever version last shipped.
  */
 export const SERVER_VERSION = "6.0.0"; // x-release-please-version
 
-/** The server name advertised in the handshake, and the MCP registry's key for it. */
+/**
+ * The server name advertised in `serverInfo`. The MCP registry's key is
+ * `server.json`'s namespaced `name`, and this is its last segment.
+ */
 export const SERVER_NAME = "gaggiuino-mcp";
 
 /**

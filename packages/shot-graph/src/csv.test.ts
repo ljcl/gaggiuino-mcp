@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { londiniumShot32, londiniumShot33 } from "./__fixtures__/chart-data";
 import { shotCsv, shotCsvFilename } from "./csv";
+import { toChartData } from "./normalize";
 import { type ChartDataPoint, type ShotMeta } from "./types";
 
 const meta = (id: string): ShotMeta => ({
@@ -38,6 +40,22 @@ describe("shotCsv", () => {
 
   it("exports a row per datapoint plus the header", () => {
     expect(shotCsv(points, false).split("\n")).toHaveLength(3);
+  });
+
+  it("exports a real capture in real units", () => {
+    // The whole path from the wire: tenths in, bar, ml/s, g and °C out.
+    const lines = shotCsv(toChartData(londiniumShot33), false).split("\n");
+    expect(lines).toHaveLength(192);
+    expect(lines[1]).toBe("0.2,0.4,4,0,9,0,0.2,94.5");
+    expect(lines.at(-1)).toBe("29.2,6.1,6.3,2.1,3,3.4,37.6,95");
+  });
+
+  it("exports a real comparison in real units", () => {
+    const lines = shotCsv(
+      toChartData(londiniumShot33, londiniumShot32),
+      true,
+    ).split("\n");
+    expect(lines[1]).toBe("0.2,0.4,4,0,9,0,0.2,94.5,0.3,4,0,9,0,0.1,94");
   });
 });
 

@@ -2,12 +2,24 @@ import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
 import { mockShotData } from "./__fixtures__/api-responses";
 import { resetClient } from "./client";
-import { UpstreamUnreachableError } from "./errors";
+import {
+  MalformedUpstreamError,
+  ReadAbortedError,
+  UpstreamHttpError,
+  UpstreamUnreachableError,
+} from "./errors";
 import { MAX_GAP_PROBES, walkShotsBack } from "./history";
 import { mockServer } from "./test-setup";
 
-/** A machine holding exactly these ids, 404 for everything else. */
-function machineWith(ids: number[], latest?: string) {
+/**
+ * A machine holding exactly these ids, 404 for everything else. An id in
+ * `faults` answers with that reply instead, whether or not the id is present.
+ */
+function machineWith(
+  ids: number[],
+  latest?: string,
+  faults: Record<string, () => Response> = {},
+) {
   const present = new Set(ids.map(String));
   const requested: string[] = [];
   mockServer.use(
@@ -19,6 +31,8 @@ function machineWith(ids: number[], latest?: string) {
     http.get("http://gaggiuino.local/api/shots/:id", ({ params }) => {
       const id = String(params.id);
       requested.push(id);
+      const fault = faults[id];
+      if (fault !== undefined) return fault();
       if (!present.has(id)) {
         return HttpResponse.json({ error: "not found" }, { status: 404 });
       }
@@ -134,5 +148,55 @@ describe("walkShotsBack", () => {
     await expect(walkShotsBack({ limit: 3 })).rejects.toThrow(
       UpstreamUnreachableError,
     );
+  });
+
+  it("propagates a 5xx on the newest shot rather than treating it as a gap", async () => {
+    // The ESP32 answers 503 while it writes the shot just pulled to flash.
+    // Only a 404 is a gap. If a 503 were one too, the walk would skip the
+    // newest shot and return the older ones as the complete history.
+    const requested = machineWith([1, 2, 3, 4, 5], "5", {
+      "5": () => HttpResponse.json({ error: "busy" }, { status: 503 }),
+    });
+    const walk = walkShotsBack({ limit: 3 });
+
+    await expect(walk).rejects.toThrow(UpstreamHttpError);
+    await expect(walk).rejects.toMatchObject({ status: 503 });
+    expect(requested).not.toContain("4");
+  });
+
+  it("propagates a body it cannot parse rather than returning the shots around it", async () => {
+    // A shot without datapoints, duration or profile. The machine answered,
+    // so this is not a gap, and the walk must not step over it.
+    const requested = machineWith([1, 2, 3, 4, 5], "5", {
+      "4": () => HttpResponse.json([{ id: "4" }]),
+    });
+
+    await expect(walkShotsBack({ limit: 3 })).rejects.toThrow(
+      MalformedUpstreamError,
+    );
+    expect(requested).not.toContain("3");
+  });
+
+  it("stops walking once its caller has gone", async () => {
+    // Each probe is a request to a machine that serves one at a time. A walk
+    // whose caller has gone must not spend the rest of its budget anyway.
+    const caller = new AbortController();
+    const requested: string[] = [];
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/shots/latest", () =>
+        HttpResponse.json([{ lastShotId: "10" }]),
+      ),
+      http.get("http://gaggiuino.local/api/shots/:id", ({ params }) => {
+        const id = String(params.id);
+        requested.push(id);
+        if (id === "9") caller.abort(new Error("Connection closed"));
+        return HttpResponse.json([{ ...mockShotData, id }]);
+      }),
+    );
+
+    await expect(
+      walkShotsBack({ limit: 5, signal: caller.signal }),
+    ).rejects.toThrow(ReadAbortedError);
+    expect(requested).toEqual(["10", "9"]);
   });
 });

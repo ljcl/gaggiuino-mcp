@@ -1,24 +1,30 @@
 import { Tooltip, TooltipEntry } from "@gaggiuino/ui";
+import { useEffect } from "react";
+import { describeReading, type ReadingRow } from "./a11y";
 import { formatTime, METRICS, SERIES_BY_KEY } from "./constants";
+
+type TooltipPayload = Array<{
+  dataKey?: string | number | ((entry: unknown) => unknown);
+  name?: string | number;
+  value?: number | string | ReadonlyArray<number | string>;
+  color?: string;
+}>;
 
 interface CustomTooltipProps {
   active?: boolean;
-  payload?: Array<{
-    dataKey?: string | number | ((entry: unknown) => unknown);
-    name?: string | number;
-    value?: number | string | ReadonlyArray<number | string>;
-    color?: string;
-  }>;
+  payload?: TooltipPayload;
   label?: number;
+  /**
+   * Called with the reading the tooltip shows, as one sentence, or `null`
+   * while it shows none. The chart puts the sentence in a live region, so a
+   * screen reader hears where the arrow keys moved to.
+   */
+  onReading?: (reading: string | null) => void;
 }
 
 /** One row: a metric, the primary reading, and the overlay's if there is one. */
-interface Row {
+interface Row extends ReadingRow {
   color: string;
-  comparison?: string;
-  label: string;
-  unit: string;
-  value: string;
 }
 
 /** Placeholder for a shot that had already ended at this timestamp. */
@@ -41,9 +47,40 @@ function format(value: unknown): string | undefined {
  * Zero is a reading, not a gap: preinfusion sits at zero flow and the shot
  * starts at zero weight.
  */
-export function ChartTooltip({ active, payload, label }: CustomTooltipProps) {
-  if (!active || !payload?.length) return null;
+export function ChartTooltip({
+  active,
+  payload,
+  label,
+  onReading,
+}: CustomTooltipProps) {
+  const rows = active ? readingRows(payload ?? []) : [];
+  const reading = rows.length > 0 ? describeReading(label ?? 0, rows) : null;
+  // An effect, not a call during render: the call sets the chart's state, and
+  // React warns when a child's render updates its parent.
+  useEffect(() => {
+    onReading?.(reading);
+  }, [onReading, reading]);
 
+  if (rows.length === 0) return null;
+
+  return (
+    <Tooltip timestamp={formatTime(label ?? 0)}>
+      {rows.map((row) => (
+        <TooltipEntry
+          color={row.color}
+          comparison={row.comparison}
+          key={row.label}
+          label={row.label}
+          unit={row.unit}
+          value={row.value ?? NO_READING}
+        />
+      ))}
+    </Tooltip>
+  );
+}
+
+/** The tooltip's rows: one per metric with a reading on either shot. */
+function readingRows(payload: TooltipPayload): Row[] {
   const readings = new Map<string, string>();
   for (const entry of payload) {
     const series =
@@ -64,23 +101,8 @@ export function ChartTooltip({ active, payload, label }: CustomTooltipProps) {
       comparison,
       label: metric.label,
       unit: metric.unit,
-      value: value ?? NO_READING,
+      value,
     });
   }
-  if (rows.length === 0) return null;
-
-  return (
-    <Tooltip timestamp={formatTime(label ?? 0)}>
-      {rows.map((row) => (
-        <TooltipEntry
-          color={row.color}
-          comparison={row.comparison}
-          key={row.label}
-          label={row.label}
-          unit={row.unit}
-          value={row.value}
-        />
-      ))}
-    </Tooltip>
-  );
+  return rows;
 }

@@ -38,7 +38,7 @@
         },
         {
           "name": "MCP_PUBLIC_URL",
-          "description": "Public https origin clients reach this server on, with no path (e.g. https://box.tailnet.ts.net). Set with MCP_OAUTH_SECRET to enable OAuth; it is advertised as the OAuth resource and must match the URL entered in the client exactly",
+          "description": "Public https origin clients reach this server on, with no path (e.g. https://box.tailnet.ts.net). Set with MCP_OAUTH_SECRET to enable OAuth. This origin plus /mcp is advertised as the OAuth resource, and it is the URL to enter in the client (e.g. https://box.tailnet.ts.net/mcp)",
           "isRequired": false,
           "format": "string"
         },
@@ -51,7 +51,7 @@
         },
         {
           "name": "MCP_OAUTH_PASSPHRASE_HASH",
-          "description": "scrypt hash of the passphrase you type on the OAuth consent page, in the form scrypt$N$r$p$salt$hash. Required whenever OAuth is enabled. Generate with `bun run hash-passphrase` — never store the passphrase itself",
+          "description": "scrypt hash of the passphrase you type on the OAuth consent page, in the form scrypt$N$r$p$salt$hash. Required whenever OAuth is enabled. Generate it from this image with `docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts`, which prompts on stderr and prints the line to store on stdout. Use -i and never -t: a TTY puts the typed passphrase on stdout too. Never store the passphrase itself",
           "isRequired": false,
           "isSecret": true,
           "format": "string"

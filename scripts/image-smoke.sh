@@ -6,8 +6,9 @@
 #   scripts/image-smoke.sh ghcr.io/ljcl/gaggiuino-mcp:dev
 #
 # The port is published rather than relying on the image's host networking, so
-# this works on a Mac (where network_mode: host does not reach the host) as well
-# as on a runner. Needs docker, curl and jq; runs no project code.
+# this works on a Mac (where network_mode: host reaches the Mac only when Docker
+# Desktop's host networking setting is enabled) as well as on a runner. Needs
+# docker, curl and jq; runs no project code.
 #
 # What each check stands for, since every one of them has been verified only by
 # hand before:
@@ -21,6 +22,9 @@
 #                     comparison, but a wrong build would show up here.
 #   - resources/read: the shot-graph bundle reached the image; the dist/ COPY is
 #                     the one line a green build cannot vouch for.
+#   - hash-passphrase: the README's way to make MCP_OAUTH_PASSPHRASE_HASH with
+#                     no checkout still works in the image, and its stdout is
+#                     the hash line alone.
 set -euo pipefail
 
 image="${1:?usage: image-smoke.sh IMAGE}"
@@ -102,3 +106,15 @@ mcp resources/read "{\"uri\":\"$uri\"}" "$uri" |
   jq -e '.result.contents[0].text | length > 100000 and test("<html"; "i")' >/dev/null ||
   fail "resources/read $uri returned no app bundle"
 echo "ok  resources/read $uri"
+
+# The documented command, run the documented way: -i and no -t. Users append
+# stdout to .env, so it must hold the hash line and nothing else. Neither the
+# prompt (stderr) nor the passphrase may reach it.
+hashed="$(printf 'image smoke passphrase\n' |
+  docker run --rm -i "$image" run apps/server/scripts/hash-passphrase.ts)" ||
+  fail "the passphrase hasher did not run in the image"
+hash_line="$(printf '%s\n' "$hashed" | sed '/^$/d')"
+[[ "$hash_line" =~ ^MCP_OAUTH_PASSPHRASE_HASH=\'scrypt(\$[0-9]+){3}(\$[A-Za-z0-9_-]+){2}\'$ ]] ||
+  fail "the passphrase hasher's stdout is not one MCP_OAUTH_PASSPHRASE_HASH line:
+$hashed"
+echo "ok  hash-passphrase"

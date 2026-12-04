@@ -1,5 +1,15 @@
-import { getClient, MACHINE_URL, type MachineProfile } from "./client";
-import { describeUpstreamError } from "./errors";
+import {
+  getClient,
+  getMachineUrl,
+  type MachineProfile,
+  type MachineProfileList,
+  type UnreadableProfile,
+} from "./client";
+import {
+  describeUpstreamError,
+  fallbackLogFields,
+  ReadAbortedError,
+} from "./errors";
 import { listProfileEntries } from "./profiles";
 
 /**
@@ -25,6 +35,12 @@ import { listProfileEntries } from "./profiles";
  * nearly answer. `onMachine` is `null` in that case, not `false` — this server
  * did not check, and claiming it did would be the same class of lie the split
  * exists to fix.
+ *
+ * When the machine's list holds an entry this server cannot read, the entries
+ * it can read are still listed, and `note` says what was left out. A
+ * documented profile that could be one of the left-out entries gets
+ * `onMachine: null` for the same reason: this server could not tell. The write
+ * tools refuse while `unreadable` is not empty.
  */
 export interface CatalogEntry {
   basketNotes: string | null;
@@ -62,9 +78,25 @@ export interface CatalogEntry {
 
 export interface ProfileCatalog {
   entries: CatalogEntry[];
+  /**
+   * Why the machine's list could not be read, for the `tool.call` record
+   * (`fallbackLogFields`). Never part of tool output. A tool that answers
+   * from this catalog passes it on in its reply, so a fallback to the
+   * documentation does not hide the network error from the operator. When the
+   * list was read but some entries were not, it is `unreadableProfiles`, with
+   * the reason for each.
+   */
+  logFields?: Record<string, unknown>;
   /** Why the entries look the way they do; carried into tool output verbatim. */
   note: string;
   source: "documentation" | "machine";
+  /**
+   * Entries in the machine's list that this server could not read. Empty when
+   * every entry parsed, and when the list was not read at all. Not part of any
+   * tool's output schema: `note` carries it to the model, `logFields` to the
+   * log, and the write tools refuse while it is not empty.
+   */
+  unreadable: UnreadableProfile[];
 }
 
 /**
@@ -100,9 +132,14 @@ function documentedEntry(
   };
 }
 
+/**
+ * `position` counts from 0 in the list the machine sent, entries this server
+ * could not read included. So `profile-N` and the note's `entry N` name the
+ * same place in that list.
+ */
 function machineOnlyEntry(
   profile: MachineProfile,
-  index: number,
+  position: number,
 ): CatalogEntry {
   const machineProfileId = profile.id ?? null;
   return {
@@ -111,7 +148,7 @@ function machineOnlyEntry(
     documented: false,
     // A profile the user made has no curated id, so it is addressed by the
     // machine's own — and by its position when the firmware sends no id at all.
-    id: machineProfileId ?? `profile-${index + 1}`,
+    id: machineProfileId ?? `profile-${position + 1}`,
     machineName: profile.name,
     machineProfileId,
     name: profile.name,
@@ -125,57 +162,153 @@ function machineOnlyEntry(
 }
 
 /** The documentation on its own, for when the machine cannot be asked. */
-function documentationOnly(note: string): ProfileCatalog {
+function documentationOnly(
+  note: string,
+  logFields: Record<string, unknown> | undefined,
+): ProfileCatalog {
   return {
     entries: listProfileEntries().map((profile) =>
       documentedEntry(profile, null, null),
     ),
+    logFields,
     note,
     source: "documentation",
+    unreadable: [],
   };
 }
 
-export async function loadProfileCatalog(): Promise<ProfileCatalog> {
-  let machineProfiles: MachineProfile[];
+/**
+ * Each readable profile with its position in the list the machine sent,
+ * counting from 0.
+ *
+ * The client keeps the readable profiles in the machine's order and gives the
+ * position of each entry it could not read. So the readable ones fill the
+ * other positions, in order.
+ */
+function withPositions(
+  profiles: readonly MachineProfile[],
+  unreadable: readonly UnreadableProfile[],
+): Array<{ position: number; profile: MachineProfile }> {
+  const skipped = new Set(unreadable.map(({ index }) => index));
+  let position = 0;
+  return profiles.map((profile) => {
+    while (skipped.has(position)) position += 1;
+    const placed = { position, profile };
+    position += 1;
+    return placed;
+  });
+}
+
+/**
+ * Whether a profile with this name could be one of the entries this server
+ * could not read. An entry with no readable name could be any profile.
+ */
+export function mayBeUnreadable(
+  unreadable: readonly UnreadableProfile[],
+  name: string,
+): boolean {
+  return unreadable.some(
+    (entry) => entry.name === null || matchKey(entry.name) === matchKey(name),
+  );
+}
+
+/**
+ * One sentence, without its full stop, that names the entries this server
+ * could not read by their place in the list, and by name where they have one.
+ */
+export function describeUnreadable(
+  unreadable: readonly UnreadableProfile[],
+): string {
+  const count =
+    unreadable.length === 1 ? "1 entry" : `${unreadable.length} entries`;
+  const entries = unreadable.map(({ index, name }) =>
+    name === null
+      ? `entry ${index + 1}, with no readable name`
+      : `entry ${index + 1}, named '${name}'`,
+  );
+  return `The machine's profile list held ${count} this server could not read (${entries.join("; ")})`;
+}
+
+export async function loadProfileCatalog(
+  signal?: AbortSignal,
+): Promise<ProfileCatalog> {
+  let list: MachineProfileList;
   try {
-    machineProfiles = await getClient().getMachineProfiles();
+    list = await getClient().getMachineProfiles(signal);
   } catch (error) {
+    // An aborted read says nothing about the machine. Answering it from the
+    // documentation would log an ok call for a caller that had gone.
+    if (error instanceof ReadAbortedError) throw error;
     // Falling back is the right behaviour, but doing it silently would
     // present the bundled docs as the machine's inventory — the confusion
     // this module exists to prevent. The upstream diagnostic is already
     // written to be actionable, so it is reused rather than restated.
     const reason =
-      describeUpstreamError(error, MACHINE_URL) ??
+      describeUpstreamError(error, getMachineUrl()) ??
       "the request failed for a reason this server does not recognise";
     return documentationOnly(
       `The machine's own profile list could not be read, so these are this server's bundled documentation and may not match what is on the machine. ${reason}`,
+      fallbackLogFields(error),
     );
   }
 
+  const { profiles: machineProfiles, unreadable } = list;
   const documented = new Map(
     listProfileEntries().map((profile) => [matchKey(profile.name), profile]),
   );
   const seen = new Set<string>();
 
-  const onMachine = machineProfiles.map((profile, index) => {
-    const key = matchKey(profile.name);
-    const docs = documented.get(key);
-    if (!docs) return machineOnlyEntry(profile, index);
-    seen.add(key);
-    return documentedEntry(docs, true, profile.id ?? null, profile.name);
-  });
+  const onMachine = withPositions(machineProfiles, unreadable).map(
+    ({ position, profile }) => {
+      const key = matchKey(profile.name);
+      const docs = documented.get(key);
+      if (!docs) return machineOnlyEntry(profile, position);
+      seen.add(key);
+      return documentedEntry(docs, true, profile.id ?? null, profile.name);
+    },
+  );
 
-  const absent = [...documented.entries()]
+  // A documented profile the readable entries do not hold is absent only when
+  // no unreadable entry could be it. Otherwise this server cannot tell.
+  const notSeen = [...documented.entries()]
     .filter(([key]) => !seen.has(key))
-    .map(([, profile]) => documentedEntry(profile, false, null));
+    .map(([, profile]) =>
+      documentedEntry(
+        profile,
+        mayBeUnreadable(unreadable, profile.name) ? null : false,
+        null,
+      ),
+    );
+  const absent = notSeen.filter((entry) => entry.onMachine === false).length;
+  const unknown = notSeen.length - absent;
+
+  const note = [
+    "Read from the machine, with this server's bundled documentation merged in by profile name.",
+  ];
+  if (unreadable.length > 0) {
+    note.push(
+      `${describeUnreadable(unreadable)}, so ${unreadable.length === 1 ? "it is" : "they are"} not listed. select_profile, upload_profile and delete_profile refuse while the list holds an entry this server cannot read, because that entry could be the profile a change is about.`,
+    );
+  }
+  if (unknown > 0) {
+    note.push(
+      `${unknown} documented profile(s) could be among those entries, so they are listed last with onMachine null: this server cannot tell whether the machine holds them.`,
+    );
+  }
+  if (absent > 0) {
+    note.push(
+      `${absent} documented profile(s) are not currently on the machine and are listed last with onMachine false — do not recommend switching to one of those without asking the user to load it first.`,
+    );
+  }
 
   return {
-    entries: [...onMachine, ...absent],
-    note:
-      absent.length === 0
-        ? "Read from the machine, with this server's bundled documentation merged in by profile name."
-        : `Read from the machine, with this server's bundled documentation merged in by profile name. ${absent.length} documented profile(s) are not currently on the machine and are listed last with onMachine false — do not recommend switching to one of those without asking the user to load it first.`,
+    entries: [...onMachine, ...notSeen],
+    // The log gets each entry's reason, which the note leaves out.
+    logFields:
+      unreadable.length > 0 ? { unreadableProfiles: unreadable } : undefined,
+    note: note.join(" "),
     source: "machine",
+    unreadable,
   };
 }
 
@@ -208,8 +341,9 @@ export type CatalogLookup =
  */
 export async function findCatalogEntry(
   profileId: string,
+  signal?: AbortSignal,
 ): Promise<CatalogLookup> {
-  const catalog = await loadProfileCatalog();
+  const catalog = await loadProfileCatalog(signal);
   const wanted = matchKey(profileId);
   const byMachineId = catalog.entries.filter(
     (candidate) =>

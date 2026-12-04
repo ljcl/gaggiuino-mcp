@@ -52,6 +52,10 @@ export default defineConfig({
           // but resolves story globs against this dir; both must agree or no
           // story files are found.
           dir: dirname,
+          // Applies each story's declared viewport; see the file for why.
+          setupFiles: [
+            path.join(dirname, "apps/storybook/.storybook/vitest.setup.ts"),
+          ],
           browser: {
             enabled: true,
             provider: playwright({

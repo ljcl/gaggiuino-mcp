@@ -1,5 +1,12 @@
 name: Setup
-description: Install Bun, restore the Turborepo cache, and install dependencies. Caller must run actions/checkout first.
+description: Install Bun and Node, restore this job's Turborepo cache, and install dependencies. Caller must run actions/checkout first.
+inputs:
+  turbo-cache:
+    description: >-
+      Restore the Turborepo cache, and save it when the job succeeds. Pass
+      "false" from a job that runs no turbo task.
+    required: false
+    default: "true"
 runs:
   using: composite
   steps:
@@ -20,13 +27,37 @@ runs:
       with:
         node-version-file: .tool-versions
 
+    # One cache entry per workflow, job and commit. Cache entries are
+    # immutable, and the key used to be one per commit for every job. The first
+    # job to finish took it and every other job failed to save. That was
+    # `audit`, which runs no turbo task, so `check` (now `test`) never kept a
+    # cache (#250).
+    #
+    # The restore-keys prefix finds this job's most recent entry: on a PR, from
+    # the PR's own earlier runs first, then from main. The post step saves the
+    # restored entries plus this run's new ones under the new key.
+    #
+    # Every leg of a matrix job has the same `github.job`, so the legs would
+    # race for one key again. No matrix job uses this action. One that does
+    # must pass `turbo-cache: "false"`, or give each leg its own key first.
     - name: Restore Turborepo cache
+      if: inputs.turbo-cache == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: .turbo
-        key: ${{ runner.os }}-turbo-${{ github.sha }}
+        path: .turbo/cache
+        key: ${{ runner.os }}-turbo-${{ github.workflow }}-${{ github.job }}-${{ github.sha }}
         restore-keys: |
-          ${{ runner.os }}-turbo-
+          ${{ runner.os }}-turbo-${{ github.workflow }}-${{ github.job }}-
+
+    # Each save carries every entry it restored, so without a bound the cache
+    # grows with every commit. Turbo removes entries older than this at the
+    # start of each run. It reads the age from the file's mtime, and the
+    # cache's tar keeps mtimes through a save and a restore, so the age is the
+    # entry's own. An entry that is still in use is rebuilt once a week.
+    - name: Bound the Turborepo cache
+      if: inputs.turbo-cache == 'true'
+      run: echo "TURBO_CACHE_MAX_AGE=7d" >> "$GITHUB_ENV"
+      shell: bash
 
     - name: Install dependencies
       run: bun install --frozen-lockfile

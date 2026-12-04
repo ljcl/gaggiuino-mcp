@@ -52,6 +52,12 @@ export const FURNITURE_DASH = "3 3";
 export const PHASE_LABEL_CLASS = "shot-graph-phase-label";
 
 /**
+ * Class on each pressure-collapse band. A plain class for the same reason as
+ * `PHASE_LABEL_CLASS`: stories find the bands by it.
+ */
+export const COLLAPSE_BAND_CLASS = "shot-graph-collapse-band";
+
+/**
  * A comparison stroke's dash: one long dash, then the metric's own rhythm.
  *
  * Comparison series carry their metric's color, so the dash is the only thing
@@ -107,6 +113,16 @@ export interface MetricConfig {
 
 /** The chart's three Y scales: bar/ml/s, grams, and degrees. */
 export type AxisId = "left" | "right" | "temperature";
+
+/**
+ * The fixed range of the pressure scale, in bar, in both views: `ShotGraph`'s
+ * left axis, which the two flows share, and `PressureFlowPlot`'s y axis.
+ *
+ * One constant, so a shot keeps its pressure scale when the user switches
+ * views. Fixed rather than auto, so the scale does not move from one shot to
+ * the next either.
+ */
+export const PRESSURE_DOMAIN = [0, 12] as const;
 
 export const METRICS: MetricConfig[] = [
   {

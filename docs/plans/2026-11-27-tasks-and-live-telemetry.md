@@ -221,7 +221,7 @@ every five seconds while it is open.
 - `tasks/cancel` acknowledges and records the id in a small bounded set.
 - A client without the extension gets the refusal described in 5.
 - `SERVER_CAPABILITIES` declares the extension, and every method it implies is
-  answered (AGENTS.md "Answer every method the advertised capabilities imply").
+  answered (`apps/server/AGENTS.md` "Answer every method the advertised capabilities imply").
 
 ### Rejected
 

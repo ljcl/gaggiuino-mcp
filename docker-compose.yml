@@ -1,8 +1,12 @@
 services:
   gaggiuino-mcp:
     # Published multi-arch image (linux/amd64, linux/arm64) from GHCR.
-    # `latest` is the newest release. Set GAGGIUINO_MCP_TAG to pin one (e.g.
-    # 5.0.0 or 5.0) instead. To build from source, see docker-compose.build.yml.
+    # `latest` is the newest release, major releases included. To pin one
+    # instead (e.g. 6.0.0 or 6.0), set GAGGIUINO_MCP_TAG in the .env next to
+    # this file; compose does not read it from apps/server/.env. A pinned line
+    # gets no fixes once a newer line ships, so move the pin forward, and read
+    # the CHANGELOG before you move to a new major (see README > Upgrading). To
+    # build from source, see docker-compose.build.yml.
     image: ghcr.io/ljcl/gaggiuino-mcp:${GAGGIUINO_MCP_TAG:-latest}
     container_name: gaggiuino-mcp
     network_mode: host

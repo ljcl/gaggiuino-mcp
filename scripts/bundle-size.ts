@@ -24,8 +24,13 @@
  * The default is lenient so `check:affected` does not fail when turbo
  * legitimately skipped the shot-graph build. CI passes --strict, having built
  * the bundle immediately beforehand, so there the artifact is never optional.
+ *
+ * It also prints the agent notes' sizes and fails on their faults
+ * (scripts/agent-notes.ts). Those need no build, so `--strict` does not
+ * change them.
  */
 import { existsSync, readFileSync } from "node:fs";
+import { checkAgentNotes } from "./agent-notes";
 
 interface Budget {
   /** Path to the built artifact, relative to the repo root. */
@@ -39,17 +44,20 @@ interface Budget {
 const BUDGETS: Budget[] = [
   {
     path: "packages/shot-graph/dist/app.html",
-    // Measured 2026-09-26 at 1,127,550 B raw / ~302,700 B gzip on recharts
+    // Measured 2026-12-01 at 835,796 B raw / 238,308 B gzip on recharts
     // 3.10.1 — the weight moves with dependency patches even when nothing here
     // changes. Budgets track that measurement: a ceiling that stays put while
     // the bundle shrinks is not a stricter gate, it is a looser one, because
     // headroom is exactly the number a budget change gets reasoned about in.
-    // The last raise (from 1,090,000 / 290,000) was zod 4.4.3 -> 4.6.5, ~108 kB
-    // raw: zod 4.6 added a JIT compiler to its core, and the app carries zod
-    // through @modelcontextprotocol/ext-apps (`zod/v4`), so nothing here can
-    // trim it. React 19.2.8 -> 19.3.0 added ~29 kB in the same change.
-    maxBytes: 1_240_000,
-    maxGzipBytes: 333_000,
+    // The last change lowered it from 1,240,000 / 333,000. The bundle had been
+    // 1,127,462 B raw / 302,801 B gzip, and a third of its JavaScript was zod:
+    // one dynamic `import("zod/v4")` in @modelcontextprotocol/ext-apps pulled
+    // in all of zod, every locale included. `extAppsZodShim` in
+    // packages/vite-config/mcp-app.ts now sends that import to `toJSONSchema`
+    // alone (#255). If the shim stops matching, the bundle grows by ~290 kB,
+    // far past this ceiling.
+    maxBytes: 920_000,
+    maxGzipBytes: 262_000,
   },
 ];
 
@@ -128,4 +136,27 @@ for (const row of breached) {
   );
 }
 
-if (breached.length > 0 || (strict && missing.length > 0)) process.exit(1);
+// The agent notes are text an agent loads, not a bundle, but they are the
+// other thing in this repo that grows a little at a time until it costs too
+// much. scripts/agent-notes.ts says why each limit is what it is.
+const notes = checkAgentNotes();
+console.log("");
+console.log("## Agent notes");
+console.log("");
+console.log("| File | Characters | Limit | Headroom |");
+console.log("| ---- | ---------- | ----- | -------- |");
+for (const row of notes.rows) {
+  const status = row.chars > row.max ? " **over the limit**" : "";
+  console.log(
+    `| \`${row.path}\` | ${row.chars.toLocaleString("en-US")} | ${row.max.toLocaleString("en-US")} | ${headroom(row.chars, row.max)}${status} |`,
+  );
+}
+for (const error of notes.errors) console.error(`::error::${error}`);
+
+if (
+  breached.length > 0 ||
+  (strict && missing.length > 0) ||
+  notes.errors.length > 0
+) {
+  process.exit(1);
+}

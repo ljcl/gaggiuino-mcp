@@ -30,6 +30,8 @@ export interface ShotWalkOptions {
   /** Walk back from just below this id. Omit to start at the latest shot. */
   before?: string;
   limit: number;
+  /** Aborts when the caller stops waiting. The walk then stops too. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -39,23 +41,30 @@ export interface ShotWalkOptions {
  * body this server cannot parse — propagates, because a partial list that
  * silently omitted the shots a broken machine could not serve would read as a
  * complete one.
+ *
+ * Every probe passes `signal` to the client, which sends nothing for a caller
+ * that has gone. So a walk whose caller aborts stops at its next probe with a
+ * `ReadAbortedError`, and does not spend the rest of its budget on nobody.
  */
 export async function walkShotsBack({
   before,
   limit,
+  signal,
 }: ShotWalkOptions): Promise<ShotData[]> {
   const client = getClient();
   let startId: number;
 
   if (before === undefined) {
-    const latest = await client.getLatestShotId();
+    const latest = await client.getLatestShotId(signal);
     if (latest === "") return [];
     const parsed = Number(latest);
     // Ids are opaque to this server. Today's firmware mints ascending
     // integers, which is what makes a downward walk meaningful — if that ever
     // stops being true, the newest shot is still an honest answer, where
     // decrementing a non-number would produce NaN and fetch nothing.
-    if (!Number.isInteger(parsed)) return [await client.getShotData(latest)];
+    if (!Number.isInteger(parsed)) {
+      return [await client.getShotData(latest, signal)];
+    }
     startId = parsed;
   } else {
     const parsed = Number(before);
@@ -69,7 +78,7 @@ export async function walkShotsBack({
   for (let id = startId; id > 0; id -= 1) {
     if (shots.length >= limit || gaps >= MAX_GAP_PROBES) break;
     try {
-      shots.push(await client.getShotData(String(id)));
+      shots.push(await client.getShotData(String(id), signal));
     } catch (error) {
       if (error instanceof UpstreamHttpError && error.status === 404) {
         gaps += 1;

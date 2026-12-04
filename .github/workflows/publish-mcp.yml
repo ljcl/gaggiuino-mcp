@@ -131,11 +131,86 @@ jobs:
           echo "::error::$ref is visible to this job but still returns 404 anonymously after a minute. The manifest exists, so this is a registry propagation problem rather than a failed build — re-run this workflow." >&2
           exit 1
 
+      - name: Install cosign
+        # Verifies the mcp-publisher release below. The action checks the
+        # cosign binary it downloads against a digest held in the action
+        # itself, and Dependabot keeps this pin current. Both run in the job
+        # that holds the OIDC token, and this workflow runs only on a tag, so
+        # a bump of this pin is first run by a release.
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
       - name: Install mcp-publisher
-        # Deliberately unpinned: the registry rejects stale publisher binaries
-        # outright ("invalid audience"), so latest is the supported version.
+        id: publisher
+        # Latest on purpose: the registry rejects stale publisher binaries
+        # outright ("invalid audience"), so a pinned version would break the
+        # publish when the registry moves on. The next step gives this binary
+        # the job's OIDC token, so it is verified before it is unpacked:
+        #
+        #   1. Resolve latest to one tag. Every file below comes from it.
+        #   2. cosign checks that the release's checksums file was signed by
+        #      the registry's own release workflow, at that tag.
+        #   3. sha256sum checks the tarball against that checksums file.
+        #
+        # A swapped tarball fails step 3. A swapped checksums file fails
+        # step 2. A failure here means do not run the binary.
+        #
+        # A download that fails is usually not a change. The registry's
+        # release workflow runs on `release: published`, so for some minutes
+        # after a release appears as latest its files are still uploading. A
+        # re-run fixes that. Only a failure that persists means the registry
+        # changed how it names or signs a release. Then this step needs an
+        # edit, and the publish needs a new tag, because a re-run uses this
+        # file as it was at the tag.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: modelcontextprotocol/registry
         run: |
-          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          set -euo pipefail
+          tag="$(gh release view --repo "$REPO" --json tagName --jq .tagName)"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The latest $REPO release has an unexpected tag (\"$tag\"). Refusing to guess which files to verify." >&2
+            exit 1
+          fi
+
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          tarball="mcp-publisher_${os}_${arch}.tar.gz"
+          checksums="registry_${tag#v}_checksums.txt"
+          dir="$RUNNER_TEMP/mcp-publisher"
+          mkdir -p "$dir"
+          for file in "$tarball" "$checksums" "$checksums.sigstore.json"; do
+            if ! curl -fsSL -o "$dir/$file" "https://github.com/$REPO/releases/download/$tag/$file"; then
+              echo "::error::Could not download $file from the $REPO $tag release. A release that was just published may still be uploading its files: re-run this workflow in a few minutes. If it still fails, the registry changed how it names its release files, and this step needs an edit." >&2
+              exit 1
+            fi
+          done
+
+          identity="https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$tag"
+          if ! cosign verify-blob \
+            --bundle "$dir/$checksums.sigstore.json" \
+            --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$dir/$checksums"; then
+            echo "::error::$checksums was not signed by $identity. Do not run this mcp-publisher." >&2
+            exit 1
+          fi
+
+          # The signed file must name the tarball exactly once, so the check
+          # below compares it with one signed value and nothing else.
+          awk -v f="$tarball" '$2 == f' "$dir/$checksums" > "$dir/expected.sha256"
+          if [ "$(wc -l < "$dir/expected.sha256")" -ne 1 ]; then
+            echo "::error::$checksums does not list $tarball exactly once." >&2
+            exit 1
+          fi
+          if ! (cd "$dir" && sha256sum --check --strict expected.sha256); then
+            echo "::error::$tarball does not match the signed checksum for $tag. Do not run this mcp-publisher." >&2
+            exit 1
+          fi
+
+          tar -xzf "$dir/$tarball" -C "$dir" mcp-publisher
+          mv "$dir/mcp-publisher" ./mcp-publisher
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Verified mcp-publisher $tag ($tarball)."
 
       - name: Log in to the MCP registry (GitHub OIDC)
         run: ./mcp-publisher login github-oidc
@@ -147,6 +222,8 @@ jobs:
       # with the tag's version and image identifier earlier in this job.
       - name: Publish summary
         if: success()
+        env:
+          PUBLISHER_TAG: ${{ steps.publisher.outputs.tag }}
         run: |
           {
             echo "## MCP registry"
@@ -154,4 +231,5 @@ jobs:
             echo "Published \`$(jq -r '.name' server.json)\` version \`$(jq -r '.version' server.json)\`."
             echo ""
             echo "- Package: \`$(jq -r '.packages[0].identifier' server.json)\`"
+            echo "- Publisher: \`mcp-publisher\` \`$PUBLISHER_TAG\`, signature and checksum verified"
           } >> "$GITHUB_STEP_SUMMARY"

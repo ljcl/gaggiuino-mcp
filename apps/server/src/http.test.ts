@@ -1,12 +1,24 @@
 import { type Tool } from "@modelcontextprotocol/server";
-import { HttpResponse, http } from "msw";
+import { delay, HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockMachineStatus } from "./__fixtures__/api-responses";
 import { getClient, resetClient } from "./client";
-import { createFetchHandler, type FetchHandler } from "./http";
+import {
+  BUN_BODY_LIMIT_BYTES,
+  createFetchHandler,
+  type FetchHandler,
+  MAX_REQUEST_BODY_BYTES,
+} from "./http";
 import { setLogLevel } from "./logging";
 import { type SecurityConfig } from "./mcpAuth";
-import { PROTOCOL_VERSION } from "./mcpTestClient";
-import { TEST_OAUTH_CONFIG, TEST_PASSPHRASE_HASH } from "./oauth/__fixtures__";
+import { PROTOCOL_VERSION, parseResponse } from "./mcpTestClient";
+import {
+  delegatedSecurity,
+  TEST_OAUTH_CONFIG,
+  TEST_PASSPHRASE_HASH,
+  TEST_RS256_TOKEN,
+} from "./oauth/__fixtures__";
+import { MAX_FORM_BYTES } from "./oauth/authServer";
 import { ALL_SCOPES_HEADER } from "./oauth/scopes";
 import { signToken } from "./oauth/tokens";
 import { mockServer } from "./test-setup";
@@ -121,6 +133,75 @@ function authorized(
   };
 }
 
+/**
+ * Every log record written while the returned `restore` has not run. Captures
+ * the real sink, so the default `console.error` path stays in the loop.
+ */
+function captureLogs() {
+  const records: Array<Record<string, unknown>> = [];
+  const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+    records.push(JSON.parse(String(line)));
+  });
+  setLogLevel("info");
+  return {
+    records,
+    restore: () => {
+      spy.mockRestore();
+      setLogLevel("silent");
+    },
+  };
+}
+
+/**
+ * A machine whose answers to `method` `url` wait until the test calls
+ * `release`, or until the request is aborted. `machine.aborted` says whether
+ * the machine saw an abort.
+ */
+function slowMachine(
+  method: "get" | "post",
+  url: string,
+  answer: () => Response,
+) {
+  const machine = { aborted: false, requests: 0 };
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let signalArrival = () => {};
+  const arrived = new Promise<void>((resolve) => {
+    signalArrival = resolve;
+  });
+  mockServer.use(
+    http[method](url, async ({ request }) => {
+      machine.requests += 1;
+      signalArrival();
+      const gone = new Promise<void>((resolve) => {
+        request.signal.addEventListener("abort", () => {
+          machine.aborted = true;
+          resolve();
+        });
+      });
+      await Promise.race([released, gone]);
+      return answer();
+    }),
+  );
+  return { arrived, machine, release };
+}
+
+/** The text and error flag of a tool call's answer. */
+async function toolResult(
+  response: Response,
+): Promise<{ isError: boolean; text: string }> {
+  const result = parseResponse(await response.text())?.result as {
+    content: Array<{ text: string }>;
+    isError?: boolean;
+  };
+  return {
+    isError: result.isError === true,
+    text: result.content.map((block) => block.text).join("\n"),
+  };
+}
+
 beforeEach(() => {
   handler = createFetchHandler({ security: GATED });
 });
@@ -216,6 +297,60 @@ describe("/mcp security gate", () => {
   });
 });
 
+describe("/mcp gate order", () => {
+  // `mcpAuth.ts` documents that Origin and Host are checked before the token,
+  // so a cross-origin probe can never make this server call its IdP. These
+  // drive the real handler because the defect was here: `http.ts` verified the
+  // token first and only then ran the Origin and Host checks.
+
+  it("verifies a token that passes Origin and Host against the IdP", async () => {
+    // The control. Without it the two tests below would pass for a token
+    // that never reached the key lookup at all.
+    const fetched: string[] = [];
+    handler = createFetchHandler({ security: delegatedSecurity(fetched) });
+    const response = await handler.fetch(
+      rpc("tools/list", {}, { authorization: `Bearer ${TEST_RS256_TOKEN}` }),
+    );
+    expect(response.status).toBe(401);
+    expect(fetched.length).toBeGreaterThan(0);
+  });
+
+  it("makes no IdP fetch for a request refused on Origin", async () => {
+    const fetched: string[] = [];
+    handler = createFetchHandler({ security: delegatedSecurity(fetched) });
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        {
+          authorization: `Bearer ${TEST_RS256_TOKEN}`,
+          origin: "https://evil.test",
+        },
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(fetched).toEqual([]);
+  });
+
+  it("makes no IdP fetch for a request refused on Host", async () => {
+    const fetched: string[] = [];
+    handler = createFetchHandler({
+      security: delegatedSecurity(fetched, {
+        allowedHosts: ["localhost:8000"],
+      }),
+    });
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        { authorization: `Bearer ${TEST_RS256_TOKEN}`, host: "evil.test" },
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(fetched).toEqual([]);
+  });
+});
+
 describe("/mcp routing", () => {
   it("answers the 2025 session operations (GET and DELETE) with 405", async () => {
     // The 2026-07-28 revision has no standalone stream to open and no session
@@ -248,6 +383,96 @@ describe("/mcp routing", () => {
     expect(response.status).toBe(400);
     const body = (await response.json()) as { error: { code: number } };
     expect(body.error.code).toBe(-32700);
+  });
+});
+
+describe("/mcp body size", () => {
+  /** A JSON-RPC body padded past the cap, sent as a stream with no length. */
+  function oversized(headers: Record<string, string>) {
+    const state = { pulls: 0 };
+    const chunk = new TextEncoder().encode(" ".repeat(64 * 1024));
+    const head = new TextEncoder().encode('{"jsonrpc":"2.0","id":1,"pad":"');
+    const request = new Request("http://localhost:8000/mcp", {
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            state.pulls += 1;
+            // Twenty 64 KiB chunks is 1.25 MiB, past the 1 MiB cap.
+            if (state.pulls > 21) controller.close();
+            else controller.enqueue(state.pulls === 1 ? head : chunk);
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+      duplex: "half",
+      headers: {
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+        ...headers,
+      },
+      method: "POST",
+    } as RequestInit);
+    return { request, state };
+  }
+
+  it("refuses a body over the cap with 413, and logs it", async () => {
+    // `req.json()` read whatever arrived. On an open server, that is a
+    // stranger's upload, up to Bun's 128 MiB default (#253).
+    const open = createFetchHandler({ security: OPEN });
+    const { request, state } = oversized({});
+    const records: Array<Record<string, unknown>> = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+      records.push(JSON.parse(String(line)));
+    });
+    setLogLevel("warn");
+    let response: Response;
+    try {
+      response = await open.fetch(request);
+    } finally {
+      spy.mockRestore();
+      setLogLevel("silent");
+      await open.shutdown();
+    }
+    expect(response.status).toBe(413);
+    const body = (await response.json()) as { error: { code: number } };
+    // The SDK's code for the same refusal.
+    expect(body.error.code).toBe(-32000);
+    // Reading stopped at the chunk that crossed the cap.
+    expect(state.pulls).toBeLessThan(21);
+    expect(records.find((r) => r.event === "mcp.body_too_large")).toMatchObject(
+      { limit: MAX_REQUEST_BODY_BYTES },
+    );
+  });
+
+  it("refuses a declared length over the cap without reading the body", async () => {
+    const open = createFetchHandler({ security: OPEN });
+    const { request, state } = oversized({
+      "content-length": String(MAX_REQUEST_BODY_BYTES + 1),
+    });
+    try {
+      expect((await open.fetch(request)).status).toBe(413);
+    } finally {
+      await open.shutdown();
+    }
+    expect(state.pulls).toBe(0);
+  });
+
+  it("does not read a body before the gate has checked the caller", async () => {
+    // A stranger with no token gets the 401, and the server spends nothing on
+    // the upload.
+    const { request, state } = oversized({});
+    expect((await handler.fetch(request)).status).toBe(401);
+    expect(state.pulls).toBe(0);
+  });
+
+  it("leaves Bun's limit above every route's own cap", () => {
+    // Bun answers a body over its limit with a bare 413, before the gate and
+    // with no log record. At the /mcp cap, that was the answer every
+    // oversized /mcp body got, and the refusals above never ran in
+    // production. `index.ts` is outside the coverage set, so the invariant is
+    // pinned on the constant it passes.
+    expect(BUN_BODY_LIMIT_BYTES).toBeGreaterThan(MAX_REQUEST_BODY_BYTES);
+    expect(BUN_BODY_LIMIT_BYTES).toBeGreaterThan(MAX_FORM_BYTES);
   });
 });
 
@@ -379,6 +604,105 @@ describe("browser origins", () => {
     expect(response.headers.get("Access-Control-Allow-Origin")).toBe(null);
   });
 
+  it("lets an allowed origin read the 401 challenge", async () => {
+    // The challenge is how a client learns where to authenticate. A browser
+    // discards a response with no `Access-Control-Allow-Origin`, so a bare 401
+    // left a browser client on an allowed origin with nothing to act on.
+    const cases: Array<[label: string, headers: Record<string, string>]> = [
+      ["no token", { origin: "https://claude.ai" }],
+      [
+        "bad token",
+        { authorization: "Bearer nonsense", origin: "https://claude.ai" },
+      ],
+    ];
+    for (const [label, headers] of cases) {
+      const response = await handler.fetch(rpc("tools/list", {}, headers));
+      expect(response.status, label).toBe(401);
+      expect(response.headers.get("Access-Control-Allow-Origin"), label).toBe(
+        "https://claude.ai",
+      );
+      expect(response.headers.get("Vary"), label).toBe("Origin");
+      expect(response.headers.get("WWW-Authenticate"), label).toContain(
+        "resource_metadata=",
+      );
+    }
+  });
+
+  it("exposes the challenge on both the 401 and the scope 403", async () => {
+    // Page JavaScript can read `WWW-Authenticate` only if the expose list
+    // names it. Only a browser enforces that list, so this asserts the list
+    // the browser would read. Without it a browser client cannot follow the
+    // 401 to the metadata, or the 403 to the write scope.
+    const unauthenticated = await handler.fetch(
+      rpc("tools/list", {}, { origin: "https://claude.ai" }),
+    );
+    const readOnly = await handler.fetch(
+      rpc(
+        "tools/call",
+        { arguments: {}, name: "select_profile" },
+        {
+          authorization: `Bearer ${accessToken("espresso:read")}`,
+          origin: "https://claude.ai",
+        },
+      ),
+    );
+    for (const [status, response] of [
+      [401, unauthenticated],
+      [403, readOnly],
+    ] as const) {
+      expect(response.status).toBe(status);
+      expect(response.headers.get("WWW-Authenticate"), `${status}`).toContain(
+        "Bearer",
+      );
+      expect(
+        response.headers.get("Access-Control-Allow-Origin"),
+        `${status}`,
+      ).toBe("https://claude.ai");
+      const exposed = (
+        response.headers.get("Access-Control-Expose-Headers") ?? ""
+      )
+        .split(",")
+        .map((name) => name.trim().toLowerCase());
+      expect(exposed, `${status}`).toContain("www-authenticate");
+      // Retired with protocol sessions: no response carries it.
+      expect(exposed, `${status}`).not.toContain("mcp-session-id");
+    }
+  });
+
+  it("lets an allowed origin read a Host refusal", async () => {
+    // Every refusal past the preflight is wrapped, not only the 401. The
+    // origin passed the allowlist, so its page may read why it was refused.
+    handler = createFetchHandler({
+      security: { ...BROWSER, allowedHosts: ["localhost:8000"] },
+    });
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        authorized({ host: "evil.test", origin: "https://claude.ai" }),
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe(
+      "https://claude.ai",
+    );
+  });
+
+  it("gives a disallowed origin neither CORS headers nor a challenge", async () => {
+    // The Origin check runs before the token, so no challenge is built, and
+    // `corsHeaders` is empty for this origin, so the browser blocks the 403.
+    const response = await handler.fetch(
+      rpc(
+        "tools/list",
+        {},
+        { authorization: "Bearer nonsense", origin: "https://evil.test" },
+      ),
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe(null);
+    expect(response.headers.get("WWW-Authenticate")).toBe(null);
+  });
+
   it("still refuses a preflight from an origin outside the allowlist", async () => {
     const response = await handler.fetch(
       new Request("http://localhost:8000/mcp", {
@@ -391,15 +715,15 @@ describe("browser origins", () => {
   });
 });
 
-describe("tools/list over the real transport", () => {
+describe("tools/list on a gated /mcp", () => {
   /**
-   * The in-memory tests in `server.test.ts` assert what the handlers return.
-   * This asserts what actually crosses the wire, because the parts a host keys
-   * a permission grant to — `annotations` and `_meta` — are exactly the parts a
-   * transport or SDK version is free to drop on the way out. A tool that
-   * arrives without `readOnlyHint` is read as write/destructive and prompts on
-   * every call however the connector is configured, and nothing upstream of
-   * here would have told us.
+   * `server.test.ts` reads this list through `mcpTestClient.ts` on an open
+   * `/mcp`. This reads the raw response again on a gated `/mcp`, with a bearer
+   * token, because the parts a host keys a permission grant to — `annotations`
+   * and `_meta` — are exactly the parts a transport or SDK version is free to
+   * drop on the way out. A tool that arrives without `readOnlyHint` is read as
+   * write/destructive and prompts on every call however the connector is
+   * configured, and nothing upstream of here would have told us.
    */
   async function listTools(): Promise<Tool[]> {
     const response = await handler.fetch(rpc("tools/list", {}, authorized()));
@@ -412,8 +736,8 @@ describe("tools/list over the real transport", () => {
   }
 
   /** Duplicated from `server.test.ts` on purpose — this file asserts the same
-   *  facts over the real transport, and sharing the sets would let one edit
-   *  satisfy both assertions. */
+   *  facts on a gated `/mcp` with a bearer token, and sharing the sets would
+   *  let one edit satisfy both assertions. */
   const WRITE_TOOLS = new Set([
     "delete_profile",
     "select_profile",
@@ -491,21 +815,6 @@ describe("tools/list over the real transport", () => {
 });
 
 describe("refused-client logging", () => {
-  function captureLogs() {
-    const records: Array<Record<string, unknown>> = [];
-    const spy = vi.spyOn(console, "error").mockImplementation((line) => {
-      records.push(JSON.parse(String(line)));
-    });
-    setLogLevel("info");
-    return {
-      records,
-      restore: () => {
-        spy.mockRestore();
-        setLogLevel("silent");
-      },
-    };
-  }
-
   it("names the 2025-era client it refused, and at which revision", async () => {
     // When a host stops working after an upgrade, this is the record that
     // says the host still speaks the old revision — `mcp.error` records the
@@ -594,34 +903,122 @@ describe("refused-client logging", () => {
 });
 
 describe("rejection logging", () => {
-  it("records why the gate refused a request", async () => {
-    // Silent rejections made the two failures an operator actually hits — an
-    // Origin off the allowlist and a token that does not match — look
-    // identical to the server being unreachable.
-    // Captures the real sink so the default `console.error` path stays in the
-    // loop, as the tool-call logging tests do.
+  /**
+   * The `security.rejected` record for one request. Captures the real sink so
+   * the default `console.error` path stays in the loop, as the tool-call
+   * logging tests do.
+   */
+  async function rejectionRecord(
+    req: Request,
+  ): Promise<Record<string, unknown> | undefined> {
     const records: Array<Record<string, unknown>> = [];
     const spy = vi.spyOn(console, "error").mockImplementation((line) => {
       records.push(JSON.parse(String(line)));
     });
     setLogLevel("warn");
     try {
-      await handler.fetch(
-        rpc("tools/list", {}, { origin: "https://evil.test" }),
-      );
+      await handler.fetch(req);
     } finally {
       spy.mockRestore();
       setLogLevel("silent");
     }
-    const record = records.find((entry) => entry.event === "security.rejected");
+    return records.find((entry) => entry.event === "security.rejected");
+  }
+
+  it("records why the gate refused a request", async () => {
+    // Silent rejections made the two failures an operator actually hits — an
+    // Origin off the allowlist and a token that does not match — look
+    // identical to the server being unreachable. An Origin refusal happens
+    // before the token is read, so its reason comes from the gate itself.
+    const record = await rejectionRecord(
+      rpc("tools/list", {}, authorized({ origin: "https://evil.test" })),
+    );
     expect(record).toMatchObject({
+      hasAuthorization: true,
+      method: "POST",
       origin: "https://evil.test",
+      reason: "origin-not-allowed",
+      status: 403,
+    });
+  });
+
+  it("names a Host refusal as one", async () => {
+    // Both refusals are 403s, so the status alone cannot say which check
+    // failed.
+    handler = createFetchHandler({
+      security: { ...GATED, allowedHosts: ["localhost:8000"] },
+    });
+    const record = await rejectionRecord(
+      rpc("tools/list", {}, authorized({ host: "evil.test" })),
+    );
+    expect(record).toMatchObject({
+      method: "POST",
+      reason: "host-not-allowed",
       status: 403,
     });
   });
 });
 
+describe("a tool call whose client goes away", () => {
+  afterEach(() => {
+    resetClient();
+  });
+
+  it("aborts the machine read, sends no retry, logs it as aborted, and leaves /health alone", async () => {
+    // A call abandoned by its client used to run to the end, retries and
+    // all, and the next call queued behind it at the machine.
+    resetClient();
+    const { arrived, machine } = slowMachine(
+      "get",
+      "http://gaggiuino.local/api/system/status",
+      () => HttpResponse.json([mockMachineStatus]),
+    );
+    const client = new AbortController();
+    const { records, restore } = captureLogs();
+    try {
+      const response = handler.fetch(
+        new Request(
+          rpc(
+            "tools/call",
+            { arguments: {}, name: "get_status" },
+            authorized(),
+          ),
+          { signal: client.signal },
+        ),
+      );
+      await arrived;
+      client.abort();
+      await response;
+      await vi.waitFor(() =>
+        expect(
+          records.find((entry) => entry.event === "tool.call"),
+        ).toBeDefined(),
+      );
+    } finally {
+      restore();
+    }
+
+    expect(records.find((entry) => entry.event === "tool.call")).toMatchObject({
+      outcome: "aborted",
+      tool: "get_status",
+    });
+    expect(machine.aborted).toBe(true);
+    expect(machine.requests).toBe(1);
+    const health = await handler.fetch(
+      new Request("http://localhost:8000/health"),
+    );
+    expect(
+      ((await health.json()) as { machine: { state: string } }).machine.state,
+    ).toBe("unknown");
+  });
+});
+
 describe("shutdown", () => {
+  afterEach(() => {
+    resetClient();
+    vi.unstubAllEnvs();
+  });
+
   it("resolves with nothing in flight", async () => {
     // There are no sessions to drain; close aborts in-flight exchanges and
     // resolves.
@@ -629,6 +1026,94 @@ describe("shutdown", () => {
       .fetch(rpc("tools/list", {}, authorized()))
       .then((response) => response.text());
     await expect(handler.shutdown()).resolves.toBeUndefined();
+  });
+
+  it("aborts a read still waiting on the machine, and tells the caller why", async () => {
+    // Without this, a read against a machine that never answers held the
+    // stop for its 20 s deadline, past Docker's 10 s grace period.
+    resetClient();
+    const { arrived, machine } = slowMachine(
+      "get",
+      "http://gaggiuino.local/api/system/status",
+      () => HttpResponse.json([mockMachineStatus]),
+    );
+    const { records, restore } = captureLogs();
+    let result: { isError: boolean; text: string };
+    try {
+      const response = handler.fetch(
+        rpc("tools/call", { arguments: {}, name: "get_status" }, authorized()),
+      );
+      await arrived;
+      await handler.shutdown();
+      result = await toolResult(await response);
+    } finally {
+      restore();
+    }
+
+    expect(machine.aborted).toBe(true);
+    expect(machine.requests).toBe(1);
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("this server is stopping");
+    expect(records.find((entry) => entry.event === "tool.call")).toMatchObject({
+      abortReason: "this server is stopping",
+      outcome: "aborted",
+    });
+  });
+
+  it("lets a write that was already sent finish, and reads nothing new meanwhile", async () => {
+    // Aborting a write that has left would only stop this server learning
+    // whether the machine acted on it.
+    vi.stubEnv("MCP_PUBLIC_URL", ISSUER);
+    vi.stubEnv("MCP_OAUTH_SECRET", SECRET);
+    vi.stubEnv("MCP_OAUTH_PASSPHRASE_HASH", TEST_PASSPHRASE_HASH);
+    resetClient();
+    let statusReads = 0;
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/profiles/all", () =>
+        HttpResponse.json([{ id: "15", name: "Zer0" }]),
+      ),
+      http.get("http://gaggiuino.local/api/system/status", () => {
+        statusReads += 1;
+        return HttpResponse.json([mockMachineStatus]);
+      }),
+    );
+    const write = slowMachine(
+      "post",
+      "http://gaggiuino.local/api/profile-select/:id",
+      () => HttpResponse.text("OK"),
+    );
+
+    const selecting = handler.fetch(
+      rpc(
+        "tools/call",
+        { arguments: { profile_id: "zer0" }, name: "select_profile" },
+        authorized(),
+      ),
+    );
+    await write.arrived;
+    let stopped = false;
+    const stop = handler.shutdown().then(() => {
+      stopped = true;
+    });
+
+    // A call that arrives while the stop waits gets an answer, not a read.
+    const late = await toolResult(
+      await handler.fetch(
+        rpc("tools/call", { arguments: {}, name: "get_status" }, authorized()),
+      ),
+    );
+    expect(late.text).toContain("this server is stopping");
+    expect(statusReads).toBe(0);
+
+    await delay(50);
+    expect(stopped).toBe(false);
+    write.release();
+    await stop;
+
+    const selected = await toolResult(await selecting);
+    expect(selected.isError).toBe(false);
+    expect(selected.text).toContain("Selected profile 'Zer0'");
+    expect(write.machine.aborted).toBe(false);
   });
 });
 
@@ -798,6 +1283,21 @@ describe("OAuth", () => {
       expect(response.status).toBe(200);
     });
 
+    it("answers an unknown tool with -32602 past the gate, not a 403", async () => {
+      // The scope gate names write tools, and an unknown name is not one. So
+      // the call reaches dispatch, and the answer is the JSON-RPC error that
+      // names the tool, over a 200. A step-up would not fix a mistyped name.
+      const response = await callTool("no_such_tool", "espresso:read");
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as {
+        error?: { code: number; message: string };
+        result?: unknown;
+      };
+      expect(body.result).toBeUndefined();
+      expect(body.error?.code).toBe(-32602);
+      expect(body.error?.message).toContain("Unknown tool: no_such_tool");
+    });
+
     it("refuses before the machine is contacted", async () => {
       // The ESP32 constraint, asserted rather than assumed: a refused call must
       // cost the machine nothing. msw's `onUnhandledRequest: "error"` would
@@ -840,6 +1340,80 @@ describe("OAuth", () => {
 
     afterEach(() => {
       vi.unstubAllEnvs();
+    });
+
+    it("carries the largest upload_profile call the schema allows", async () => {
+      // The largest real /mcp request. Every field is set, on twenty phases,
+      // with the longest text each can take: a name of 64 control characters
+      // is 384 bytes of JSON, and a number in range prints at most 23
+      // characters. Pretty-printed, because a client may send it that way.
+      const longest = 1.2345678901234568e-300;
+      const name = "\u0007".repeat(64);
+      const phase = {
+        name,
+        restriction: longest,
+        skip: false,
+        stopConditions: {
+          flowAbove: longest,
+          flowBelow: longest,
+          pressureAbove: longest,
+          pressureBelow: longest,
+          time: 599_999,
+          waterPumpedInPhase: longest,
+          weight: longest,
+        },
+        target: {
+          curve: "EASE_IN_OUT",
+          end: longest,
+          start: longest,
+          time: 599_999,
+          volume: longest,
+        },
+        type: "PRESSURE",
+        waterTemperature: longest,
+      };
+      const profile = {
+        globalStopConditions: {
+          switchToManuaFlowCtrl: false,
+          switchToManualPressureCtrl: false,
+          time: 599_999,
+          waterPumped: longest,
+          weight: longest,
+        },
+        name,
+        phases: Array.from({ length: 20 }, () => phase),
+        recipe: { coffeeIn: longest, coffeeOut: longest, ratio: longest },
+        waterTemperature: longest,
+      };
+      const call = rpc(
+        "tools/call",
+        { arguments: { profile }, name: "upload_profile" },
+        bearer(ALL_SCOPES_HEADER),
+      );
+      const body = JSON.stringify(await call.json(), null, 2);
+      // Far inside the cap: the cap is not what limits a real upload.
+      expect(new TextEncoder().encode(body).byteLength).toBeLessThan(
+        MAX_REQUEST_BODY_BYTES / 32,
+      );
+
+      let uploaded: { phases?: unknown[] } | undefined;
+      mockServer.use(
+        http.get("http://gaggiuino.local/api/profiles/all", () =>
+          HttpResponse.json([]),
+        ),
+        http.post("http://gaggiuino.local/api/profile", async ({ request }) => {
+          uploaded = (await request.json()) as { phases?: unknown[] };
+          return HttpResponse.json({ id: 40, name });
+        }),
+      );
+      resetClient();
+
+      const response = await oauthHandler.fetch(
+        new Request(call.url, { body, headers: call.headers, method: "POST" }),
+      );
+      expect(response.status).toBe(200);
+      expect((await readResult(response)).isError).toBeFalsy();
+      expect(uploaded?.phases).toHaveLength(20);
     });
 
     it("reaches the tool, which then reaches the machine", async () => {

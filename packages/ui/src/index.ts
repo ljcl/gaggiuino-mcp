@@ -1,4 +1,10 @@
 export { AppShell, type AppShellProps, type SafeAreaInsets } from "./AppShell";
+export {
+  describeRenderError,
+  ErrorBoundary,
+  type ErrorBoundaryProps,
+  type RenderFailure,
+} from "./ErrorBoundary";
 export { ErrorState, type ErrorStateProps } from "./ErrorState";
 export {
   canDownloadFiles,
@@ -14,11 +20,21 @@ export {
   widthFromHost,
 } from "./host/layoutMode";
 export {
+  checkArray,
+  checkNumber,
+  checkObject,
+  checkString,
+  childPath,
+  ShapeError,
+} from "./host/shape";
+export {
   describeToolError,
   firstTextBlock,
+  isRetryable,
   MalformedToolResultError,
   readToolJson,
   ServerToolError,
+  type ToolJsonCheck,
 } from "./host/toolResult";
 export {
   type DisplayModeControl,
@@ -27,11 +43,13 @@ export {
 export {
   type HostRoot,
   type ShellHostContext,
+  type ToolInputEnd,
   type UseHostRootOptions,
   useHostRoot,
 } from "./host/useHostRoot";
 export {
   DEFAULT_CONTEXT_DEBOUNCE_MS,
+  type ModelContextSync,
   useModelContextSync,
 } from "./host/useModelContextSync";
 export {
@@ -53,3 +71,8 @@ export { Legend, LegendItem } from "./Legend";
 export { Skeleton } from "./Skeleton";
 export { ToolbarButton, type ToolbarButtonProps } from "./ToolbarButton";
 export { Tooltip, TooltipEntry } from "./Tooltip";
+export {
+  type FocusTracker,
+  useFocusHandoff,
+  useFocusTracker,
+} from "./useFocusHandoff";

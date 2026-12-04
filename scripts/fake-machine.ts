@@ -14,14 +14,16 @@
  * Everything worth checking — the payloads and the routing — lives in
  * `apps/server/src/__fixtures__/fakeMachine.ts`, which is type-checked, inside
  * the coverage set, and driven by `fakeMachine.test.ts` through the real client.
- * What is left here is a port and a listener.
+ * What is left here is a port and a listener. `scripts/fake-machine.test.ts`
+ * runs this file as a process to check how it refuses a port it cannot use.
  *
  * The split is also what keeps the fake out of the published image. This file is
  * at the repo root, and `apps/server/Dockerfile` copies only
- * `apps/server/src`, `apps/server/scripts` and `packages/shot-graph/dist` into
- * the runner — root `scripts/` is never part of the build context that
- * `turbo prune --docker` produces. Putting it in `apps/server/scripts/` would
- * have shipped it.
+ * `apps/server/src`, `apps/server/scripts/hash-passphrase.ts` and
+ * `packages/shot-graph/dist` into the runner — root `scripts/` is never part of
+ * the build context that `turbo prune --docker` produces. `apps/server/scripts/`
+ * is in that context, so only the runner's one-file COPY would keep a fake put
+ * there out of the image.
  *
  * ## What this is not
  *
@@ -56,17 +58,45 @@ function parsePort(argv: string[]): number {
   return value;
 }
 
-const port = parsePort(process.argv.slice(2));
+/** Why a port could not be bound, with the fix, for the two failures a
+ *  developer causes: a port that is taken, and a port the OS refused. */
+const BIND_FAILURES: Record<string, (port: number) => string> = {
+  EADDRINUSE: (port) =>
+    `Port ${port} is already in use. Stop what is listening there, or pass another port: bun run fake-machine --port N`,
+  EACCES: (port) =>
+    port < 1024
+      ? `Port ${port} needs elevated privileges. Pass --port 1024 or higher: bun run fake-machine --port N`
+      : `The OS refused port ${port}. Pass another port: bun run fake-machine --port N`,
+};
 
-const server = Bun.serve({
-  fetch(request) {
-    const { pathname } = new URL(request.url);
-    const { body, status } = routeFakeMachine(request.method, pathname);
-    console.error(`${status} ${request.method} ${pathname}`);
-    return Response.json(body, { status });
-  },
-  port,
-});
+/** Bind the port, or exit with a message that names the fix. `Bun.serve`
+ *  throws when it cannot bind. Uncaught, that prints a source excerpt and a
+ *  stack trace around the one useful fact. A failure `BIND_FAILURES` does not
+ *  name propagates as it came, so a bug keeps its stack. */
+function listen(port: number): ReturnType<typeof Bun.serve> {
+  try {
+    return Bun.serve({
+      fetch(request) {
+        const { pathname } = new URL(request.url);
+        const { body, status } = routeFakeMachine(request.method, pathname);
+        console.error(`${status} ${request.method} ${pathname}`);
+        return Response.json(body, { status });
+      },
+      port,
+    });
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    const describe =
+      typeof code === "string" && Object.hasOwn(BIND_FAILURES, code)
+        ? BIND_FAILURES[code]
+        : undefined;
+    if (describe === undefined) throw error;
+    console.error(describe(port));
+    process.exit(1);
+  }
+}
+
+const server = listen(parsePort(process.argv.slice(2)));
 
 console.error(
   [

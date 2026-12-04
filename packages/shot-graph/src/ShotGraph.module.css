@@ -1,14 +1,51 @@
 @import "@gaggiuino/design-system/tokens.css";
 
 /*
- * Recharts renders its SVG wider than the container because ComposedChart
- * uses negative horizontal margins (chartMarginX) to pull axis labels inward.
- * The phantom overflow causes a horizontal scrollbar in Storybook. Clipping
- * the wrapper is safe: all visible chart content stays inside the container
- * width — only the unused negative-margin area is clipped.
+ * The clip is a guard, not a fix. ComposedChart's negative side margins
+ * (chartMarginX) pull the axis labels inward, and recharts lays out some
+ * boxes from those margins. Anything laid out past the chart's edge would
+ * otherwise put a horizontal scrollbar under the card. What the clip hides,
+ * the user cannot see or tap. The legend was one such box: on a 360 px card
+ * it ran 20 px past each side of the chart, and the clip cut off the ends of
+ * its outer entries. `ShotGraph` now pins it to the chart's width.
+ * The mobile stories assert that every legend entry stays inside the chart.
+ *
+ * A flex column. In fullscreen it fills the height `AppShell` gives it, so the
+ * chart below can shrink to the height the header leaves. Inline, `AppShell`
+ * gives it no height, and the flex rules change nothing.
  */
 .root {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
   overflow-x: clip;
+}
+
+/*
+ * The chart, on recharts' own container. Its height comes from
+ * `aspect-ratio`, set inline per layout, and not from recharts' `aspect` prop.
+ *
+ * Inline, `.root` has no set height, so `height: 100%` acts as `auto` and the
+ * ratio sets the height: width ÷ ratio, as `aspect` did.
+ *
+ * In fullscreen, `AppShell` gives `.root` a set height. Then `height: 100%`
+ * wins over the ratio, and the chart takes the height the header leaves.
+ * The time axis and the legend, the only series toggles, stay on screen.
+ * `aspect` sets the height from the width alone and cannot shrink: at
+ * 1280×720 it put the legend 73 px below the window.
+ *
+ * On a tall window the chart is then taller than its inline ratio. That is on
+ * purpose. Fullscreen is a request for more room, and the axes carry
+ * different units, so the ratio is a layout default, not a fact about the
+ * data. Keeping it would leave the lower part of a portrait screen empty.
+ *
+ * The floor keeps a very short window from squeezing the chart to nothing.
+ * The card scrolls instead.
+ */
+.plot {
+  flex: 0 1 auto;
+  min-height: 200px;
 }
 
 /*

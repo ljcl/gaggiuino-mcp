@@ -16,6 +16,7 @@
     "size": "bun scripts/bundle-size.ts",
     "test:stories": "vitest run --config vitest.stories.config.ts --project storybook",
     "test:stories:coverage": "vitest run --config vitest.stories.config.ts --project storybook --coverage",
+    "test:scripts": "vitest run --config vitest.scripts.config.ts",
     "typecheck": "turbo run typecheck",
     "typecheck:affected": "turbo run typecheck --affected",
     "lint": "biome check .",
@@ -23,8 +24,8 @@
     "dev": "turbo run dev",
     "fake-machine": "bun scripts/fake-machine.ts",
     "boundaries": "turbo boundaries",
-    "check": "turbo run lint test typecheck build knip && turbo boundaries && bun run size",
-    "check:affected": "turbo run lint test typecheck build knip --affected && turbo boundaries && bun run size",
+    "check": "turbo run lint test typecheck build knip && turbo boundaries && bun run size && bun run test:scripts",
+    "check:affected": "turbo run test typecheck build --affected && turbo run lint knip && turbo boundaries && bun run size && bun run test:scripts",
     "knip": "knip",
     "knip:summary": "knip --reporter json --no-exit-code | bun scripts/knip-summary.ts",
     "storybook": "turbo run storybook --filter=@gaggiuino/storybook",
@@ -33,12 +34,12 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.14",
-    "@storybook/addon-vitest": "10.6.0",
-    "@vitest/browser-playwright": "5.0.2",
-    "@vitest/coverage-v8": "5.0.2",
+    "@storybook/addon-vitest": "10.6.2",
+    "@vitest/browser-playwright": "5.0.5",
+    "@vitest/coverage-v8": "5.0.5",
     "knip": "6.36.0",
     "playwright": "1.63.0",
     "turbo": "2.10.13",
-    "vitest": "5.0.2"
+    "vitest": "5.0.5"
   }
 }

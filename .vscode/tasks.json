@@ -4,7 +4,7 @@
     {
       "label": "Build Docker image (gaggiuino-mcp)",
       "type": "shell",
-      "command": "docker build -t gaggiuino-mcp .",
+      "command": "docker compose -f docker-compose.yml -f docker-compose.build.yml build",
       "options": {
         "cwd": "${workspaceFolder}"
       },

@@ -9,7 +9,12 @@ import { PROTOCOL_VERSION } from "./mcpTestClient";
 import { TEST_OAUTH_CONFIG } from "./oauth/__fixtures__";
 import { signToken } from "./oauth/tokens";
 import { advertisedPrompts } from "./prompts";
-import { SERVER_CAPABILITIES, SERVER_INSTRUCTIONS, TOOLS } from "./server";
+import {
+  RETRYABLE_META_KEY,
+  SERVER_CAPABILITIES,
+  SERVER_INSTRUCTIONS,
+  TOOLS,
+} from "./server";
 import { mockServer } from "./test-setup";
 import { TOOLS_BY_NAME } from "./tools";
 import { SERVER_INFO, SERVER_NAME, SERVER_VERSION } from "./version";
@@ -152,8 +157,9 @@ describe("era detection", () => {
 
   it("ignores a stale Mcp-Session-Id on a modern request", async () => {
     // The transport says to ignore session headers, not to 404 on them. A
-    // client that stored a session id from a pre-3.x deployment must not be
-    // told "session not found" and sent to re-handshake — a loop with no exit.
+    // client that stored a session id from a 3.x-or-earlier deployment must not
+    // be told "session not found" and sent to re-handshake — a loop with no
+    // exit.
     const response = await post(modernBody("tools/list"), {
       ...modernHeaders("tools/list"),
       "mcp-session-id": "left-over-from-the-session-era",
@@ -537,16 +543,67 @@ describe("tools/call", () => {
     expect(texts[0]).toContain("attached for hosts that display MCP Apps");
   });
 
-  it("returns an unknown tool as an isError result, not a JSON-RPC error", async () => {
-    // Expected failures are results the model can read, through the one
-    // `callTool` dispatch layer.
+  it("marks a final failure in the result's _meta, beside the server info", async () => {
+    // The shot-graph app reads this key to withhold a Retry that cannot work.
+    // `_meta` is a field a transport or an SDK is free to drop, so it is
+    // asserted on the wire, not only on `handleToolCall`'s outcome.
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/shots/:id", () =>
+        HttpResponse.json({ error: "not found" }, { status: 404 }),
+      ),
+    );
+    const result = await readResult(
+      await call(
+        "tools/call",
+        { arguments: { shot_id: "2" }, name: "get_previous_shot_json" },
+        { name: "get_previous_shot_json" },
+      ),
+    );
+    expect(result.isError).toBe(true);
+    const meta = result._meta as Record<string, unknown>;
+    expect(meta[RETRYABLE_META_KEY]).toBe(false);
+    expect(meta[META_SERVER_INFO]).toEqual(SERVER_INFO);
+  });
+
+  it("names the key the shot-graph app reads", () => {
+    // The app cannot import this module, so it declares the key itself. A
+    // rename on one side alone would bring back the Retry that cannot work.
+    // Each side pins the same literal in its own package's test
+    // (`toolResult.test.ts` is the other), so neither reads the other's
+    // source.
+    expect(RETRYABLE_META_KEY).toBe("gaggiuino/retryable");
+  });
+
+  it("leaves the retry marker off every other result", async () => {
+    const result = await readResult(
+      await call(
+        "tools/call",
+        { arguments: {}, name: "get_dial_in_guidance" },
+        { name: "get_dial_in_guidance" },
+      ),
+    );
+    expect(result._meta as Record<string, unknown>).not.toHaveProperty(
+      RETRYABLE_META_KEY,
+    );
+  });
+
+  it("answers an unknown tool with -32602 naming it, not an isError result", async () => {
+    // An unknown name is the caller's mistake, not a tool that ran and
+    // failed, so it is a JSON-RPC error on the wire, as the spec directs.
+    // Tool failures stay isError results.
     const response = await call(
       "tools/call",
       { arguments: {}, name: "no_such_tool" },
       { name: "no_such_tool" },
     );
-    const result = await readResult(response);
-    expect(result.isError).toBe(true);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      error?: RpcError;
+      result?: unknown;
+    };
+    expect(body.result).toBeUndefined();
+    expect(body.error?.code).toBe(-32602);
+    expect(body.error?.message).toContain("Unknown tool: no_such_tool");
   });
 });
 

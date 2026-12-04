@@ -62,8 +62,8 @@ function localPathFor(baseFilePath: URL): URL {
  * "not written".
  *
  * Exported so a test can point it at a temp directory, keeping coverage
- * independent of whatever override files happen to be on disk. See AGENTS.md
- * "Test coverage".
+ * independent of whatever override files happen to be on disk. See "Local
+ * override files" in .claude/rules/server/guidance.md.
  */
 export function readLocalOverrides(baseFilePath: URL): unknown {
   const localPath = localPathFor(baseFilePath);

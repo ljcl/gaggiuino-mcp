@@ -7,9 +7,6 @@ export default {
   workspaces: {
     "apps/server": {
       project: ["src/**/*.ts"],
-      // Resolved at runtime via createRequire(...).resolve("@gaggiuino/shot-graph/app.html"),
-      // which knip cannot trace as a static import.
-      ignoreDependencies: ["@gaggiuino/shot-graph"],
     },
     "packages/shot-graph": {
       entry: ["src/main.tsx"],

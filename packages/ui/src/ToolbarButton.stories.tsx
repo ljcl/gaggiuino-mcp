@@ -1,5 +1,5 @@
 import { type Meta, type StoryObj } from "@storybook/react";
-import { fn } from "storybook/test";
+import { expect, fn, within } from "storybook/test";
 import { CollapseIcon, DownloadIcon, ExpandIcon, RetryIcon } from "./icons";
 import { ToolbarButton } from "./ToolbarButton";
 
@@ -52,6 +52,13 @@ export const Touch: Story = {
     label: "Enter fullscreen",
     mode: "mobile",
     onClick: fn(),
+  },
+  play: async ({ canvasElement }) => {
+    const box = within(canvasElement)
+      .getByRole("button", { name: "Enter fullscreen" })
+      .getBoundingClientRect();
+    await expect(box.width, "width").toBeGreaterThanOrEqual(44);
+    await expect(box.height, "height").toBeGreaterThanOrEqual(44);
   },
 };
 

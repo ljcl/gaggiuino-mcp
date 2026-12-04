@@ -21,19 +21,26 @@ import {
   type Tool,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { MACHINE_URL } from "./client";
+import { linkAbort } from "./abort";
+import { getMachineUrl } from "./client";
+import { interactionFor, verifyRequestState } from "./confirmation";
 import {
-  interactionFor,
-  NO_INTERACTION,
-  type ToolInteraction,
-  verifyRequestState,
-} from "./confirmation";
-import { describeUpstreamError, formatFieldIssues } from "./errors";
+  describeAborted,
+  describeUpstreamError,
+  formatFieldIssues,
+  ReadAbortedError,
+  unreachableLogFields,
+} from "./errors";
 import { logger } from "./logging";
 import { getAllProfilesText, getProfile } from "./profiles";
 import { advertisedPrompts, tryRenderPrompt } from "./prompts";
 import { dialInSkill, SKILL_FILE_MIME_TYPE } from "./skills";
-import { TOOL_DEFINITIONS, TOOLS_BY_NAME, type ToolDefinition } from "./tools";
+import {
+  TOOL_DEFINITIONS,
+  TOOLS_BY_NAME,
+  type ToolCall,
+  type ToolDefinition,
+} from "./tools";
 import { SERVER_INFO } from "./version";
 
 /**
@@ -87,9 +94,37 @@ export interface ToolOutcome {
   isError?: boolean;
   /** What the `tool.call` record says instead of ok/error, when that would mislabel it. */
   logOutcome?: string;
+  /**
+   * Extra fields for the `tool.call` record. Never part of the model's text:
+   * the network error behind an unreachable machine is for the operator, who
+   * otherwise saw the same record for a DNS failure and a refused connection.
+   * Set by the dispatcher for an error that reaches it, and carried over from
+   * a reply whose handler caught the error itself.
+   */
+  logFields?: Record<string, unknown>;
+  /** `false` when a retry cannot change this failure. See {@link RETRYABLE_META_KEY}. */
+  retryable?: false;
   structuredContent?: Record<string, unknown>;
   text: string;
+  /**
+   * The call named no tool this server has. That is the caller's mistake, not
+   * a tool failure, so `callTool` answers it as Invalid Params with `text` as
+   * the message, and never as an `isError` result.
+   */
+  unknownTool?: boolean;
 }
+
+/**
+ * The result `_meta` key that marks a failure as final. `callTool` sets it to
+ * `false` when a handler says a retry cannot change the answer, and leaves it
+ * out otherwise. The shot-graph app reads it (`RETRYABLE_META_KEY` in
+ * `packages/ui/src/host/toolResult.ts`, which must name the same key) and
+ * shows no Retry for such a failure. `modern.test.ts` and `toolResult.test.ts`
+ * each pin the same literal, so a rename on one side fails a test. The model does not read `_meta`, so the
+ * key changes nothing it sees, and a result is not part of `tools/list`, so no
+ * grant moves.
+ */
+export const RETRYABLE_META_KEY = "gaggiuino/retryable";
 
 function describeInvalidInput(toolName: string, error: z.ZodError): string {
   return `Invalid arguments for ${toolName}:\n${formatFieldIssues(error)}\nCheck the tool's input schema and call it again with corrected arguments.`;
@@ -101,17 +136,26 @@ function describeInvalidInput(toolName: string, error: z.ZodError): string {
  * Input is parsed against the tool's zod schema before the handler sees it, so
  * no handler casts or guesses. Expected failures — bad arguments, a shot that
  * does not exist, a machine that will not answer — come back as `isError`
- * outcomes the model can act on. Anything else is a bug and is allowed to
- * throw.
+ * outcomes the model can act on. A name that matches no tool comes back as an
+ * `unknownTool` outcome, a value like the others. Anything else is a bug and
+ * is allowed to throw.
+ *
+ * A read aborted because the caller stopped waiting is logged as `aborted`,
+ * not `error`: nothing failed, and the machine may be fine. That word is not
+ * `cancelled`, which the record already uses for a user who dismissed a
+ * confirmation form.
  */
 export async function handleToolCall(
   name: string,
   args: Record<string, unknown>,
-  interaction: ToolInteraction = NO_INTERACTION,
+  call: Partial<ToolCall> = {},
 ): Promise<ToolOutcome> {
   const tool = TOOLS_BY_NAME.get(name);
   if (!tool) {
-    throw new Error(`Unknown tool: ${name}`);
+    return {
+      text: `Unknown tool: ${name}. tools/list names the tools this server serves.`,
+      unknownTool: true,
+    };
   }
 
   const parsed = tool.inputSchema.safeParse(args);
@@ -121,11 +165,23 @@ export async function handleToolCall(
 
   let reply: Awaited<ReturnType<ToolDefinition["handler"]>>;
   try {
-    reply = await tool.handler(parsed.data, interaction);
+    reply = await tool.handler(parsed.data, call);
   } catch (error) {
-    const actionable = describeUpstreamError(error, MACHINE_URL);
+    if (error instanceof ReadAbortedError) {
+      return {
+        isError: true,
+        logFields: { abortReason: error.reason },
+        logOutcome: "aborted",
+        text: describeAborted(error),
+      };
+    }
+    const actionable = describeUpstreamError(error, getMachineUrl());
     if (actionable === null) throw error;
-    return { isError: true, text: actionable };
+    return {
+      isError: true,
+      logFields: unreachableLogFields(error),
+      text: actionable,
+    };
   }
 
   if ("inputRequired" in reply) {
@@ -133,11 +189,21 @@ export async function handleToolCall(
   }
 
   if ("isError" in reply) {
-    return { isError: true, logOutcome: reply.logOutcome, text: reply.text };
+    return {
+      isError: true,
+      logFields: reply.logFields,
+      logOutcome: reply.logOutcome,
+      retryable: reply.retryable,
+      text: reply.text,
+    };
   }
 
   if (!tool.outputSchema) {
-    return { logOutcome: reply.logOutcome, text: reply.text };
+    return {
+      logFields: reply.logFields,
+      logOutcome: reply.logOutcome,
+      text: reply.text,
+    };
   }
 
   // Parsing on the way out keeps `structuredContent` and the advertised
@@ -148,6 +214,7 @@ export async function handleToolCall(
       string,
       unknown
     >,
+    logFields: reply.logFields,
     logOutcome: reply.logOutcome,
     text: reply.text,
   };
@@ -179,6 +246,7 @@ export const SERVER_CAPABILITIES = {
  * demands an implicit index signature, which only object type aliases carry.
  */
 export type CallToolResultShape = {
+  _meta?: Record<string, unknown>;
   content: Array<{ text: string; type: "text" }>;
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
@@ -209,6 +277,15 @@ export function callingClient(envelope: unknown): CallingClient {
 }
 
 /**
+ * A `tools/call` that named no tool. The `tools/call` handler turns it into
+ * the SDK's typed Invalid Params error, the way `prompts/get` treats
+ * `{ invalid }` and `resources/read` treats `{ missing }`.
+ */
+interface UnknownToolCall {
+  unknownTool: string;
+}
+
+/**
  * Run one tool call and log it, whatever the outcome.
  *
  * The one dispatch layer, so the logging contract ("every call is one
@@ -221,11 +298,15 @@ export async function callTool(
   name: string,
   args: Record<string, unknown>,
   client: CallingClient = {},
-  interaction: ToolInteraction = NO_INTERACTION,
-): Promise<CallToolResultShape | InputRequiredResult> {
+  call: Partial<ToolCall> = {},
+): Promise<CallToolResultShape | InputRequiredResult | UnknownToolCall> {
   const startedAt = performance.now();
-  const finish = (outcome: string, fields?: Record<string, unknown>) => {
-    logger.info("tool.call", {
+  const finish = (
+    outcome: string,
+    fields?: Record<string, unknown>,
+    level: "info" | "warn" = "info",
+  ) => {
+    logger[level]("tool.call", {
       client: client.name,
       clientVersion: client.version,
       durationMs: Math.round(performance.now() - startedAt),
@@ -236,7 +317,15 @@ export async function callTool(
   };
 
   try {
-    const outcome = await handleToolCall(name, args, interaction);
+    const outcome = await handleToolCall(name, args, call);
+    if (outcome.unknownTool) {
+      // No tool ran, so this is not a tool failure, and it is not our bug.
+      // It is a refused request, so it logs at warn, like `mcp.error` and
+      // `security.rejected`. A likely cause is a host that calls from a
+      // stale tool list.
+      finish("unknown_tool", { reason: outcome.text }, "warn");
+      return { unknownTool: outcome.text };
+    }
     if (outcome.inputRequired) {
       // Not a result yet: the client asks the user and calls again. Logged
       // with what it is waiting for, so a form nobody answered is visible.
@@ -247,6 +336,9 @@ export async function callTool(
       content: [{ text: outcome.text, type: "text" }],
     };
     if (outcome.isError) result.isError = true;
+    if (outcome.retryable === false) {
+      result._meta = { [RETRYABLE_META_KEY]: false };
+    }
     if (outcome.structuredContent) {
       result.structuredContent = outcome.structuredContent;
     }
@@ -256,6 +348,7 @@ export async function callTool(
       ...(outcome.isError || outcome.logOutcome
         ? { reason: outcome.text }
         : {}),
+      ...outcome.logFields,
     });
     return result;
   } catch (error) {
@@ -390,17 +483,17 @@ export async function readResource(
  * the model at session start, and a name like `get_status` does not say it
  * belongs to an espresso machine. So this says three things the names cannot:
  * what the server is, where to start, and that an unreachable machine means
- * "stop and ask" — every tool waits out the same timeout, so trying the next
- * one only makes the user wait longer. Hosts truncate at 2,048 characters, and
- * `modern.test.ts` holds it under that. It deliberately does not restate the
- * dial-in guidance; it points at the tool that serves it.
+ * "stop and ask" — every tool that reads the machine fails the same way, and
+ * each one still makes the user wait for an attempt. Hosts truncate at 2,048
+ * characters, and `modern.test.ts` holds it under that. It deliberately does
+ * not restate the dial-in guidance; it points at the tool that serves it.
  */
 export const SERVER_INSTRUCTIONS = [
   "This server reads one Gaggiuino, a modified Gaggia espresso machine, and its shot history, and can switch, save and delete its brew profiles.",
   "For the shot just pulled, start with get_latest_shot_id (its id and outcome metrics), then get_shot_data for the phase breakdown. list_profiles shows what the machine holds.",
   "Call get_dial_in_guidance before giving dial-in or profile advice: it carries the user's equipment and how to read a shot.",
   "The same guidance is published as the espresso-dial-in skill, which loads its reference sections only when needed; if the skill is loaded, do not also call get_dial_in_guidance.",
-  "The machine is one ESP32 on Wi-Fi and is often switched off. If a tool says it cannot reach the machine, stop and tell the user rather than trying other tools, which will wait out the same timeout. get_dial_in_guidance and list_profiles still answer from bundled documentation.",
+  "The machine is one ESP32 on Wi-Fi and is often switched off. If a tool says it cannot reach the machine, stop and tell the user rather than trying other tools, which fail the same way until the machine answers. get_dial_in_guidance and list_profiles still answer from bundled documentation.",
   "select_profile, upload_profile and delete_profile change the machine: call them only when the user asks, after confirming with them.",
 ].join(" ");
 
@@ -419,6 +512,15 @@ export const SERVER_INSTRUCTIONS = [
  */
 const STATIC_SURFACE_TTL_MS = 3_600_000;
 
+export interface CreateServerOptions {
+  /**
+   * Aborts when this server starts to stop. Every tool call's reads stop with
+   * it, so the stop does not wait out a read's 20 s deadline. `http.ts` owns
+   * it.
+   */
+  stopping?: AbortSignal;
+}
+
 /**
  * `createMcpHandler` in `http.ts` serves a fresh instance of this server per
  * request, and the v2 SDK's wire codec does the 2026-07-28 shaping —
@@ -426,7 +528,7 @@ const STATIC_SURFACE_TTL_MS = 3_600_000;
  * `serverInfo`, and `server/discover` itself — so these handlers describe the
  * surface once.
  */
-export function createServer(): Server {
+export function createServer({ stopping }: CreateServerOptions = {}): Server {
   const server = new Server(SERVER_INFO, {
     cacheHints: {
       "prompts/list": { ttlMs: STATIC_SURFACE_TTL_MS },
@@ -452,14 +554,31 @@ export function createServer(): Server {
   }));
   server.setRequestHandler("tools/call", async (request, ctx) => {
     const { name, arguments: args } = request.params;
-    const result = await callTool(
-      name,
-      (args as Record<string, unknown>) ?? {},
-      // The SDK lifts the reserved keys out of `params._meta` before a
-      // handler runs; this is where it puts them.
-      callingClient(ctx.mcpReq.envelope),
-      interactionFor(ctx),
-    );
+    // One signal for the call. The SDK aborts `ctx.mcpReq.signal` when the
+    // client goes away, and `stopping` aborts when this server stops.
+    const abort = new AbortController();
+    const unlink = linkAbort(abort, ctx.mcpReq.signal, stopping);
+    let result: Awaited<ReturnType<typeof callTool>>;
+    try {
+      result = await callTool(
+        name,
+        (args as Record<string, unknown>) ?? {},
+        // The SDK lifts the reserved keys out of `params._meta` before a
+        // handler runs; this is where it puts them.
+        callingClient(ctx.mcpReq.envelope),
+        { interaction: interactionFor(ctx), signal: abort.signal },
+      );
+    } finally {
+      unlink();
+    }
+    if ("unknownTool" in result) {
+      // The spec answers an unknown tool name with Invalid Params, not a
+      // result: a host must be able to tell a mistyped name from a tool that
+      // ran and failed. The text arrives as a value, never off a caught
+      // exception. `String` is for the compiler: `InputRequiredResult` is a
+      // loose object, so `in` cannot rule it out here.
+      throw new ProtocolError(INVALID_PARAMS, String(result.unknownTool));
+    }
     if (!("content" in result)) return result;
     // The result projection lives in the SDK codec; low-level tools/call
     // handlers route through it themselves. Identity for this server's

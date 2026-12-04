@@ -15,10 +15,10 @@
  * ## The unit contract
  *
  * **Nothing in a profile is scaled by 10.** That is the trap, because the shot
- * *time-series* is (`SCALE_BY_10` in `normalize.ts`: pressure 91 means 9.1 bar,
- * temperature 910 means 91.0°C). A profile is not. A model that has just read a
- * shot and copies `910` into `waterTemperature` writes a profile asking for
- * 910°C, and the machine accepts it.
+ * *time-series* is (`SCALE_BY_10` in `@gaggiuino/shot-graph/scaling`: pressure
+ * 91 means 9.1 bar, temperature 910 means 91.0°C). A profile is not. A model
+ * that has just read a shot and copies `910` into `waterTemperature` writes a
+ * profile asking for 910°C, and the machine accepts it.
  *
  * - `time`, everywhere it appears — **milliseconds**. `40000` is a 40-second
  *   shot; `5000` is a five-second ramp.

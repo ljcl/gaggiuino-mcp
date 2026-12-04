@@ -153,6 +153,7 @@ describe("loadProfileDefinition", () => {
     entries: [],
     note: "The machine could not be reached: it may be powered off.",
     source: "documentation" as const,
+    unreadable: [],
   };
   const entry = {
     basketNotes: null,

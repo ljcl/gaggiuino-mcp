@@ -1,11 +1,18 @@
-import { z } from "zod";
-import { type ShotData } from "./client";
 import {
   describePressureCollapse,
   detectPressureCollapses,
   type PressureCollapse,
-} from "./events";
-import { normalizeValue } from "./normalize";
+} from "@gaggiuino/shot-graph/collapse";
+import { findFirstDrip } from "@gaggiuino/shot-graph/firstDrip";
+import {
+  type PairedSample,
+  type PhaseLayout,
+  pairedSamples,
+  pressureDrivenSamples,
+} from "@gaggiuino/shot-graph/pairing";
+import { normalizeValue } from "@gaggiuino/shot-graph/scaling";
+import { z } from "zod";
+import { type ShotData } from "./client";
 
 function getLastNormalized(values: number[], fieldName: string): number {
   const last = values.at(-1);
@@ -113,70 +120,99 @@ export type ShotSummary = z.output<typeof ShotSummarySchema>;
 /**
  * How far a measured series ran from the target the profile commanded for it.
  *
- * Mean absolute deviation over the samples where a target was **commanded** —
- * a target of `0` means the profile is not driving that quantity here, not that
- * it asked for zero, and some profiles spend their opening seconds exactly
- * there while filling. Averaging those samples in reports a shot as several bar
- * off target for doing what it was told.
+ * Mean absolute deviation over the samples whose target is not `null`.
+ * `pairedSamples` decides which instants are samples, and turns a target of
+ * `0` into `null`. The record carries `0` where the profile sets no target at
+ * all, such as Londinium's soak after the fill. That is not a request for zero,
+ * and averaging those samples in reports a shot as off target for doing what
+ * it was told.
+ *
+ * The caller decides which samples have a target. For temperature that is
+ * every sample the profile commanded. For pressure it is only the samples in a
+ * PRESSURE phase, because a FLOW phase's pressure value is a limit and not a
+ * target: see `pressureDrivenSamples` in `@gaggiuino/shot-graph/pairing`.
+ *
+ * `null` also covers a record with no `timeInShot`. `pairedSamples` needs a
+ * time for each sample, so such a record gives none. The advertised
+ * descriptions say `null` means no target was commanded, which does not name
+ * this case. They are a grant key, so they were left alone. Every capture
+ * carries a `timeInShot`, and the chart plots nothing without one.
  *
  * This is the question `tempStability` cannot answer. A spread says whether the
  * boiler wobbled; it says nothing about whether it wobbled around the right
  * number, so a shot held rock-steady three degrees cold reads as "stable".
  *
  * Deliberately a plain mean over every commanded sample, including the moments
- * just after the target steps, when the measured value is still catching up.
- * Excluding a window either side of each target step was considered and
- * rejected: it moves the answer too little to justify the extra rule.
+ * just after the target steps, when the measured value is still catching up. A
+ * ramp is part of what the profile asks for, and a reading that lags it did not
+ * hit the target. On the captured Londinium shots that lag, on the ramp up out
+ * of the soak, is most of the pressure number. "A spread is not an accuracy" in
+ * .claude/rules/server/shot-analysis.md records the measurement.
  */
-function meanDeviationFromTarget(
-  measured: number[],
-  target: number[],
-  fieldName: string,
-): number | null {
+function meanDeviationFromTarget(samples: PairedSample[]): number | null {
   let total = 0;
   let counted = 0;
 
-  for (const [i, rawTarget] of target.entries()) {
-    const commanded = normalizeValue(rawTarget, fieldName);
-    if (commanded <= 0) continue;
-
-    const rawMeasured = measured[i];
-    if (rawMeasured === undefined) continue;
-
-    total += Math.abs(normalizeValue(rawMeasured, fieldName) - commanded);
+  for (const { measured, target } of samples) {
+    if (target === null) continue;
+    total += Math.abs(measured - target);
     counted += 1;
   }
 
   return counted === 0 ? null : total / counted;
 }
 
+/**
+ * Where each profile phase begins, and its type, for the two readings that
+ * need to know where the profile drove pressure: `pressureDeviationBar` and
+ * the collapse events.
+ *
+ * A phase drives one quantity and limits the other. A FLOW phase still sends a
+ * `targetPressure`, but that value is the phase's pressure limit. Pressure is
+ * meant to stay at or under it, and it sits well under it whenever the puck
+ * offers little resistance. Falling short of a limit is not a missed target.
+ * Londinium's fill shows it: a 4 bar limit, and pressure that climbs from 0.3
+ * to 3.8 bar under it. Pressure also follows the flow down when a FLOW phase
+ * lowers its flow, and that fall is not a collapse. So both readings pass this
+ * layout to `pressureDrivenSamples`, which keeps a pressure target only in a
+ * PRESSURE phase.
+ *
+ * The starts come from `phaseStartIndexes`, the same segmentation the phase
+ * breakdown and the chart use, so the metric, the events and the breakdown
+ * agree on which phase each sample is in. Each sample's wire `index` finds its
+ * phase.
+ *
+ * A profile that names no phases gives no type to read. No sample has a
+ * target, so the metric is `null`, no event is reported, and the phase
+ * breakdown says the phases are not available. A number that might include a
+ * fill's pressure limit would be repeated as fact, and that is worse than no
+ * number.
+ *
+ * So both readings inherit the segmentation's labels, and its mistakes. A
+ * boundary the segmentation puts in the wrong place, such as after a phase
+ * the machine skipped, moves samples into the wrong phase. That changes the
+ * metric and the events in all three shot tools, not only the breakdown.
+ */
+function phaseLayout(shotData: ShotData): PhaseLayout {
+  const { datapoints, profile } = shotData;
+  const profilePhases = profile.phases ?? [];
+  return {
+    startIndexes: phaseStartIndexes(datapoints, profilePhases.length),
+    types: profilePhases.map((phase) => phase.type),
+  };
+}
+
 export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
   const { datapoints, profile } = shotData;
 
-  const times = datapoints.timeInShot ?? [];
   const pressures = datapoints.pressure ?? [];
   const shotWeights = datapoints.shotWeight ?? [];
   const waterPumped = datapoints.waterPumped ?? [];
   const temperatures = datapoints.temperature ?? [];
 
-  // Find time to first drip: the first sample where the scale rose above 0.5g
-  // (5 in API units) — rose, not merely read. The scale can open a shot already
-  // above the threshold (residual water on the drip tray, a tare still
-  // settling), so a sample counts only once the scale has been seen at or below
-  // it; a scale that never settles reports null rather than a time describing
-  // the tare.
-  let timeToFirstDripSec: number | null = null;
-  let scaleSettled = false;
-  for (let i = 0; i < shotWeights.length; i += 1) {
-    const weight = shotWeights[i];
-    const time = times[i];
-    if (weight !== undefined && weight <= 5) {
-      scaleSettled = true;
-    } else if (scaleSettled && weight !== undefined && time !== undefined) {
-      timeToFirstDripSec = normalizeValue(time, "timeInShot");
-      break;
-    }
-  }
+  // The chart marks first drip with the same function, so the two cannot give
+  // the model different times for one shot.
+  const timeToFirstDripSec = findFirstDrip(datapoints)?.timeSec ?? null;
 
   // Calculate temperature stability
   let tempStability = "stable";
@@ -195,21 +231,17 @@ export function extractOutcomeMetrics(shotData: ShotData): OutcomeMetrics {
   return {
     shotId: shotData.id,
     profileName: profile.name ?? "Unknown",
-    totalDurationSec: shotData.duration / 10,
+    totalDurationSec: normalizeValue(shotData.duration, "duration"),
     finalWeightG: getLastNormalized(shotWeights, "shotWeight"),
     peakPressureBar: getMaxNormalized(pressures, "pressure"),
     waterPumpedMl: getLastNormalized(waterPumped, "waterPumped"),
     timeToFirstDripSec,
     tempStability,
     tempDeviationC: meanDeviationFromTarget(
-      temperatures,
-      datapoints.targetTemperature ?? [],
-      "temperature",
+      pairedSamples(datapoints, "temperature"),
     ),
     pressureDeviationBar: meanDeviationFromTarget(
-      pressures,
-      datapoints.targetPressure ?? [],
-      "pressure",
+      pressureDrivenSamples(datapoints, phaseLayout(shotData)),
     ),
     targetWeightG: targetWeight,
   };
@@ -285,6 +317,33 @@ function findPhaseCandidates(
   return candidates;
 }
 
+/**
+ * The wire index where each profile phase begins, in shot order. The first
+ * phase begins at `0`, and position `i` holds the start of `phases[i]`. This is
+ * the selection half of the rule `findPhaseCandidates` describes.
+ *
+ * The phase breakdown, `pressureDeviationBar` and the collapse events all read
+ * phases from here, so they cannot place a sample in two different phases.
+ * Empty when the profile names no phases: then there is nothing to bound the
+ * count, or to name.
+ */
+function phaseStartIndexes(
+  datapoints: ShotData["datapoints"],
+  phaseCount: number,
+): number[] {
+  if (phaseCount === 0) return [];
+
+  const boundaries = findPhaseCandidates(datapoints)
+    // Rank by strength, keep what the profile has room for, then put the
+    // survivors back in time order.
+    .sort((a, b) => b.strength - a.strength)
+    .slice(0, phaseCount - 1)
+    .map((candidate) => candidate.index)
+    .sort((a, b) => a - b);
+
+  return [0, ...boundaries];
+}
+
 function extractPhaseSummary(shotData: ShotData): PhaseSummary[] {
   const { datapoints, profile } = shotData;
   const times = datapoints.timeInShot ?? [];
@@ -296,17 +355,10 @@ function extractPhaseSummary(shotData: ShotData): PhaseSummary[] {
     return [];
   }
 
-  const boundaries = findPhaseCandidates(datapoints)
-    // Rank by strength, keep what the profile has room for, then put the
-    // survivors back in time order.
-    .sort((a, b) => b.strength - a.strength)
-    .slice(0, profilePhases.length - 1)
-    .map((candidate) => candidate.index)
-    .sort((a, b) => a - b);
-
-  const startIndexes = [0, ...boundaries];
+  const layout = phaseLayout(shotData);
+  const { startIndexes } = layout;
   const lastIndex = times.length - 1;
-  const collapses = detectPressureCollapses(datapoints);
+  const collapses = detectPressureCollapses(datapoints, layout);
 
   return startIndexes.map((startIdx, i) => {
     const nextStart = startIndexes[i + 1];
@@ -319,15 +371,20 @@ function extractPhaseSummary(shotData: ShotData): PhaseSummary[] {
       nextStart === undefined ? lastIndex : Math.max(startIdx, nextStart - 1);
     const midIdx = Math.floor((startIdx + exitIdx) / 2);
 
-    const startTime = normalizeValue(times[startIdx] ?? 0, "timeInShot");
-    const endTime = normalizeValue(times[boundaryIdx] ?? 0, "timeInShot");
+    const rawStart = times[startIdx] ?? 0;
+    const rawEnd = times[boundaryIdx] ?? 0;
+    const startTime = normalizeValue(rawStart, "timeInShot");
+    const endTime = normalizeValue(rawEnd, "timeInShot");
 
     return {
       phaseNumber: i + 1,
       // The cap above means the profile always has a phase at this position;
       // the fallback is for a phase the firmware sent without a `type`.
       type: profilePhases[i]?.type ?? "UNKNOWN",
-      durationSec: endTime - startTime,
+      // Subtract in the wire's whole tenths, then convert. The difference of
+      // two converted times carries binary rounding: 29.2 - 4.9 gives
+      // 24.299999999999997, and a model repeats that number as it reads it.
+      durationSec: normalizeValue(rawEnd - rawStart, "timeInShot"),
       samples: {
         entry: sampleAtIndex(datapoints, startIdx),
         mid: sampleAtIndex(datapoints, midIdx),
@@ -395,6 +452,13 @@ function formatDeviation(deviation: number | null, unit: string): string {
     : `, ${deviation.toFixed(1)}${unit} off target`;
 }
 
+/** "2.5s", or "N/A" with no unit when the scale saw no drip. */
+function formatFirstDrip(metrics: OutcomeMetrics): string {
+  return metrics.timeToFirstDripSec === null
+    ? "N/A"
+    : `${metrics.timeToFirstDripSec.toFixed(1)}s`;
+}
+
 /**
  * The headline block, without the phase breakdown.
  *
@@ -409,33 +473,94 @@ export function formatOutcomeMetrics(metrics: OutcomeMetrics): string {
     "=== Outcome Metrics ===",
     `  Duration: ${metrics.totalDurationSec.toFixed(1)}s`,
     formatWeightLine(metrics),
-    `  Time to First Drip: ${metrics.timeToFirstDripSec ?? "N/A"}s`,
+    `  Time to First Drip: ${formatFirstDrip(metrics)}`,
     `  Peak Pressure: ${metrics.peakPressureBar.toFixed(1)} bar`,
     `  Water Pumped: ${metrics.waterPumpedMl.toFixed(1)}ml`,
     `  Temperature: ${metrics.tempStability}${formatDeviation(metrics.tempDeviationC, "C")}`,
     `  Pressure vs target: ${
       metrics.pressureDeviationBar === null
-        ? "no pressure target commanded"
-        : `${metrics.pressureDeviationBar.toFixed(1)} bar average deviation`
+        ? "not measured, no PRESSURE phase with a target was found"
+        : `${metrics.pressureDeviationBar.toFixed(1)} bar average deviation in PRESSURE phases`
     }`,
   ].join("\n");
 }
 
-/** One shot on one line, for listings where a full summary would be noise. */
+/**
+ * One shot on one line, for listings where a full summary would be noise.
+ *
+ * The line still carries every headline number. The guidance reads a run of
+ * shots from this text: water pumped against final weight and peak pressure,
+ * and the two deviations as a trend. Some hosts give the model the text and
+ * not the structured content, so a number left out here is a `get_shot_data`
+ * call per shot. A deviation with no target is left out rather than shown as
+ * zero.
+ */
 export function formatShotLine(metrics: OutcomeMetrics): string {
   const weight =
     metrics.targetWeightG !== null
       ? `${metrics.finalWeightG.toFixed(1)}g of ${metrics.targetWeightG}g`
       : `${metrics.finalWeightG.toFixed(1)}g`;
+  const pressureDeviation =
+    metrics.pressureDeviationBar === null
+      ? []
+      : [
+          `pressure vs target ${metrics.pressureDeviationBar.toFixed(1)} bar in PRESSURE phases`,
+        ];
   return [
     `#${metrics.shotId}`,
     metrics.profileName,
     `${metrics.totalDurationSec.toFixed(1)}s`,
     weight,
+    `${metrics.waterPumpedMl.toFixed(1)}ml pumped`,
     `peak ${metrics.peakPressureBar.toFixed(1)} bar`,
-    `first drip ${metrics.timeToFirstDripSec === null ? "N/A" : `${metrics.timeToFirstDripSec.toFixed(1)}s`}`,
-    `temp ${metrics.tempStability}`,
+    ...pressureDeviation,
+    `first drip ${formatFirstDrip(metrics)}`,
+    `temp ${metrics.tempStability}${formatDeviation(metrics.tempDeviationC, "C")}`,
   ].join(" | ");
+}
+
+/**
+ * Each event in the shot, labelled with the phase it started in.
+ *
+ * Read off the phase breakdown, so every tool that reports events reports the
+ * ones `get_shot_data` lists, in the same words. A profile that names no
+ * phases has no breakdown, so it reports no events here either.
+ */
+export function shotEvents(summary: ShotSummary): string[] {
+  return summary.phases.flatMap((phase) =>
+    phase.events.map(
+      (event) => `Phase ${phase.phaseNumber} (${phase.type}): ${event}`,
+    ),
+  );
+}
+
+/**
+ * The headline block, then the shot's events, for `get_latest_shot_id`.
+ *
+ * That tool says it is the only call needed for "how was my last shot". A shot
+ * where the pressure collapsed has to say so there, or the answer comes from
+ * the headline numbers alone. A shot with no events reads as the headline
+ * block and nothing more.
+ */
+export function formatShotHeadline(summary: ShotSummary): string {
+  const events = shotEvents(summary);
+  const headline = formatOutcomeMetrics(summary.outcomeMetrics);
+  if (events.length === 0) return headline;
+  return [
+    headline,
+    "",
+    "=== Events ===",
+    ...events.map((event) => `  ${event}`),
+    `  For the phase breakdown, call get_shot_data with shot id ${summary.outcomeMetrics.shotId}.`,
+  ].join("\n");
+}
+
+/** "  Mid:   9.1 bar, 2.1 ml/s, 3.5g in cup" */
+function formatSampleLine(
+  label: string,
+  sample: PhaseSummary["samples"]["entry"],
+): string {
+  return `  ${label.padEnd(6)} ${sample.pressure.toFixed(1)} bar, ${sample.flow.toFixed(1)} ml/s, ${sample.weight.toFixed(1)}g in cup`;
 }
 
 export function formatShotSummary(summary: ShotSummary): string {
@@ -456,13 +581,10 @@ export function formatShotSummary(summary: ShotSummary): string {
 
   for (const phase of phases) {
     lines.push(`\nPhase ${phase.phaseNumber} (${phase.type}):`);
-    lines.push(`  Duration: ${phase.durationSec}s`);
-    lines.push(
-      `  Entry: ${phase.samples.entry.pressure.toFixed(1)} bar, ${phase.samples.entry.flow.toFixed(1)} ml/s`,
-    );
-    lines.push(
-      `  Exit:  ${phase.samples.exit.pressure.toFixed(1)} bar, ${phase.samples.exit.flow.toFixed(1)} ml/s`,
-    );
+    lines.push(`  Duration: ${phase.durationSec.toFixed(1)}s`);
+    lines.push(formatSampleLine("Entry:", phase.samples.entry));
+    lines.push(formatSampleLine("Mid:", phase.samples.mid));
+    lines.push(formatSampleLine("Exit:", phase.samples.exit));
     if (phase.events.length > 0) {
       lines.push("  Events:");
       for (const event of phase.events) {

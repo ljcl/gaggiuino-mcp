@@ -16,7 +16,10 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # Lint, unit tests, typecheck, build, knip, boundaries, unit coverage and
+  # the bundle budget. The story smoke tests run in `stories` beside it, and
+  # `check` reports both (#192).
+  test:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -56,10 +59,20 @@ jobs:
       - name: Lint
         run: bun run lint --reporter=github
 
+      # The checkout has no local `main`, only `origin/main`. Without an
+      # explicit base, turbo cannot resolve its default one, warns, and runs
+      # every task. The PR's base commit is always in the full-depth history.
+      #
+      # Knip runs unscoped. It analyses the whole graph, and `--affected`
+      # schedules a root task only when a root file changed, so a PR that
+      # touched one package would not run it at all.
       - name: Check (PR — affected only)
         if: github.event_name == 'pull_request'
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          bun run turbo run test typecheck build knip --affected
+          bun run turbo run test typecheck build --affected
+          bun run turbo run knip
           bun run turbo boundaries
 
       - name: Check (main — full)
@@ -68,32 +81,191 @@ jobs:
           bun run turbo run test typecheck build knip
           bun run turbo boundaries
 
-      # Story smoke tests: every Storybook story renders in real headless
-      # Chromium via the Vitest addon. This is the automated UI gate;
-      # runs after the unit-test check, coverage below is unaffected.
-      - name: Get Playwright version
-        id: playwright-version
-        run: echo "version=$(bun --print 'require("./package.json").devDependencies.playwright')" >> "$GITHUB_OUTPUT"
+      # The root dev scripts run as processes under their own small suite.
+      # It is not a turbo task, so it runs in full on every event. It needs
+      # Playwright's package, not its browser.
+      - name: Script tests
+        run: bun run test:scripts
+
+      # Coverage is computed on every run. `check` publishes it in its job
+      # summary, so test-depth regressions are visible at review time.
+      - name: Coverage
+        run: bun run turbo run test:coverage
+
+      # Two patterns, so the artifact's root is their common ancestor, the
+      # workspace, and each report keeps its path when `check` downloads it.
+      # Kept 30 days, as long as GitHub allows a re-run: "Re-run failed jobs"
+      # re-runs `check` against this attempt's upload when `test` passed.
+      - name: Keep the coverage for the summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-test
+          path: |
+            apps/*/coverage/coverage-summary.json
+            packages/*/coverage/coverage-summary.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # Bundle size budget for the MCP App, and the agent-notes checks
+      # (scripts/agent-notes.ts): their sizes, and every way a note can fail
+      # to load where it should. The build is requested explicitly
+      # because the PR path above runs `--affected`, which legitimately skips
+      # shot-graph on a PR that does not touch it — and a size gate that
+      # silently no-ops is not a gate. It is a turbo cache hit in that case.
+      # --strict therefore makes a missing artifact an error rather than a
+      # notice. Run outside turbo so the markdown reaches the job summary
+      # without a task-name prefix on every line.
+      - name: Bundle and agent-notes budgets
+        run: |
+          set -o pipefail
+          bun run turbo run build --filter=@gaggiuino/shot-graph
+          bun run size --strict | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Informational dead-code readout beside the turbo `knip` gate above (a
+      # green build already means zero issues). Re-runs the analysis with the
+      # JSON reporter; --no-exit-code plus the script's always-zero exit keep it
+      # from ever failing the build.
+      - name: Knip summary
+        if: ${{ !cancelled() }}
+        run: |
+          bun run knip --reporter json --no-exit-code 2>/dev/null \
+            | bun scripts/knip-summary.ts >> "$GITHUB_STEP_SUMMARY" || true
+
+  # Story smoke tests: every Storybook story renders in real headless
+  # Chromium via the Vitest addon. This is the automated UI gate. It runs in
+  # a job of its own, so the browser install runs beside the unit work, not
+  # after it, and a story failure does not hide the unit results (#192).
+  # A shallow checkout is enough: no `--affected` here, and turbo hashes the
+  # task the same way at any depth.
+  stories:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup
+
+      # Chromium needs two things, and each has its own cache. The browser is
+      # keyed on the Playwright version. Its system packages come from apt and
+      # also depend on what the runner image already has, so they are keyed on
+      # the image too (#193).
+      - name: Get Playwright version and runner image
+        id: playwright
+        run: |
+          echo "version=$(bun --print 'require("./package.json").devDependencies.playwright')" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ steps.playwright-version.outputs.version }}
+          key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
 
+      # A no-op when the cache above hit.
       - name: Install Playwright Chromium
-        run: bunx playwright install chromium --with-deps
+        run: bunx playwright install chromium
+
+      - name: Cache Chromium's system packages
+        id: playwright-debs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/playwright-debs
+          key: ${{ runner.os }}-playwright-debs-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
+
+      # `--with-deps` ran `apt-get update` and downloaded the same packages on
+      # every run, cache hit or not. On a hit, this installs the cached .deb
+      # files offline. Playwright's own dry run then checks the result against
+      # its package list, and any gap falls back to the full install. On a
+      # miss, the full install runs, and the packages it added or upgraded are
+      # downloaded into the cache. A failed download caches nothing, so the
+      # next run tries again.
+      - name: Install Chromium's system packages
+        env:
+          CACHE_HIT: ${{ steps.playwright-debs.outputs.cache-hit }}
+        run: |
+          debs="$HOME/.cache/playwright-debs"
+          if [ "$CACHE_HIT" = true ]; then
+            if compgen -G "$debs/*.deb" > /dev/null; then
+              sudo apt-get install -y --no-install-recommends "$debs"/*.deb || true
+            fi
+            if ! bunx playwright install-deps --dry-run chromium; then
+              echo "::warning::The cached packages do not cover Chromium's dependencies. Installing from the archive."
+              bunx playwright install-deps chromium
+            fi
+            exit 0
+          fi
+          installed() {
+            dpkg-query -W -f='${db:Status-Status} ${binary:Package}=${Version}\n' \
+              | awk '$1 == "installed" { print $2 }' | LC_ALL=C sort
+          }
+          before=$(installed)
+          bunx playwright install-deps chromium
+          mapfile -t changed < <(LC_ALL=C comm -13 <(echo "$before") <(installed))
+          rm -rf "$debs"
+          mkdir -p "$debs"
+          if [ "${#changed[@]}" -gt 0 ] && ! (cd "$debs" && apt-get download "${changed[@]}"); then
+            rm -rf "$debs"
+            echo "::warning::Could not download Chromium's system packages for the cache."
+          fi
 
       # With coverage: the same story smoke tests, plus a measure of which
-      # packages/* source the stories execute in the browser. The
-      # summary row lands in the coverage table below.
+      # packages/* source the stories execute in the browser. `check`
+      # publishes the summary row.
       - name: Story tests
         run: bun run turbo run test:stories:coverage
 
-      # Coverage is computed on every run and surfaced in the job summary,
-      # so test-depth regressions are visible at review time.
-      - name: Coverage
-        run: bun run turbo run test:coverage
+      # One file, so the artifact's root is its directory. `check` downloads
+      # it back into coverage-stories/. Kept 30 days, for the reason the
+      # unit coverage gives.
+      - name: Keep the coverage for the summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-stories
+          path: coverage-stories/coverage-summary.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+  # The required `check` context. It waits for `test` and `stories`,
+  # publishes the coverage table from both, and fails unless both passed.
+  # `!cancelled()` makes it run when a job it needs failed: a job skipped
+  # that way reports success, and branch protection would merge a red
+  # build. The same shape as docker.yml's `docker` job, with the same gap on
+  # a cancelled run (AGENTS.md, "Required status checks").
+  check:
+    needs: [test, stories]
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Only scripts/coverage-summary.ts runs here. It imports nothing but
+      # node:fs and node:path, so Bun alone is enough: no Node, no install
+      # and no turbo cache. This job runs after `test` and `stories`, so its
+      # setup time adds straight onto the required context's wall time.
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      # A job that failed may have uploaded nothing, so its download may
+      # fail too, and the table shows what there is. A job that passed
+      # always uploads, so a failed download then is a fault in this file.
+      - name: Download unit coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: ${{ needs.test.result != 'success' }}
+        with:
+          name: coverage-test
+
+      - name: Download story coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: ${{ needs.stories.result != 'success' }}
+        with:
+          name: coverage-stories
+          path: coverage-stories
 
       # Restore the latest main coverage snapshot into coverage-baseline/ so the
       # summary can annotate each moved cell with its delta vs main.
@@ -120,8 +292,10 @@ jobs:
       # the next PR diffs against it. Rebuilt from scratch (not the restored
       # copy) so a package that stops emitting coverage drops out of the baseline
       # too. Cached with a SHA-stamped key because cache entries are immutable.
+      # Saved only when both jobs passed. A baseline without the story row
+      # would leave the next PR's story row with no delta.
       - name: Stage coverage baseline
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && needs.test.result == 'success' && needs.stories.result == 'success'
         run: |
           rm -rf coverage-baseline
           for f in apps/*/coverage/coverage-summary.json \
@@ -133,34 +307,23 @@ jobs:
           done
 
       - name: Save coverage baseline
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && needs.test.result == 'success' && needs.stories.result == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: coverage-baseline
           key: coverage-baseline-${{ github.sha }}
 
-      # Bundle size budget for the MCP App. The build is requested explicitly
-      # because the PR path above runs `--affected`, which legitimately skips
-      # shot-graph on a PR that does not touch it — and a size gate that
-      # silently no-ops is not a gate. It is a turbo cache hit in that case.
-      # --strict therefore makes a missing artifact an error rather than a
-      # notice. Run outside turbo so the markdown reaches the job summary
-      # without a task-name prefix on every line.
-      - name: Bundle size
+      - name: Require test and stories
+        env:
+          TEST: ${{ needs.test.result }}
+          STORIES: ${{ needs.stories.result }}
         run: |
-          set -o pipefail
-          bun run turbo run build --filter=@gaggiuino/shot-graph
-          bun run size --strict | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # Informational dead-code readout beside the turbo `knip` gate above (a
-      # green build already means zero issues). Re-runs the analysis with the
-      # JSON reporter; --no-exit-code plus the script's always-zero exit keep it
-      # from ever failing the build.
-      - name: Knip summary
-        if: ${{ !cancelled() }}
-        run: |
-          bun run knip --reporter json --no-exit-code 2>/dev/null \
-            | bun scripts/knip-summary.ts >> "$GITHUB_STEP_SUMMARY" || true
+          if [ "$TEST" = success ] && [ "$STORIES" = success ]; then
+            echo "test and stories passed."
+            exit 0
+          fi
+          echo "::error::test: $TEST, stories: $STORIES. Both must pass." >&2
+          exit 1
 
   audit:
     runs-on: ubuntu-latest
@@ -168,7 +331,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # No turbo task runs here, so there is no cache to restore or save.
       - uses: ./.github/actions/setup
+        with:
+          turbo-cache: "false"
 
       - name: Audit dependencies (high severity and above)
         # Advisory on PRs and main pushes: a new advisory against an unrelated

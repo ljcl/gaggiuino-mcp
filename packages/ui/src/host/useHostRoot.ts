@@ -3,7 +3,12 @@ import {
   type McpUiAppCapabilities,
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps";
-import { useApp, useHostStyles } from "@modelcontextprotocol/ext-apps/react";
+import {
+  type AppState,
+  type UseAppOptions,
+  useApp,
+  useHostStyles,
+} from "@modelcontextprotocol/ext-apps/react";
 import { type Implementation } from "@modelcontextprotocol/sdk/types.js";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
@@ -58,13 +63,38 @@ export interface UseHostRootOptions<TInput> {
   appInfo: Implementation;
   /**
    * Narrow the host's raw tool arguments into this app's input type. Return
-   * `null` for arguments the app cannot render, which keeps the shell in its
-   * "waiting for input" state instead of mounting with a broken payload.
+   * `null` for arguments the app cannot render. The shell then reports
+   * `toolInputEnd: { kind: "invalid" }` instead of mounting with a broken
+   * payload, or waiting for input that will not come.
    */
   parseToolInput: (args: Record<string, unknown> | undefined) => TInput | null;
-  /** Features this app provides to the host. Defaults to none. */
+  /**
+   * Features this app provides to the host. Defaults to none. List every
+   * display mode the app can render in; see `useDisplayMode`.
+   */
   capabilities?: McpUiAppCapabilities;
+  /**
+   * Test seam. The hook that creates the `App` and connects it to the host.
+   * Production leaves it unset and gets ext-apps' `useApp`, which talks to the
+   * host frame through `window.parent`. Stories pass a fake host's hook so the
+   * whole shell runs with no host at all (see `@gaggiuino/ui/fake-app`). It
+   * is called as a hook, so it must not change for the life of the component.
+   */
+  useConnect?: (options: UseAppOptions) => AppState;
 }
+
+/**
+ * Why the tool input will not arrive.
+ *
+ * - `cancelled`: the host cancelled the tool call (`tool-cancelled`), with the
+ *   host's own reason when it gave one.
+ * - `invalid`: the host sent arguments that `parseToolInput` refused.
+ */
+export type ToolInputEnd =
+  | { kind: "cancelled"; reason?: string }
+  | { kind: "invalid" };
+
+type InputState<TInput> = Pick<HostRoot<TInput>, "toolInput" | "toolInputEnd">;
 
 export interface HostRoot<TInput> {
   /** Connected app instance, or `null` while the handshake is in flight. */
@@ -73,6 +103,13 @@ export interface HostRoot<TInput> {
   connectError: Error | null;
   /** Tool arguments once the host has sent them, `null` until then. */
   toolInput: TInput | null;
+  /**
+   * Set while `toolInput` is `null` because the host cancelled the call or
+   * sent arguments the app cannot use, so the app can stop waiting. Cleared
+   * if usable input arrives later. Always `null` while `toolInput` is set:
+   * input the app can render wins over a later cancel or a later bad payload.
+   */
+  toolInputEnd: ToolInputEnd | null;
   /** Host context, seeded at connect and kept current by host notifications. */
   hostContext: ShellHostContext;
   /** Layout to render, derived from every signal the host offers. */
@@ -104,13 +141,22 @@ function useViewportWidth(): number {
  * Handlers are registered in `onAppCreated` — before `connect()` — because the
  * host fires `tool-input` and `host-context-changed` once, immediately after
  * the handshake. Registering later races those notifications away.
+ *
+ * Waiting for the tool input ends one of two ways: the input arrives, or
+ * `toolInputEnd` says why it will not. A host that cancels the call, or sends
+ * arguments the app cannot render, would otherwise leave the app waiting
+ * forever.
  */
 export function useHostRoot<TInput>({
   appInfo,
   parseToolInput,
   capabilities = {},
+  useConnect = useApp,
 }: UseHostRootOptions<TInput>): HostRoot<TInput> {
-  const [toolInput, setToolInput] = useState<TInput | null>(null);
+  const [input, setInput] = useState<InputState<TInput>>({
+    toolInput: null,
+    toolInputEnd: null,
+  });
   const [hostContext, setHostContext] = useState<ShellHostContext>({});
 
   // `useApp` only reads its options once, so the handler it registers must read
@@ -118,13 +164,22 @@ export function useHostRoot<TInput>({
   const parseRef = useRef(parseToolInput);
   parseRef.current = parseToolInput;
 
-  const { app, error: connectError } = useApp({
+  const { app, error: connectError } = useConnect({
     appInfo,
     capabilities,
     onAppCreated: (created) => {
-      created.addEventListener("toolinput", (input) => {
-        const parsed = parseRef.current(input.arguments);
-        if (parsed !== null) setToolInput(parsed);
+      created.addEventListener("toolinput", ({ arguments: args }) => {
+        const parsed = parseRef.current(args);
+        if (parsed !== null) {
+          setInput({ toolInput: parsed, toolInputEnd: null });
+        } else {
+          setInput((previous) => endWait(previous, { kind: "invalid" }));
+        }
+      });
+      created.addEventListener("toolcancelled", ({ reason }) => {
+        setInput((previous) =>
+          endWait(previous, { kind: "cancelled", reason }),
+        );
       });
       created.addEventListener("hostcontextchanged", (ctx) => {
         setHostContext((prev) => ({ ...prev, ...pickShellContext(ctx) }));
@@ -154,5 +209,22 @@ export function useHostRoot<TInput>({
     ? "mobile"
     : "desktop";
 
-  return { app, connectError, hostContext, mode, toolInput };
+  return {
+    app,
+    connectError,
+    hostContext,
+    mode,
+    toolInput: input.toolInput,
+    toolInputEnd: input.toolInputEnd,
+  };
+}
+
+/** Stop waiting for input, unless input the app can render already arrived. */
+function endWait<TInput>(
+  previous: InputState<TInput>,
+  end: ToolInputEnd,
+): InputState<TInput> {
+  return previous.toolInput === null
+    ? { ...previous, toolInputEnd: end }
+    : previous;
 }

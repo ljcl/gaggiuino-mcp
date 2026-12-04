@@ -5,17 +5,21 @@ import {
   checkRequest,
   corsHeaders,
   describeSecurity,
+  HASH_PASSPHRASE_IMAGE_COMMAND,
   handlePreflight,
   loadSecurityConfig,
   type SecurityConfig,
   secretsMatch,
 } from "./mcpAuth";
 import {
+  delegatedSecurity,
   TEST_EXTERNAL_ISSUER,
   TEST_OAUTH_CONFIG,
   TEST_OAUTH_ENV,
   TEST_PASSPHRASE_HASH,
+  TEST_RS256_TOKEN,
 } from "./oauth/__fixtures__";
+import { PROTECTED_TOOLS } from "./oauth/scopeGate";
 import { signToken } from "./oauth/tokens";
 
 const OPEN: SecurityConfig = { allowedHosts: [], allowedOrigins: [] };
@@ -108,36 +112,43 @@ describe("checkRequest — origin", () => {
   it("allows requests with no Origin header", async () => {
     // curl, Claude Desktop, the container healthcheck: not browsers, so not
     // the confused-deputy case the allowlist exists for.
-    expect(await checkRequest(request(), OPEN)).toBeUndefined();
+    expect((await checkRequest(request(), OPEN)).refusal).toBeUndefined();
   });
 
   it("rejects a browser origin when the allowlist is empty", async () => {
-    const response = await checkRequest(
+    const outcome = await checkRequest(
       request({ origin: "https://evil.example" }),
       OPEN,
     );
-    expect(response?.status).toBe(403);
-    const body = (await response?.json()) as { error: { message: string } };
+    expect(outcome.refusal?.status).toBe(403);
+    expect(outcome.reason).toBe("origin-not-allowed");
+    const body = (await outcome.refusal?.json()) as {
+      error: { message: string };
+    };
     expect(body.error.message).toContain("https://evil.example");
   });
 
   it("allows an origin on the allowlist", async () => {
     const config = { ...OPEN, allowedOrigins: ["https://claude.ai"] };
     expect(
-      await checkRequest(request({ origin: "https://claude.ai" }), config),
+      (await checkRequest(request({ origin: "https://claude.ai" }), config))
+        .refusal,
     ).toBeUndefined();
     expect(
-      await checkRequest(
-        request({ origin: "https://claude.ai.evil.test" }),
-        config,
-      ),
+      (
+        await checkRequest(
+          request({ origin: "https://claude.ai.evil.test" }),
+          config,
+        )
+      ).refusal,
     ).toBeDefined();
   });
 
   it("honours the explicit wildcard escape hatch", async () => {
     const config = { ...OPEN, allowedOrigins: ["*"] };
     expect(
-      await checkRequest(request({ origin: "https://anything.test" }), config),
+      (await checkRequest(request({ origin: "https://anything.test" }), config))
+        .refusal,
     ).toBeUndefined();
   });
 });
@@ -145,17 +156,21 @@ describe("checkRequest — origin", () => {
 describe("checkRequest — host", () => {
   it("skips host validation when no allowlist is configured", async () => {
     expect(
-      await checkRequest(request({ host: "whatever.test" }), OPEN),
+      (await checkRequest(request({ host: "whatever.test" }), OPEN)).refusal,
     ).toBeUndefined();
   });
 
   it("rejects a host outside the allowlist", async () => {
     const config = { ...OPEN, allowedHosts: ["gaggiuino.local:8000"] };
+    const refused = await checkRequest(
+      request({ host: "attacker.test" }),
+      config,
+    );
+    expect(refused.refusal?.status).toBe(403);
+    expect(refused.reason).toBe("host-not-allowed");
     expect(
-      (await checkRequest(request({ host: "attacker.test" }), config))?.status,
-    ).toBe(403);
-    expect(
-      await checkRequest(request({ host: "gaggiuino.local:8000" }), config),
+      (await checkRequest(request({ host: "gaggiuino.local:8000" }), config))
+        .refusal,
     ).toBeUndefined();
   });
 
@@ -164,28 +179,29 @@ describe("checkRequest — host", () => {
     // it. Worth asserting separately because the absent case reaches a
     // different arm — the message has to name something, and `undefined`
     // interpolated into it would read as a host called "undefined".
-    const response = await checkRequest(request(), {
+    const { refusal } = await checkRequest(request(), {
       ...OPEN,
       allowedHosts: ["gaggiuino.local:8000"],
     });
-    expect(response?.status).toBe(403);
-    const body = (await response?.json()) as { error: { message: string } };
+    expect(refusal?.status).toBe(403);
+    const body = (await refusal?.json()) as { error: { message: string } };
     expect(body.error.message).toContain("(none)");
   });
 });
 
 describe("checkRequest — credential", () => {
   it("lets every request through when OAuth is not configured", async () => {
-    expect(await checkRequest(request(), OPEN)).toBeUndefined();
+    expect((await checkRequest(request(), OPEN)).refusal).toBeUndefined();
   });
 
   it("challenges a request with no Authorization header", async () => {
-    const response = await checkRequest(request(), OAUTH);
-    expect(response?.status).toBe(401);
-    expect(response?.headers.get("WWW-Authenticate")).toContain(
+    const { reason, refusal } = await checkRequest(request(), OAUTH);
+    expect(refusal?.status).toBe(401);
+    expect(reason).toBe("missing");
+    expect(refusal?.headers.get("WWW-Authenticate")).toContain(
       "resource_metadata=",
     );
-    const body = (await response?.json()) as { jsonrpc: string };
+    const body = (await refusal?.json()) as { jsonrpc: string };
     // JSON-RPC shaped so an MCP client surfaces something it can parse.
     expect(body.jsonrpc).toBe("2.0");
   });
@@ -193,7 +209,7 @@ describe("checkRequest — credential", () => {
   it("rejects a bare credential with no scheme", async () => {
     expect(
       (await checkRequest(request({ authorization: "correct-horse" }), OAUTH))
-        ?.status,
+        .refusal?.status,
     ).toBe(401);
   });
 });
@@ -206,11 +222,55 @@ describe("checkRequest — ordering", () => {
       ...OAUTH,
       allowedOrigins: ["https://claude.ai"],
     };
-    const response = await checkRequest(
+    const { refusal } = await checkRequest(
       request({ origin: "https://evil.test" }),
       config,
     );
-    expect(response?.status).toBe(403);
+    expect(refusal?.status).toBe(403);
+  });
+
+  describe("with an external issuer", () => {
+    // The invariant the `checkRequest` docblock states: a request refused on
+    // Origin or Host never makes this server call its IdP. Each test counts
+    // the fetches the issuer makes.
+
+    it("calls the IdP for a request that passes Origin and Host", async () => {
+      // The control. Without it the two tests below would pass for a token
+      // that never reached the key lookup at all.
+      const fetched: string[] = [];
+      const outcome = await checkRequest(
+        request({ authorization: `Bearer ${TEST_RS256_TOKEN}` }),
+        delegatedSecurity(fetched),
+      );
+      expect(outcome.reason).toBe("unknown-key");
+      expect(fetched.length).toBeGreaterThan(0);
+    });
+
+    it("never calls the IdP for a request refused on Origin", async () => {
+      const fetched: string[] = [];
+      const outcome = await checkRequest(
+        request({
+          authorization: `Bearer ${TEST_RS256_TOKEN}`,
+          origin: "https://evil.test",
+        }),
+        delegatedSecurity(fetched),
+      );
+      expect(outcome.reason).toBe("origin-not-allowed");
+      expect(fetched).toEqual([]);
+    });
+
+    it("never calls the IdP for a request refused on Host", async () => {
+      const fetched: string[] = [];
+      const outcome = await checkRequest(
+        request({
+          authorization: `Bearer ${TEST_RS256_TOKEN}`,
+          host: "evil.test",
+        }),
+        delegatedSecurity(fetched, { allowedHosts: ["gaggiuino.local:8000"] }),
+      );
+      expect(outcome.reason).toBe("host-not-allowed");
+      expect(fetched).toEqual([]);
+    });
   });
 });
 
@@ -232,16 +292,17 @@ describe("corsHeaders", () => {
     ).toEqual({});
   });
 
-  it("echoes an allowed origin and exposes the session header", async () => {
+  it("echoes an allowed origin and exposes the challenge header", async () => {
     // Passing the origin check is only half a cross-origin request: without
-    // these the browser discards a reply the server was happy to send, and
-    // `mcp-session-id` is not CORS-safelisted, so a client that cannot read it
-    // has no session to continue with.
+    // these the browser discards a reply the server was happy to send.
+    // `WWW-Authenticate` is not CORS-safelisted, so a page that cannot read it
+    // cannot follow a 401 to the metadata or a 403 to the write scope. The
+    // retired `mcp-session-id` is gone: no response carries it.
     expect(
       corsHeaders(request({ origin: "https://claude.ai" }), ALLOWED),
     ).toEqual({
       "Access-Control-Allow-Origin": "https://claude.ai",
-      "Access-Control-Expose-Headers": "mcp-session-id",
+      "Access-Control-Expose-Headers": "WWW-Authenticate",
       Vary: "Origin",
     });
   });
@@ -280,14 +341,26 @@ describe("handlePreflight", () => {
     expect(response?.headers.get("Access-Control-Allow-Origin")).toBe(
       "https://claude.ai",
     );
-    expect(response?.headers.get("Access-Control-Allow-Methods")).toContain(
-      "DELETE",
+  });
+
+  it("allows only the methods /mcp actually serves", async () => {
+    // GET and DELETE were the 2025 stream and session teardown, and both now
+    // answer 405. A preflight that allowed them would promise a request that
+    // always fails.
+    const response = handlePreflight(
+      preflight({ origin: "https://claude.ai" }),
+      ALLOWED,
+    );
+    expect(response?.headers.get("Access-Control-Allow-Methods")).toBe(
+      "OPTIONS, POST",
     );
   });
 
   it("permits every header a Streamable HTTP client sends", async () => {
     // Omitting one makes the browser fail the preflight for a request the
-    // allowlist was meant to permit.
+    // allowlist was meant to permit. `last-event-id` and `mcp-session-id` are
+    // 2025-era leftovers the server ignores; they stay allowed so a client
+    // that still sends them is not refused at the preflight.
     const allowed = handlePreflight(
       preflight({ origin: "https://claude.ai" }),
       ALLOWED,
@@ -296,6 +369,8 @@ describe("handlePreflight", () => {
       "authorization",
       "content-type",
       "last-event-id",
+      "mcp-method",
+      "mcp-name",
       "mcp-protocol-version",
       "mcp-session-id",
     ]) {
@@ -350,6 +425,22 @@ describe("loadSecurityConfig — OAuth", () => {
         MCP_OAUTH_PASSPHRASE_HASH: "hunter2",
       }),
     ).toThrow(ConfigError);
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["malformed", "hunter2"],
+  ])("names the image command when the hash is %s", (_case, hash) => {
+    // Most operators who read this error installed from the published image
+    // and have no checkout, so a checkout-only command leaves them stuck.
+    const env = { ...COMPLETE, MCP_OAUTH_PASSPHRASE_HASH: hash };
+    expect(() => loadSecurityConfig(env)).toThrow(
+      `${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env`,
+    );
+    // A checkout has no dependencies until `bun install` has run.
+    expect(() => loadSecurityConfig(env)).toThrow(
+      "after `bun install`, with `bun run hash-passphrase`",
+    );
   });
 
   it("fails startup when only half of it is configured", async () => {
@@ -503,22 +594,44 @@ describe("checkRequest — OAuth", () => {
     const config = { ...OAUTH, allowedOrigins: ["https://claude.ai"] };
     expect(
       (await checkRequest(request({ origin: "https://evil.test" }), config))
-        ?.status,
+        .refusal?.status,
     ).toBe(403);
   });
 
   it("refuses an unauthenticated request with a discoverable 401", async () => {
-    const response = await checkRequest(request(), OAUTH);
-    expect(response?.status).toBe(401);
-    expect(response?.headers.get("WWW-Authenticate")).toContain(
+    const { refusal } = await checkRequest(request(), OAUTH);
+    expect(refusal?.status).toBe(401);
+    expect(refusal?.headers.get("WWW-Authenticate")).toContain(
       "resource_metadata=",
     );
   });
 
-  it("accepts a precomputed authentication rather than redoing it", async () => {
-    const req = request({ authorization: `Bearer ${accessToken()}` });
-    const auth = await authenticate(req, OAUTH, () => NOW_MS);
-    expect(await checkRequest(req, OAUTH, auth)).toBeUndefined();
+  it("returns the grant it verified, so the scope check reuses it", async () => {
+    // The token is verified once, here. `http.ts` hands this grant to the
+    // scope gate instead of authenticating a second time.
+    const token = signToken(
+      {
+        aud: RESOURCE,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        iat: Math.floor(Date.now() / 1000),
+        iss: ISSUER,
+        jti: "id",
+        scope: "espresso:read",
+        sub: "owner",
+      },
+      SECRET,
+      "access-token",
+    );
+    const outcome = await checkRequest(
+      request({ authorization: `Bearer ${token}` }),
+      OAUTH,
+    );
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.grant).toEqual({
+      mode: "oauth",
+      scopes: ["espresso:read"],
+      subject: "owner",
+    });
   });
 });
 
@@ -632,6 +745,32 @@ describe("describeSecurity", () => {
     ]) {
       expect(String(entry?.fields.message)).toContain(name);
     }
+  });
+
+  it("says an open endpoint reads the machine and cannot change it", async () => {
+    // Without a credential the write tools refuse every call
+    // (`writeToolDisabled`), so "anyone can control the machine" overstated
+    // the risk. The warning says what is true, as the annotations must.
+    const message = String(
+      report(OPEN, "security.unauthenticated")?.fields.message,
+    );
+    expect(message).not.toMatch(/control the machine/i);
+    expect(message).toContain("every read tool");
+    expect(message).toContain("refuse every call");
+  });
+
+  it("names exactly the tools the scope gate protects", async () => {
+    // The list is prose, so nothing else keeps it right. A new write tool
+    // joins PROTECTED_TOOLS on its own, and this fails until the warning
+    // names it too. A tool that is renamed or removed fails it as well.
+    const message = String(
+      report(OPEN, "security.unauthenticated")?.fields.message,
+    );
+    const listed = /that change the machine \(([^)]+)\)/
+      .exec(message)?.[1]
+      ?.split(", ");
+    expect(PROTECTED_TOOLS.size).toBeGreaterThan(0);
+    expect(listed?.sort()).toEqual([...PROTECTED_TOOLS].sort());
   });
 
   it("says the removed shared secret is not an alternative", async () => {
