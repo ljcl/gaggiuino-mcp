@@ -755,6 +755,17 @@ of the required context.
 `pr-title` runs on `pull_request_target`; its check run still attaches to the PR head SHA,
 so requiring it works (verified against the live API).
 
+Since 2 December 2026, GitHub blocks `pull_request_target` by default in a public repository
+unless an Actions event policy allows it. A blocked run fails at startup with no jobs and
+cannot be re-run, so `pr-title` never reports and every PR stays `blocked`. The two Dependabot
+workflows stop the same way. The repository's policy (**Settings → Actions → Policies**) allows
+the event for `pr-title.yml`, `dependabot-auto-merge.yml` and `dependabot-autofix.yml`, by
+path, and step 5 of `scripts/setup-branch-protection.sh` applies it. Two edits break it, and
+no test fails for either. A renamed file falls out of the policy. A new trigger in one of the
+three files is blocked, because the policy's event rule is an allowlist for the files it
+targets. A `pull_request_target` run uses `main`'s copy of the workflow, so the break shows
+only after the PR merges. Change step 5 in that PR, and update the policy when it merges.
+
 Only `GITHUB_TOKEN` is required for `ci.yml` itself. Docker publishing (`docker.yml`),
 release-please (`release-please.yml`), and the MCP registry publish (`publish-mcp.yml`) are
 live — see Releases below. So is the Storybook Pages deploy (`storybook.yml`): the repo is
