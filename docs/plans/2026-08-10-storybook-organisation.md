@@ -1,7 +1,8 @@
 # Organising the design system and stories in Storybook — Research
 
 **Date:** 2026-08-10
-**Status:** Research complete. Recommendations ranked; nothing implemented yet.
+**Status:** Research complete. Recommendations 1–3 adopted in #261 (2026-12-02); the rest stand
+as ranked.
 
 ## The question
 
@@ -201,7 +202,7 @@ scrolling — not before.
    output.
 3. **Record the title convention** (autotitle + `titlePrefix` for component
    packages; explicit titles for curated docs stories; title renames are
-   breaking changes to published story URLs) in AGENTS.md's Storybook section,
+   breaking changes to published story URLs) in `.claude/rules/storybook.md`,
    so an agent adding a story matches the pattern instead of inventing one.
 
 **Adopt when triggered, not before:**
@@ -226,7 +227,7 @@ scrolling — not before.
 11. **Storybook Composition** — for multi-team orgs with independently
     deployed Storybooks; one team, one Storybook.
 12. **Visual-regression gate (Chromatic etc.)** — already a recorded decision
-    (AGENTS.md: deliberately no pixel-level gate; `bun run shots` covers
+    (`.claude/rules/storybook.md`: deliberately no pixel-level gate; `bun run shots` covers
     look-at-it review).
 
 ## Costs and invariants any implementation must respect
@@ -238,9 +239,14 @@ scrolling — not before.
   must keep them as CSF stories with `play` functions, discovered by the
   `test:stories` glob.
 - **The preview decorator's canvas painting and host-theme mirroring** are
-  load-bearing for the a11y gate (AGENTS.md records the 1.05:1 contrast
+  load-bearing for the a11y gate (`.claude/rules/storybook.md` records the 1.05:1 contrast
   failure mode). New docs pages render under the same decorator; a docs page
   that fights the painted background will fail axe, correctly.
+
+  *Correction, 2026-12-02 (#261):* this holds for CSF stories and not for MDX
+  pages. `@storybook/addon-vitest` excludes `*.mdx` from `test:stories`, and
+  addon-a11y leaves `#storybook-docs` out of its axe context, so no MDX page
+  gets an axe check in CI. The review page was checked by hand instead.
 - **`Introduction.mdx` lives in the unprefixed glob on purpose** — moving it
   into a prefixed glob relocates it in the sidebar (see §3).
 

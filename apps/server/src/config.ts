@@ -160,12 +160,100 @@ export function parseIssuerUrl(value: string | undefined): string | undefined {
     : `${url.origin}${url.pathname.replace(/\/$/, "")}`;
 }
 
+/**
+ * The machine URL from `GAGGIUINO_URL`, validated.
+ *
+ * `loadServerConfig` calls this at startup, and `client.ts` calls it each time
+ * it builds a client. One function for both means the client uses the same
+ * value the startup log names.
+ */
+export function loadMachineUrl(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  return parseMachineUrl(env.GAGGIUINO_URL);
+}
+
+/**
+ * What each bind failure means, and what to change. Keyed by the error code.
+ *
+ * The advice can depend on the port. `EACCES` is the usual answer for a port
+ * below 1024, but the operating system can refuse a higher one too: a raised
+ * `ip_unprivileged_port_start`, or a security policy. The low-port advice is
+ * given only where it is true.
+ */
+const LISTEN_FAILURES = new Map<
+  string,
+  { advice: (port: number) => string; reason: string }
+>([
+  [
+    "EACCES",
+    {
+      advice: (port) =>
+        port < 1024
+          ? "A port below 1024 needs a privilege this server does not have. Set PORT to 1024 or above."
+          : "The operating system refused this port to this server. Set PORT to another port, or check the host's port and security settings.",
+      reason: "permission denied",
+    },
+  ],
+  [
+    "EADDRINUSE",
+    {
+      advice: () => "Stop that process, or set PORT to a free port.",
+      reason: "another process already uses this port",
+    },
+  ],
+  [
+    "EADDRNOTAVAIL",
+    {
+      advice: () =>
+        "Set HOST to one of this machine's addresses, or unset it to listen on every interface.",
+      reason: "this machine has no such address",
+    },
+  ],
+]);
+
+/**
+ * The log fields for a port the server could not bind, or `undefined` for any
+ * other error.
+ *
+ * `Bun.serve` throws when it cannot bind. Uncaught, that prints a source excerpt
+ * and a stack trace, which is not a record: an operator who filters the log on
+ * `event` sees nothing. With `network_mode: host`, a clash with another service
+ * on the host is a likely first-run failure, so `index.ts` logs these fields as
+ * `server.listen_failed` and exits 1, the same way it handles `config.invalid`.
+ *
+ * Bun marks every bind failure the same way: `syscall: "listen"` and a string
+ * `code`. `config.test.ts` checks that against the real `Bun.serve`. Any other
+ * error is a bug, so this returns `undefined` and `index.ts` lets it throw with
+ * its stack.
+ *
+ * The message names both variables with their values, because the fix is to
+ * change one of them.
+ */
+export function describeListenFailure(
+  error: unknown,
+  { host, port }: Pick<ServerConfig, "host" | "port">,
+): Record<string, unknown> | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const { code, syscall } = error as { code?: unknown; syscall?: unknown };
+  if (syscall !== "listen" || typeof code !== "string") return undefined;
+  const known = LISTEN_FAILURES.get(code);
+  const reason = known?.reason ?? error.message;
+  const advice = known?.advice(port) ?? "Check PORT and HOST.";
+  return {
+    code,
+    host,
+    message: `Could not listen on HOST=${host} PORT=${port}: ${reason}. ${advice}`,
+    port,
+  };
+}
+
 export function loadServerConfig(
   env: Record<string, string | undefined> = process.env,
 ): ServerConfig {
   return {
     host: env.HOST?.trim() || DEFAULT_HOST,
-    machineUrl: parseMachineUrl(env.GAGGIUINO_URL),
+    machineUrl: loadMachineUrl(env),
     port: parsePort(env.PORT),
   };
 }

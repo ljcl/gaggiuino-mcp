@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { londiniumShot32, londiniumShot33 } from "./__fixtures__/chart-data";
-import { extractAnnotations, extractMeta, toChartData } from "./normalize";
+import {
+  collapseShot,
+  londiniumShot32,
+  londiniumShot33,
+} from "./__fixtures__/chart-data";
+import { flat, series } from "./__fixtures__/pressureSeries";
+import { detectPressureCollapses } from "./collapse";
+import {
+  extractAnnotations,
+  extractCollapses,
+  extractMeta,
+  toChartData,
+} from "./normalize";
 import { type ShotData, type ShotDatapoints } from "./types";
 
 /**
@@ -48,9 +59,9 @@ describe("extractMeta", () => {
   });
 
   it("falls back to Unknown for a profile the machine did not name", () => {
-    // `name` is non-optional in ShotProfile, but the app parses whatever the
-    // firmware sends; the fallback exists for the response that omits it.
-    const unnamed = shot({}, { profile: { phases: [] } as never });
+    // The server's schema lets `name` be absent, so `ShotProfile` does too,
+    // and `checkShotData` passes a profile without one.
+    const unnamed = shot({}, { profile: { phases: [] } });
     expect(extractMeta(unnamed).profileName).toBe("Unknown");
   });
 
@@ -217,7 +228,7 @@ describe("toChartData", () => {
 });
 
 describe("extractAnnotations", () => {
-  it("marks first drip at the first sample above 0.5g", () => {
+  it("marks first drip where the scale crosses 0.5g", () => {
     const [firstDrip] = extractAnnotations(
       shot({
         shotWeight: [0, 3, 5, 12, 40],
@@ -233,6 +244,29 @@ describe("extractAnnotations", () => {
       value: 1.2,
       yAxisId: "right",
     });
+  });
+
+  it("marks first drip after the tare the scale opened the shot with", () => {
+    // The shape of shot #362. The first sample is above 0.5g, and the chart
+    // once marked it, at 0.3s, while get_shot_data said 10.6s.
+    const [firstDrip] = extractAnnotations(
+      shot({
+        shotWeight: [8, 8, 6, 0, 4, 5, 7, 20, 102],
+        timeInShot: [3, 5, 6, 40, 80, 100, 106, 140, 210],
+      }),
+    );
+    expect(firstDrip).toMatchObject({
+      metric: "firstDrip",
+      time: 10.6,
+      value: 0.7,
+    });
+  });
+
+  it("marks no first drip when the scale never settles below 0.5g", () => {
+    const annotations = extractAnnotations(
+      shot({ shotWeight: [8, 9, 12, 30], timeInShot: [3, 5, 6, 40] }),
+    );
+    expect(annotations.map((a) => a.metric)).not.toContain("firstDrip");
   });
 
   it("marks no first drip when the shot never reached 0.5g", () => {
@@ -305,5 +339,70 @@ describe("extractAnnotations", () => {
       "firstDrip",
       "peakPressure",
     ]);
+  });
+});
+
+describe("extractCollapses", () => {
+  it("bands each fall the detector measures", () => {
+    // The band runs from where the fall began to its lowest reading, the span
+    // the server's sentence gives as "in 0.7s from 11.1s".
+    expect(extractCollapses(collapseShot)).toEqual([
+      { dropBar: 3, endSec: 11.8, startSec: 11.1, targetBar: 9 },
+    ]);
+  });
+
+  it("bands nothing on a profile that names no phases", () => {
+    // The detector finds the fall when it is told the shot is one PRESSURE
+    // phase. With no phase type to read, it finds none, as the server does,
+    // and the chart must not draw one either.
+    const manual = { ...collapseShot, profile: { name: "Manual" } };
+    expect(
+      detectPressureCollapses(manual.datapoints, {
+        startIndexes: [0],
+        types: ["PRESSURE"],
+      }),
+    ).toHaveLength(1);
+    expect(extractCollapses(manual)).toEqual([]);
+    expect(extractCollapses({ ...manual, profile: { phases: [] } })).toEqual(
+      [],
+    );
+  });
+
+  it("bands nothing in a FLOW phase, whose pressure value is a limit", () => {
+    // A FLOW phase lowers its flow at 10 s under a steady 9 bar limit, and
+    // pressure follows it from 8 bar to 4. The same fall in a PRESSURE phase
+    // is banded, so the phase type is what keeps the band off the chart.
+    const pressure = [...flat(8, 50), 7.2, 6.4, 5.6, 4.8, ...flat(4, 46)];
+    const flowStep = {
+      ...collapseShot,
+      datapoints: {
+        ...series(pressure, flat(9, pressure.length), 0, 0.2),
+        targetPumpFlow: pressure.map((_, i) => (i < 50 ? 40 : 20)),
+      },
+      profile: { phases: [{ type: "FLOW" }] },
+    };
+
+    expect(extractCollapses(flowStep)).toEqual([]);
+    expect(
+      extractCollapses({
+        ...flowStep,
+        profile: { phases: [{ type: "PRESSURE" }] },
+      }),
+    ).toHaveLength(1);
+  });
+
+  it("bands nothing on the real captures", () => {
+    expect(extractCollapses(londiniumShot33)).toEqual([]);
+    expect(extractCollapses(londiniumShot32)).toEqual([]);
+  });
+
+  it("puts each band edge on a sample the chart plots", () => {
+    // The time axis is categorical, so a band edge that is not one of the
+    // chart's own times has no position and the band is dropped.
+    const times = toChartData(collapseShot).map((point) => point.time);
+    for (const { endSec, startSec } of extractCollapses(collapseShot)) {
+      expect(times).toContain(startSec);
+      expect(times).toContain(endSec);
+    }
   });
 });

@@ -1,12 +1,14 @@
 /**
  * The two scopes this resource server understands.
  *
- * They map onto the split the tool annotations already declare: everything with
- * `readOnlyHint: true` needs `espresso:read`, and the three tools that change
- * the machine need `espresso:write`. Nothing here enumerates tools — the
- * protected set is derived from the annotations themselves (see
- * `PROTECTED_TOOLS` in `oauth/scopeGate.ts`), so a new write tool inherits the
- * gate rather than being forgotten.
+ * They map onto the split the tool annotations already declare. Every tool
+ * that is not `readOnlyHint: true` needs `espresso:write`. Today that is the
+ * three tools that change the machine. A tool that omits `readOnlyHint` counts
+ * as a write. The read tools are served to any valid token: `espresso:read` is
+ * advertised and offered on the consent page, but nothing checks it. Nothing
+ * here enumerates tools — the protected set is derived from the annotations
+ * themselves (see `PROTECTED_TOOLS` in `oauth/scopeGate.ts`), so a new write
+ * tool inherits the gate rather than being forgotten.
  */
 
 export const SCOPE_READ = "espresso:read";

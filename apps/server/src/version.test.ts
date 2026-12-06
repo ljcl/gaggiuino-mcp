@@ -51,7 +51,7 @@ describe("SERVER_NAME", () => {
     const serverManifest = (await readJson("../../../server.json")) as {
       name?: string;
     };
-    // server.json is namespaced (`io.github.<owner>/<name>`); the handshake
+    // server.json is namespaced (`io.github.<owner>/<name>`); `serverInfo`
     // advertises the bare name. The suffix is the part that has to agree.
     expect(serverManifest.name).toMatch(new RegExp(`/${SERVER_NAME}$`));
   });

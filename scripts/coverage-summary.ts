@@ -2,9 +2,10 @@
  * Aggregate per-package vitest coverage into one markdown table.
  *
  * `.github/workflows/ci.yml`'s `check` job runs this as **Publish coverage
- * summary**, appending to `$GITHUB_STEP_SUMMARY` after
- * `turbo run test:coverage`, on every PR against `main` and every push to
- * `main`. `check` is one of the three required status contexts
+ * summary**, appending to `$GITHUB_STEP_SUMMARY`, on every PR against `main`
+ * and every push to `main`. It first downloads the reports the `test` job
+ * (`turbo run test:coverage`) and the `stories` job upload, back to the paths
+ * below. `check` is one of the three required status contexts
  * (`scripts/setup-branch-protection.sh`), so this output is on the path to
  * merge and a non-zero exit here fails the job — the step carries no `if:` and
  * no `continue-on-error`. The point is that coverage is visible at review time

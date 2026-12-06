@@ -4,6 +4,7 @@ import {
   DEFAULT_HOST,
   DEFAULT_MACHINE_URL,
   DEFAULT_PORT,
+  describeListenFailure,
   loadServerConfig,
   parseIssuerUrl,
   parsePublicUrl,
@@ -206,4 +207,123 @@ describe("GAGGIUINO_URL", () => {
       /http or https/,
     );
   });
+});
+
+describe("describeListenFailure", () => {
+  const ADDRESS = { host: "0.0.0.0", port: 8000 };
+
+  /** The shape Bun gives a bind failure: `code`, `errno` and `syscall`. */
+  function listenError(code: string, message = "listen failed"): Error {
+    return Object.assign(new Error(message), {
+      code,
+      errno: 0,
+      syscall: "listen",
+    });
+  }
+
+  it("names the port, the host and the code for a port in use", () => {
+    expect(
+      describeListenFailure(listenError("EADDRINUSE"), ADDRESS),
+    ).toStrictEqual({
+      code: "EADDRINUSE",
+      host: "0.0.0.0",
+      message:
+        "Could not listen on HOST=0.0.0.0 PORT=8000: another process already uses this port. Stop that process, or set PORT to a free port.",
+      port: 8000,
+    });
+  });
+
+  it("says why a low port is refused and what to set instead", () => {
+    // The image runs as an unprivileged user with every capability dropped,
+    // so PORT=80 under host networking fails here.
+    const fields = describeListenFailure(listenError("EACCES"), {
+      ...ADDRESS,
+      port: 80,
+    });
+    expect(fields?.code).toBe("EACCES");
+    expect(String(fields?.message)).toContain("PORT=80: permission denied");
+    expect(String(fields?.message)).toContain("Set PORT to 1024 or above");
+  });
+
+  it("gives no low-port advice for a high port the system refused", () => {
+    // A raised ip_unprivileged_port_start, or a security policy, can refuse
+    // a port at 1024 or above. Telling the operator to move above 1024 then
+    // sends them nowhere.
+    const fields = describeListenFailure(listenError("EACCES"), ADDRESS);
+    expect(String(fields?.message)).toContain("PORT=8000: permission denied");
+    expect(String(fields?.message)).not.toContain("below 1024");
+    expect(String(fields?.message)).toContain(
+      "The operating system refused this port",
+    );
+  });
+
+  it("points at HOST when the address is not this machine's", () => {
+    const fields = describeListenFailure(listenError("EADDRNOTAVAIL"), {
+      ...ADDRESS,
+      host: "192.0.2.55",
+    });
+    expect(String(fields?.message)).toContain("HOST=192.0.2.55");
+    expect(String(fields?.message)).toContain("Set HOST to one of");
+  });
+
+  it("falls back to the runtime's own words for a code it does not know", () => {
+    const fields = describeListenFailure(
+      listenError("EMFILE", "too many open files"),
+      ADDRESS,
+    );
+    expect(fields?.code).toBe("EMFILE");
+    expect(fields?.message).toBe(
+      "Could not listen on HOST=0.0.0.0 PORT=8000: too many open files. Check PORT and HOST.",
+    );
+  });
+
+  it("leaves every other error to throw with its stack", () => {
+    // A bug in the serve options must not turn into a tidy record that hides
+    // where it came from.
+    for (const error of [
+      new TypeError("fetch is not a function"),
+      Object.assign(new Error("refused"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+      }),
+      Object.assign(new Error("no code"), { syscall: "listen" }),
+      { code: "EADDRINUSE", syscall: "listen" },
+      "EADDRINUSE",
+    ]) {
+      expect(describeListenFailure(error, ADDRESS)).toBeUndefined();
+    }
+  });
+
+  it.skipIf(typeof Bun === "undefined")(
+    "recognises the error the real Bun.serve throws for a port in use",
+    () => {
+      // The shape above is copied from Bun 1.4. If a Bun upgrade changes it,
+      // a port clash prints a stack trace again, and only this test notices.
+      const held = Bun.serve({
+        fetch: () => new Response(),
+        hostname: "127.0.0.1",
+        port: 0,
+      });
+      try {
+        let thrown: unknown;
+        try {
+          Bun.serve({
+            fetch: () => new Response(),
+            hostname: "127.0.0.1",
+            port: held.port,
+          }).stop(true);
+        } catch (error) {
+          thrown = error;
+        }
+        expect(
+          describeListenFailure(thrown, {
+            host: "127.0.0.1",
+            port: Number(held.port),
+          }),
+        ).toMatchObject({ code: "EADDRINUSE", port: held.port });
+      } finally {
+        held.stop(true);
+      }
+    },
+  );
 });

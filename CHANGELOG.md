@@ -7,6 +7,11 @@
 
 * **server:** tools and prompts that keep their promises ([#289](https://github.com/ljcl/gaggiuino-mcp/issues/289))
 
+**Upgrade note.** The advertised input schema of `upload_profile` changed: `recipe` and
+`globalStopConditions` now accept `null`. A host that stored "always allow" for `upload_profile`
+asks you to approve it again. No other tool's approval moves. A move from 6.0 to the `4.0` pin,
+and the move back, change it the same way. See README > Upgrading.
+
 ### Features
 
 * **server:** tools and prompts that keep their promises ([#289](https://github.com/ljcl/gaggiuino-mcp/issues/289)) ([3a0c5ae](https://github.com/ljcl/gaggiuino-mcp/commit/3a0c5aef9b3a277594386158b9390642411ec5af))
@@ -25,6 +30,16 @@
 ### ⚠ BREAKING CHANGES
 
 * serve only the 2026-07-28 stateless MCP revision ([#223](https://github.com/ljcl/gaggiuino-mcp/issues/223))
+
+**Upgrade note.** This release serves only the 2026-07-28 MCP revision. A client that still
+speaks a 2025 revision cannot connect: it gets HTTP 400 and JSON-RPC error `-32022`, and the
+server logs `mcp.legacy_refused` with the client's name and version. claude.ai, Claude Desktop
+and the mobile apps speak 2026-07-28. Claude Code speaks it from v2.1.232, or from v2.1.274 in a
+session that does not fetch feature flags, and not while `MCP_SDK_GENERATION=v1` or
+`MCP_PROTOCOL_NEGOTIATION=legacy` is set. If you cannot update a client, set
+`GAGGIUINO_MCP_TAG=4.0`, the last line that serves both revisions. Like every older line, it
+gets no fixes, security fixes included. No tool's approval moves in this release. See README >
+Upgrading.
 
 ### Code Refactoring
 

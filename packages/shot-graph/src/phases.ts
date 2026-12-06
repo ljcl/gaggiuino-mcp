@@ -1,3 +1,4 @@
+import { normalizeValue } from "./scaling";
 import { type PhaseRegion, type ShotData } from "./types";
 
 /**
@@ -73,6 +74,30 @@ function labelFor(type: string | undefined, index: number): string {
   return pretty === "" ? `Phase ${index + 1}` : pretty;
 }
 
+/**
+ * The wire index where each profile phase begins, in shot order. The first
+ * phase begins at `0`, and position `i` holds the start of `phases[i]`.
+ *
+ * The regions below and the collapse bands both read phases from here, so a
+ * band never falls in a phase the chart labels differently. Empty when the
+ * profile names no phases: then there is nothing to bound the count, or to
+ * name.
+ */
+export function phaseStartIndexes(shot: ShotData): number[] {
+  const phaseCount = shot.profile?.phases?.length ?? 0;
+  if (phaseCount === 0) return [];
+
+  const boundaries = findCandidates(shot)
+    // Rank by strength, keep what the profile has room for, then put the
+    // survivors back in time order.
+    .sort((a, b) => b.strength - a.strength)
+    .slice(0, phaseCount - 1)
+    .map((c) => c.index)
+    .sort((a, b) => a - b);
+
+  return [0, ...boundaries];
+}
+
 export function derivePhaseRegions(shot: ShotData): PhaseRegion[] {
   const times = shot.datapoints.timeInShot ?? [];
   const phases = shot.profile?.phases ?? [];
@@ -84,23 +109,15 @@ export function derivePhaseRegions(shot: ShotData): PhaseRegion[] {
   const last = times.at(-1);
   if (first === undefined || last === undefined) return [];
 
-  const boundaries = findCandidates(shot)
-    // Rank by strength, keep what the profile has room for, then put the
-    // survivors back in time order.
-    .sort((a, b) => b.strength - a.strength)
-    .slice(0, phases.length - 1)
-    .map((c) => c.index)
-    .sort((a, b) => a - b);
-
-  const startIndexes = [0, ...boundaries];
+  const startIndexes = phaseStartIndexes(shot);
   return startIndexes.map((startIndex, i) => {
     const nextStart = startIndexes[i + 1];
     const endIndex = nextStart === undefined ? times.length - 1 : nextStart;
     return {
-      end: (times[endIndex] ?? last) / 10,
+      end: normalizeValue(times[endIndex] ?? last, "timeInShot"),
       index: i,
       label: labelFor(phases[i]?.type, i),
-      start: (times[startIndex] ?? first) / 10,
+      start: normalizeValue(times[startIndex] ?? first, "timeInShot"),
     };
   });
 }

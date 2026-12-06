@@ -15,6 +15,41 @@ const ALL_HOST_KEYS = new Set(
     .flatMap((t) => [...Object.keys(t.light), ...Object.keys(t.dark)]),
 );
 
+interface FrameSize {
+  height: number;
+  width: number;
+}
+
+declare global {
+  /**
+   * Resizes the test frame. Only `vitest.setup.ts` sets it, so it exists under
+   * `bun run test:stories` and not in the Storybook UI, where the viewport
+   * toolbar does the job. `undefined` restores the frame's starting size.
+   */
+  var __storyViewport: ((size?: FrameSize) => Promise<void>) | undefined;
+}
+
+interface ViewportOption {
+  styles?: { height?: string; width?: string };
+}
+
+/**
+ * The pixel size of the viewport a story selects, or `undefined` when it
+ * selects none. Reads only the `"<n>px"` sizes this file declares.
+ */
+function selectedViewport(
+  globals: { viewport?: { value?: string } },
+  parameters: { viewport?: { options?: Record<string, ViewportOption> } },
+): FrameSize | undefined {
+  const key = globals.viewport?.value;
+  const styles = key ? parameters.viewport?.options?.[key]?.styles : undefined;
+  const width = Number.parseInt(styles?.width ?? "", 10);
+  const height = Number.parseInt(styles?.height ?? "", 10);
+  return Number.isFinite(width) && Number.isFinite(height)
+    ? { height, width }
+    : undefined;
+}
+
 export default definePreview({
   addons: [a11y(), docs()],
   parameters: {
@@ -24,11 +59,26 @@ export default definePreview({
      * "error" makes it fail `bun run test:stories`, so an accessibility
      * regression is caught the same way a broken render is.
      *
-     * This gates every story in the repo, design-system docs included — a
-     * story added without a label or with unreadable contrast fails CI.
+     * This gates every CSF story in the repo, the design-system docs stories
+     * included — a story added without a label or with unreadable contrast
+     * fails CI. MDX and autodocs pages are not stories, so it does not cover
+     * them (see .claude/rules/storybook.md).
      */
     a11y: { test: "error" },
     layout: "padded",
+    /*
+     * The review page first, then one root per package from the bottom layer
+     * up, the order `turbo boundaries` enforces. A root that is not listed
+     * sorts after these. Storybook reads this block from the source text when
+     * it builds the index, so it must stay an inline literal: a `const` here
+     * stops the build. The order changes no story id. `sidebar.test.ts`
+     * checks it.
+     */
+    options: {
+      storySort: {
+        order: ["Introduction", "Design System", "UI", "Shot Graph"],
+      },
+    },
     viewport: {
       options: {
         iphone16pro: {
@@ -41,8 +91,28 @@ export default definePreview({
           styles: { width: "360px", height: "780px" },
           type: "mobile",
         },
+        // MOBILE_BREAKPOINT_PX: the narrowest window that gets the desktop
+        // layout, since only a narrower one gets the mobile layout.
+        narrowDesktop: {
+          name: "Narrowest desktop",
+          styles: { width: "640px", height: "800px" },
+          type: "desktop",
+        },
+        desktop720: {
+          name: "Desktop 1280×720",
+          styles: { width: "1280px", height: "720px" },
+          type: "desktop",
+        },
       },
     },
+  },
+  /*
+   * Under `bun run test:stories`, render each story at the viewport it
+   * declares, and every other story at the frame's starting size. See
+   * `vitest.setup.ts` for why the addon does not do this itself.
+   */
+  beforeEach: async ({ globals, parameters }) => {
+    await globalThis.__storyViewport?.(selectedViewport(globals, parameters));
   },
   globalTypes: {
     hostTheme: {

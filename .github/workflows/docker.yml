@@ -53,7 +53,12 @@ jobs:
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           # Everything `turbo prune @gaggiuino/server --docker` can pull into
-          # the build context, plus the Docker plumbing itself.
+          # the build context, plus the Docker plumbing itself. The agent
+          # notes are left out: .dockerignore keeps every *.md but README.md
+          # out of the build. Under the default quantifier a `!` pattern
+          # matches every other file, so the excludes need this one
+          # (scripts/agent-notes.ts checks it).
+          predicate-quantifier: some-with-excludes
           filters: |
             image:
               - "apps/server/**"
@@ -64,6 +69,8 @@ jobs:
               - ".dockerignore"
               - ".github/workflows/docker.yml"
               - "scripts/image-smoke.sh"
+              - "!**/AGENTS.md"
+              - "!**/CLAUDE.md"
 
   build:
     needs: [changes]

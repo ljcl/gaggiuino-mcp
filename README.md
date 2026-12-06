@@ -35,7 +35,7 @@ Each workflow prompt lays out the tools to call in order, so the analysis starts
 
 **MCP Resources** - `gaggiuino://profiles` and `gaggiuino://profiles/{id}` for profile data
 
-**MCP Skill** (beta) - `espresso-dial-in`, the dial-in guidance published through the [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) extension. It is the same text as `get_dial_in_guidance`, but a host that supports MCP skills loads it only when the task needs it, and reads its reference sections (profile editing, profile documentation, diagnostics) one at a time. Claude Code lists it as `/<server>:espresso-dial-in` in local sessions. If you change `prompts.local.yaml`, the host asks you to approve the skill again, because its content changed.
+**MCP Skill** (beta) - `espresso-dial-in`, the dial-in guidance published through the [Skills over MCP](https://modelcontextprotocol.io/extensions/skills/overview) extension. It is the same text as `get_dial_in_guidance`, but a host that supports MCP skills loads it only when the task needs it, and reads its reference sections (profile editing, profile documentation, diagnostics) one at a time. Claude Code lists it as `/<server>:espresso-dial-in` in local sessions. The guidance carries your equipment notes and lists the documented profiles, so an edit to `prompts.local.yaml` or `profiles.local.yaml` can change it. When it does, the host asks you to approve the skill again.
 
 ## Quick Start
 
@@ -80,22 +80,69 @@ The server is available at `http://<your-docker-host>:8000/mcp`.
 
 ### Choosing a Version
 
-The compose file tracks `latest`, which is always the newest release. To pin one instead, set
-`GAGGIUINO_MCP_TAG` in `.env`:
+The compose file tracks `latest`, which is always the newest release, major releases included.
+To pin a release line instead, set `GAGGIUINO_MCP_TAG` in the `.env` next to
+`docker-compose.yml`. Compose reads this variable from that file (or your shell), never from
+`apps/server/.env`.
 
 ```bash
-GAGGIUINO_MCP_TAG=5.0    # newest 5.0.x patch
-GAGGIUINO_MCP_TAG=5.0.0  # exact release
+GAGGIUINO_MCP_TAG=6.0    # newest 6.0.x patch
+GAGGIUINO_MCP_TAG=6.0.0  # exact release
 ```
+
+A pin holds back fixes as well as breaking changes. Only the newest release gets fixes, security
+fixes included ([SECURITY.md](SECURITY.md#supported-versions)). A `6.0` pin gets 6.0.x patches
+only until 6.1.0 ships, and an exact pin gets none. So move the pin forward on each release,
+after you read the [CHANGELOG](CHANGELOG.md).
 
 Builds of unreleased `main` are published as `edge` (and `main-<sha>`). They can carry a
 breaking change that no release has announced yet, so use them only to try a fix before it ships.
 
-Upgrade with:
+### Upgrading
 
 ```bash
 docker compose pull && docker compose up -d
 ```
+
+On `latest`, this command takes you to a new major release as soon as one ships. Read the
+[CHANGELOG](CHANGELOG.md) before you do. A major release can stop a client you use from
+connecting, and it can make your host ask you again to approve a tool.
+
+**From 4.x: 5.0 and later serve only the 2026-07-28 MCP revision.** A client that still speaks a
+2025 revision cannot connect. The server answers it with HTTP 400 and JSON-RPC error `-32022`,
+and the error's `data.supported` lists `2026-07-28`. With OAuth on, the client can still sign
+in, and the refusal comes on its first request after that. Such a client starts with an
+`initialize` request, and the server logs it as `mcp.legacy_refused`, with its `client`,
+`clientVersion`, `protocolVersion` and `userAgent`:
+
+```bash
+docker compose logs --no-log-prefix 2>&1 | jq -cR 'fromjson? | select(.event == "mcp.legacy_refused")'
+```
+
+Update that client. claude.ai, Claude Desktop and the mobile apps speak 2026-07-28. Claude Code
+speaks it only from a recent version, and not while `MCP_SDK_GENERATION=v1` or
+`MCP_PROTOCOL_NEGOTIATION=legacy` is set, whatever its version. [Claude Code](#claude-code) has
+the details. If you cannot update the client, set `GAGGIUINO_MCP_TAG=4.0`. The 4.0 line is the
+last one that serves both revisions. Like every older line, it gets no fixes, security fixes
+included, so use it only until the client catches up. From 6.x, the move to 4.0 and the move
+back each change what the server advertises for `upload_profile`, so each time the host asks
+you to approve that tool again.
+
+**A major release can ask you to approve a tool again.** A host stores an "always allow" choice
+for a tool against what this server advertises for it: its title, description, annotations,
+`_meta` and schemas. When a release changes any of those for a tool, the host asks you about
+that tool again. A required check on every pull request makes such a change declare itself
+breaking, so it comes in a major release. To see which tools a release changes, compare its tag with the one before
+it (for example
+[v5.0.1...v6.0.0](https://github.com/ljcl/gaggiuino-mcp/compare/v5.0.1...v6.0.0)) and look at
+`apps/server/src/tool-contract.json`. Each entry that changed is a tool the host asks about
+again. 6.0.0 changed `upload_profile` and no other tool, and its CHANGELOG entry says so.
+
+**The `espresso-dial-in` skill can ask again in any release.** Its approval is tied to the
+digest of the dial-in guidance text. That text can change in a patch or minor release too, and
+each change makes the host ask you to approve the skill again. An edit to `prompts.local.yaml`
+or `profiles.local.yaml` can do the same, because the guidance carries your equipment notes and
+lists the documented profiles.
 
 ## Configuration
 
@@ -106,13 +153,14 @@ docker compose pull && docker compose up -d
 | `GAGGIUINO_URL` | `http://gaggiuino.local` | URL of your Gaggiuino machine |
 | `PORT` | `8000` | Port for the MCP server |
 | `HOST` | `0.0.0.0` | Host to bind to |
-| `MCP_PUBLIC_URL` | _(unset)_ | Public `https` origin clients reach this server on, with no path (e.g. `https://box.tailnet.ts.net`). Set together with `MCP_OAUTH_SECRET` to enable OAuth. It is advertised as the OAuth `resource`, so it must match the URL you enter in the client exactly. |
+| `MCP_PUBLIC_URL` | _(unset)_ | Public `https` origin clients reach this server on, with no path (e.g. `https://box.tailnet.ts.net`). Set together with `MCP_OAUTH_SECRET` to enable OAuth. The server advertises this origin plus `/mcp` as the OAuth `resource`. That is also the URL you enter in the client (e.g. `https://box.tailnet.ts.net/mcp`), so its origin must be this value exactly. |
 | `MCP_OAUTH_SECRET` | _(unset)_ | Signing key for self-issued OAuth tokens, at least 32 characters (`openssl rand -hex 32`). Keep it stable across restarts so clients stay signed in. Setting only one of these two fails at startup. |
-| `MCP_OAUTH_PASSPHRASE_HASH` | _(unset)_ | scrypt hash of the passphrase you type on the consent page when connecting a client. Required whenever the built-in authorization server is on — without it the consent page would grant a token to anyone who reached it, so the server refuses to start. Generate with `cd apps/server && bun run hash-passphrase`; never store the passphrase itself. |
+| `MCP_OAUTH_PASSPHRASE_HASH` | _(unset)_ | scrypt hash of the passphrase you type on the consent page when connecting a client. Required whenever the built-in authorization server is on — without it the consent page would grant a token to anyone who reached it, so the server refuses to start. Generate it with the published image, as [Securing the endpoint](#securing-the-endpoint) shows; never store the passphrase itself. |
 | `MCP_OAUTH_ISSUER` | _(unset)_ | Delegate token issuing to an identity provider you already run (Authentik, Keycloak, Authelia, Zitadel, Kanidm, `tsidp`). Set it and this server serves no OAuth endpoints of its own, verifying RS256/ES256 tokens against the issuer's JWKS instead. Requires `MCP_PUBLIC_URL`; refuses to start alongside `MCP_OAUTH_SECRET` or `MCP_OAUTH_PASSPHRASE_HASH`. See [Using an external identity provider](#using-an-external-identity-provider). |
 | `MCP_ALLOWED_ORIGINS` | _(empty)_ | Comma-separated browser origins allowed to call `/mcp`. `*` allows any (unsafe). |
 | `MCP_ALLOWED_HOSTS` | _(empty)_ | Comma-separated `Host` header values to accept. Empty disables the check. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, or `silent`. Logs are one JSON object per line on stderr. |
+| `GAGGIUINO_MCP_TAG` | `latest` | The image tag docker compose pulls. Compose reads it, not the server. See [Choosing a Version](#choosing-a-version). |
 
 ### Health and logs
 
@@ -152,22 +200,27 @@ out of it until someone decides otherwise.
 Logs are one JSON object per line, so you can pick out what you need:
 
 ```bash
-docker compose logs -f | jq -c 'select(.event == "tool.call" and .outcome != "ok")'
+docker compose logs -f --no-log-prefix 2>&1 | jq -cR 'fromjson? | select(.event == "tool.call" and .outcome != "ok")'
 ```
+
+`--no-log-prefix` drops the service name compose puts before each line, and `fromjson?` skips
+any line that is not JSON.
 
 ### Securing the endpoint
 
 **Turn on OAuth before exposing this server beyond your LAN.** Every tunnel
-option below puts `/mcp` on the public internet, and without authentication
-anyone who learns the URL gets the full tool surface against a machine in your
-kitchen. The server prints a warning at startup while nothing is configured.
+option below puts `/mcp` on the public internet. Without authentication, anyone
+who learns the URL can read the machine's status, shot history, profiles and
+settings. The tools that change the machine stay disabled until OAuth is
+configured. The server prints a warning at startup while nothing is configured.
 
 Three variables, all required together:
 
 ```bash
 # 1. The public origin clients will reach the server on — no path, https only.
-#    This is advertised as the OAuth `resource`, so it must match the URL you
-#    type into Claude exactly.
+#    The server advertises this origin plus /mcp as the OAuth `resource`, and
+#    that is the URL you type into Claude:
+#    https://your-machine.tail-scale.ts.net/mcp
 MCP_PUBLIC_URL=https://your-machine.tail-scale.ts.net
 
 # 2. The key your tokens are signed with. Keep it stable across restarts, or
@@ -175,9 +228,15 @@ MCP_PUBLIC_URL=https://your-machine.tail-scale.ts.net
 openssl rand -hex 32
 
 # 3. The passphrase you will type on the consent page. Store the hash, never
-#    the passphrase — this prompts and prints the whole line to paste in.
-cd apps/server && bun run hash-passphrase >> ../../.env
+#    the passphrase. This runs the hasher inside the published image, so it
+#    needs no checkout: it prompts, then appends the whole line to .env.
+docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts >> .env
 ```
+
+Use `-i` and never `-t` (or `-it`). With a terminal attached, the prompt and
+the passphrase you type both go to stdout, so the passphrase itself lands in
+`.env`. From a checkout instead, run `bun install` once, then
+`cd apps/server && bun run hash-passphrase >> ../../.env`.
 
 **Then recreate the container — a plain restart is not enough:**
 
@@ -205,16 +264,19 @@ wrong.
 
 #### Why OAuth and not a shared token
 
-OAuth is the only credential this server accepts, because **it is the only one
-a Claude connector can present.** A connector is added at the account level so
-one entry has to work on claude.ai, Claude Desktop and iOS, and on a personal
-plan the "Add custom connector" dialog offers an OAuth Client ID and Secret and
-no request-header field. A local stdio bridge is not a way around it either —
-it cannot run on iOS. A shared-secret header would sit in `.env` with no client
-able to send it, leaving the write tools permanently refused on exactly the
-deployment this project is built for. (If a long-lived `.env` still carries
-`MCP_AUTH_TOKEN` from a pre-2.0 install, delete the line: nothing reads it, and
-it does not gate `/mcp`.)
+OAuth is the only credential this server accepts. It accepts no fixed
+credential in a header, such as an API key or a bearer token that a client
+sends on every request. Claude's "Add custom connector" dialog has a **Request
+headers** field for such a credential, but this server does not read it, so
+leave that field empty (see [Connecting a client](#connecting-a-client)).
+Support for a fixed bearer token is tracked in
+[#278](https://github.com/ljcl/gaggiuino-mcp/issues/278).
+
+The server dropped its shared secret in 2.0.0. At that time the dialog on a
+personal plan offered an OAuth client ID and secret and no request-header
+field, so no Claude connector could send the secret. (If a long-lived `.env`
+still carries `MCP_AUTH_TOKEN` from a pre-2.0 install, delete the line: nothing
+reads it, and it does not gate `/mcp`.)
 
 When you connect, Claude discovers the endpoint, sends you to a consent page
 served by this server, and you type the passphrase. There is nothing to
@@ -243,10 +305,12 @@ because the browser sends it for you. Requests with no `Origin` (Claude Desktop,
 is the right setting for almost everyone.
 
 Listing an origin also makes `/mcp` answer that origin's CORS preflight and
-echo `Access-Control-Allow-Origin` (plus `Access-Control-Expose-Headers:
-mcp-session-id`, without which a browser client can read the handshake but not
-the session it needs to continue with). Allowing an origin the browser then
-blocks would be an allowlist that allows nothing.
+echo `Access-Control-Allow-Origin` on every answer, the `401` and `403`
+refusals included. It also sends `Access-Control-Expose-Headers:
+WWW-Authenticate`, because a browser hides that header from the page otherwise,
+and it is the challenge that tells a client where to sign in or which scope to
+ask for. Allowing an origin the browser then blocks would be an allowlist that
+allows nothing.
 
 `scripts/test-auth.sh` probes a running server for all of the above — the
 discovery chain, the shape of the `401`, cross-host redirects and origin
@@ -288,9 +352,14 @@ A missing override file is fine. An override file that is present but cannot be 
 
 ## Connecting to AI Tools
 
-Many AI tools (like Claude Desktop) route MCP requests through their own servers, not from your local machine. This means your MCP server needs to be accessible via a public HTTPS URL.
+Claude connects to a remote MCP server from Anthropic's cloud, not from your device. That holds
+for claude.ai, Claude Desktop, the mobile apps and Claude Code cloud sessions, so your server
+needs a public HTTPS URL. Claude Code running on your computer is different: a server you add
+with `claude mcp add` is reached from that computer. The tunnel and proxy options below give the
+server a public URL. [Local Network Only](#local-network-only) covers the direct address, and
+[Connecting a client](#connecting-a-client), at the end of this section, adds the URL to Claude.
 
-> Every option in this section publishes `/mcp` to the internet. Turn on OAuth
+> Every tunnel and proxy option below publishes `/mcp` to the internet. Turn on OAuth
 > first — see [Securing the endpoint](#securing-the-endpoint) — and set
 > `MCP_PUBLIC_URL` to the exact origin you are about to publish.
 
@@ -367,7 +436,9 @@ re-add the connector each time.
 Proxy all three paths — `/mcp`, `/.well-known/*` and `/oauth/*` — to the same
 upstream, and set `MCP_PUBLIC_URL` to the public origin. The proxy must not
 canonicalise across hosts (see the redirect note above), and it must pass the
-`Authorization` header through untouched.
+`Authorization` header through untouched. Serve the public origin on port 443:
+a Claude connector cannot reach any other port (see
+[Connecting a client](#connecting-a-client)).
 
 ### Using an external identity provider
 
@@ -391,7 +462,7 @@ a consent page that is never rendered.
 `MCP_PUBLIC_URL` is still required: it is what the token's audience is checked
 against.
 
-Four things have to be true on the identity provider, whatever the product:
+Five things have to be true on the identity provider, whatever the product:
 
 1. **S256 PKCE** advertised in `code_challenge_methods_supported`.
 2. **Discovery reachable from Anthropic's egress range**, `160.79.104.0/21`. A
@@ -404,6 +475,10 @@ Four things have to be true on the identity provider, whatever the product:
 4. **Redirect URI `https://claude.ai/api/mcp/auth_callback`**, plus
    port-agnostic `http://localhost/callback` and `http://127.0.0.1/callback` if
    you use Claude Code.
+5. **Discovery and JWKS served uncompressed** when the request asks for
+   `accept-encoding: identity`. This server refuses a compressed document
+   rather than inflate it. If a proxy in front of the identity provider
+   compresses anyway, the log says `oauth.issuer_document_compressed`.
 
 **Dynamic client registration is not required**, which is worth stating
 plainly because it changes the compatibility story: Claude accepts a
@@ -430,17 +505,112 @@ otherwise the built-in authorization server is less moving parts.
 
 ### Local Network Only
 
-If your AI tool connects directly (e.g. local MCP server config), use the direct address:
+A client that runs on your own network can use the direct address:
 
 ```
 http://<docker-host-ip>:8000/mcp
 ```
 
-### Adding to Claude Desktop
+Claude Code running on your computer can use it, for a server you add with `claude mcp add`.
+claude.ai, Claude Desktop, the mobile apps and Claude Code cloud sessions cannot, because they
+connect from Anthropic's cloud.
 
-1. Go to **Settings** > **Integrations** > **Add More** > **Add Remote MCP Server**
-2. Set the URL to your public HTTPS endpoint (e.g. `https://your-machine.tail-scale.ts.net/mcp`)
-3. Save and enable
+**This route works only with OAuth off, so it gives you the read tools only.** OAuth ties the
+server to one URL: it advertises `MCP_PUBLIC_URL` plus `/mcp` as its `resource`. A client that
+connects on a LAN address finds a `resource` that does not match the URL it used, so it cannot
+complete the sign-in. With OAuth off, `/mcp` is open to anyone who can reach the port. Every
+read tool answers, and `select_profile`, `upload_profile` and `delete_profile` refuse every
+call.
+
+### Connecting a client
+
+This server speaks one MCP revision, 2026-07-28. claude.ai (on the web and in the mobile apps)
+and Claude Desktop speak it. Claude Code speaks it from a recent version, with conditions; see
+[Claude Code](#claude-code). A client that still speaks a 2025 revision cannot connect; see
+[Upgrading](#upgrading).
+
+The URL to enter is the public origin plus `/mcp`, for example
+`https://your-machine.tail-scale.ts.net/mcp`. The bare origin is not the MCP endpoint, and a
+client that uses it gets `404`. With OAuth on, the origin must be `MCP_PUBLIC_URL` exactly.
+
+claude.ai, Claude Desktop and the mobile apps reach a server only on the standard HTTPS port,
+443. They cannot connect to a URL with another port, such as
+`https://example.com:8443/mcp`. So publish the server on port 443, and leave the port out of the
+URL and out of `MCP_PUBLIC_URL`.
+
+#### claude.ai, Claude Desktop and the mobile apps
+
+1. In claude.ai or Claude Desktop, open **Customize** > **Connectors**, select **+ Add**, then
+   **Add custom connector**. A Free plan allows one custom connector.
+
+   On a Team or Enterprise plan, an owner adds it instead: open **Organization settings** >
+   **Connectors**, select **Add**, then **Custom** > **Web**. On Enterprise, a custom role that
+   includes **Manage access to Libraries** can add it too. Members then find it in
+   **Customize** > **Connectors** and select **Connect**.
+2. Enter a name and the URL, then select **Continue**. Check the detected authentication
+   settings and continue.
+3. Under **Authentication**, with OAuth on, choose **Sign in now** or **Sign in when needed**,
+   not **No sign in**.
+4. Under **OAuth client**, keep **Use Claude's published identity (Recommended)** for the
+   built-in authorization server. Claude then identifies itself with its client metadata
+   document, so the server needs no client ID or secret. Do not choose **Register
+   automatically**: that registers a client through a registration endpoint, and the built-in
+   server deliberately has none, so the sign-in fails.
+
+   For an [external identity provider](#using-an-external-identity-provider), choose by what it
+   supports. Keep the published identity if it accepts client metadata documents. Choose
+   **Register automatically** if it does dynamic client registration and does not accept them.
+   `tsidp` does dynamic client registration when its `allow_dcr` grant allows it.
+   `scripts/test-auth.sh` reports which of the two your provider advertises. Choose **Use your
+   own OAuth client** if it needs a client you register. Enter its client ID, and its secret if
+   it issued one.
+5. Leave **Request headers** empty and select **Add**. To sign in, Claude opens this server's
+   consent page, where you type your passphrase.
+
+The connector belongs to your account, so claude.ai, Claude Desktop and the mobile apps all use
+the same entry. To use it in a chat, select **+** at the lower left of the chat, then
+**Connectors**, and turn it on.
+
+#### Claude Code
+
+If you sign in to Claude Code with your claude.ai account, the connector you added on claude.ai
+already appears in `/mcp`. Do not add it again. It connects from Anthropic's servers and uses
+the sign-in you gave on claude.ai. If `/mcp` does not list it, run `/status` to see which sign-in
+is active.
+
+Otherwise, for example when Claude Code uses an API key, add the server from a terminal on your
+computer:
+
+```bash
+claude mcp add --transport http gaggiuino https://your-machine.tail-scale.ts.net/mcp
+```
+
+Add `--scope user` to use it in every project. Then run `/mcp` in Claude Code, select
+`gaggiuino`, and sign in in the browser window it opens. A server you add this way takes
+precedence over a claude.ai connector with the same URL, and `/mcp` then lists the connector as
+hidden. So keep only one of the two.
+
+Claude Code speaks 2026-07-28 only on its v2 MCP runtime:
+
+- The v2 runtime is the default from Claude Code v2.1.232.
+- In a session that does not fetch feature flags, it is the default only from v2.1.274. That
+  covers sessions on Amazon Bedrock, Claude Platform on AWS, Google Cloud's Agent Platform or
+  Microsoft Foundry, sessions signed in through a Claude apps gateway, and sessions with
+  telemetry or feature-flag fetching turned off, for example with `DISABLE_TELEMETRY`.
+- `MCP_SDK_GENERATION=v1` or `MCP_PROTOCOL_NEGOTIATION=legacy` keeps Claude Code on a 2025
+  revision, whatever its version, so this server refuses it. Unset both.
+- Anthropic can also keep a given server on the earlier revision with a feature flag. While it
+  does that for this server, this server refuses Claude Code.
+
+The rules come from Anthropic's
+[Claude Code MCP documentation](https://code.claude.com/docs/en/mcp#mcp-client-runtimes), under
+"MCP client runtimes". Check it there, because the versions move.
+
+In a cloud session (Claude Code on the web), use the claude.ai connector, as above. The session
+reaches it through Anthropic's cloud and uses the sign-in you gave on claude.ai.
+
+Claude Code on your computer can also use the LAN address, but only with OAuth off; see
+[Local Network Only](#local-network-only).
 
 ## Architecture
 
@@ -475,8 +645,8 @@ the official v2 MCP SDK: every request carries its protocol version and client
 info in `_meta`, there is no `initialize` handshake and no session, and
 `server/discover` is the optional capability probe. A client that still speaks
 a 2025 revision (2025-03-26 through 2025-11-25) gets HTTP 400 with JSON-RPC
-error `-32022`, whose `data.supported` names `2026-07-28`. GET and DELETE
-answer 405.
+error `-32022`, whose `data.supported` names `2026-07-28`; see
+[Upgrading](#upgrading). GET and DELETE answer 405.
 
 Because every request is checked against its `Mcp-Method` and `Mcp-Name`
 headers (a mismatch is HTTP 400, `-32020`), a reverse proxy or tunnel can log,
@@ -484,6 +654,9 @@ meter or block by tool name without parsing the JSON body — for example, block
 `delete_profile` at the edge.
 
 ## Development
+
+Before you open a pull request, read [CONTRIBUTING.md](CONTRIBUTING.md). It
+lists the checks to run and the rules that catch people out.
 
 ```bash
 git clone https://github.com/ljcl/gaggiuino-mcp.git
@@ -494,7 +667,7 @@ bun install          # Install all dependencies
 bun run build        # Build all packages (Turborepo)
 bun run test         # Run all tests
 bun run lint         # Lint all packages
-bun run check        # lint + test + typecheck + build + knip + boundaries + size
+bun run check        # lint + test + typecheck + build + knip + boundaries + size + script tests
 
 # Server
 cd apps/server
@@ -578,6 +751,16 @@ mDNS (`.local` hostnames) may not work inside Docker containers. Use the IP addr
 ### AI tool can't reach the server
 
 Ensure your server is publicly accessible via HTTPS. Tools like Claude Desktop route requests through their own servers, so Tailnet-only access (e.g. `tailscale serve`) won't work - you need a public tunnel (e.g. `tailscale funnel`).
+
+Check that the URL you entered ends in `/mcp`. The bare origin is not the MCP endpoint, and a
+client that uses it gets `404`.
+
+### A client stops connecting after an upgrade
+
+If the log has an `mcp.legacy_refused` record, the client speaks a 2025 MCP revision, and 5.0
+and later refuse it. [Upgrading](#upgrading) shows how to find the record and what to do. If
+the client is Claude Code, check its version and its MCP variables first; see
+[Claude Code](#claude-code).
 
 ### Server starts but can't reach Gaggiuino
 

@@ -25,10 +25,10 @@ function asShotId(value: unknown): string | null {
 }
 
 /**
- * Narrow the host's tool arguments. Returning `null` keeps the app in its
- * "waiting for shot data" state rather than mounting a chart with no shot —
- * which is the honest state only while the host has genuinely not sent
- * arguments yet, hence the coercion above.
+ * Narrow the host's tool arguments. Returning `null` ends the wait with a
+ * notice that the arguments name no shot, rather than mounting a chart with no
+ * shot. That notice is final, so refusing an id the server would accept is a
+ * bug, hence the coercion above.
  */
 export function parseToolArgs(
   args: Record<string, unknown> | undefined,

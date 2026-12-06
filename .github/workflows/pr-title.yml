@@ -95,5 +95,5 @@ jobs:
             echo "Re-keyed tools ($rekeyed); the PR is marked as a breaking change."
             exit 0
           fi
-          echo "::error::This PR changes or removes the advertised entry of: $rekeyed. Every installation's permission grant for those tools is dropped (see AGENTS.md \"The advertised surface is a permission-grant key\"). Mark it breaking: add ! to the title (e.g. fix(deps)!: ...) or a BREAKING CHANGE: line to the body."
+          echo "::error::This PR changes or removes the advertised entry of: $rekeyed. Every installation's permission grant for those tools is dropped (see apps/server/AGENTS.md \"The advertised surface is a permission-grant key\"). Mark it breaking: add ! to the title (e.g. fix(deps)!: ...) or a BREAKING CHANGE: line to the body."
           exit 1

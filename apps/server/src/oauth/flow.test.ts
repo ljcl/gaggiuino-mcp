@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFetchHandler, type FetchHandler } from "../http";
-import { setLogLevel } from "../logging";
+import { LOG_FIELD_MAX_CHARS, setLogLevel } from "../logging";
 import { type SecurityConfig } from "../mcpAuth";
 import {
   delegatedConfig,
@@ -11,6 +11,7 @@ import {
   TEST_PASSPHRASE,
   TEST_RESOURCE,
 } from "./__fixtures__";
+import { MAX_CONSENT_TOKEN_CHARS, MAX_FORM_BYTES } from "./authServer";
 import { type ClientMetadata } from "./clients";
 import { signToken } from "./tokens";
 
@@ -128,6 +129,23 @@ function consentPost(
   });
 }
 
+/** A caller that a proxy names in `x-forwarded-for`. */
+const STRANGER = { "x-forwarded-for": "203.0.113.7" };
+const OWNER_BEHIND_PROXY = { "x-forwarded-for": "198.51.100.20" };
+
+/** Render a fresh consent page and submit it. */
+async function submitConsent(
+  passphrase: string,
+  headers: Record<string, string> = {},
+): Promise<Response> {
+  const page = await handler.fetch(
+    new Request(authorizeUrl(authorizeParams(pkce().challenge))),
+  );
+  return handler.fetch(
+    consentPost(requestTokenFrom(await page.text()), passphrase, headers),
+  );
+}
+
 /**
  * A POST whose body stream fails part-way.
  *
@@ -155,6 +173,26 @@ function tokenPost(body: Record<string, string>): Request {
     headers: { "content-type": "application/x-www-form-urlencoded" },
     method: "POST",
   });
+}
+
+/**
+ * The lines the real logger writes while `run` runs, at warn and above.
+ * Spies on the real sink, so the default `console.error` path stays in the
+ * loop, as the tool-call logging tests do.
+ */
+async function captureLog(run: () => Promise<unknown>): Promise<string[]> {
+  const lines: string[] = [];
+  const spy = vi.spyOn(console, "error").mockImplementation((line) => {
+    lines.push(String(line));
+  });
+  setLogLevel("warn");
+  try {
+    await run();
+  } finally {
+    spy.mockRestore();
+    setLogLevel("silent");
+  }
+  return lines;
 }
 
 /** Run consent to completion and return the authorization code. */
@@ -389,6 +427,55 @@ describe("/oauth/authorize", () => {
     );
     expect(response.status).toBe(200);
   });
+
+  /** A consent page for the hosted client, with the given `state`. */
+  function withState(state: string): Promise<Response> {
+    return handler.fetch(
+      new Request(
+        authorizeUrl({ ...authorizeParams(pkce().challenge), state }),
+      ),
+    );
+  }
+
+  it("refuses a request too large for its consent page to be submitted", async () => {
+    // The consent token is a signed copy of the request, `state` included,
+    // and the POST that carries it back is held to MAX_FORM_BYTES. A 12 KiB
+    // state used to render a page whose every submission was a 413, the
+    // correct passphrase included.
+    const state = "s".repeat(12 * 1024);
+    const response = await withState(state);
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get("Location") ?? "");
+    expect(location.origin + location.pathname).toBe(REDIRECT_URI);
+    expect(location.searchParams.get("error")).toBe("invalid_request");
+    expect(location.searchParams.get("state")).toBe(state);
+  });
+
+  it("renders only consent pages whose form can be submitted", async () => {
+    // Find the longest state the GET accepts, then submit that page with the
+    // right passphrase. If the token bound and the form cap ever disagree,
+    // this is the page that breaks.
+    let accepted = 0;
+    let refused = MAX_FORM_BYTES;
+    while (refused - accepted > 1) {
+      const length = Math.floor((accepted + refused) / 2);
+      const status = (await withState("s".repeat(length))).status;
+      if (status === 200) accepted = length;
+      else refused = length;
+    }
+    expect(accepted).toBeGreaterThan(1024);
+
+    const page = await withState("s".repeat(accepted));
+    const requestToken = requestTokenFrom(await page.text());
+    expect(requestToken.length).toBeLessThanOrEqual(MAX_CONSENT_TOKEN_CHARS);
+    const response = await handler.fetch(
+      consentPost(requestToken, TEST_PASSPHRASE),
+    );
+    expect(response.status).toBe(302);
+    expect(
+      new URL(response.headers.get("Location") ?? "").searchParams.get("code"),
+    ).toBeTruthy();
+  });
 });
 
 describe("consent", () => {
@@ -541,17 +628,13 @@ describe("consent", () => {
     expect(response.status).toBe(400);
   });
 
-  it("stops answering after enough wrong passphrases", async () => {
-    // The default is ten attempts per fifteen minutes. Each one costs ~36 ms of
-    // scrypt, so this bounds the CPU an unauthenticated caller can spend as
-    // much as it bounds the guessing.
+  it("stops answering a caller it can name after enough wrong passphrases", async () => {
+    // The default is ten attempts per fifteen minutes, per caller that
+    // `x-forwarded-for` names. Each one costs scrypt, so this bounds the CPU
+    // such a caller can spend as much as it bounds the guessing.
     const statuses: number[] = [];
     for (let attempt = 0; attempt < 11; attempt += 1) {
-      const page = await handler.fetch(
-        new Request(authorizeUrl(authorizeParams(pkce().challenge))),
-      );
-      const requestToken = requestTokenFrom(await page.text());
-      const response = await handler.fetch(consentPost(requestToken, "wrong"));
+      const response = await submitConsent("wrong", STRANGER);
       statuses.push(response.status);
     }
     // Ten refusals, then the door closes — not one early, which would lock the
@@ -560,33 +643,94 @@ describe("consent", () => {
     expect(statuses[10]).toBe(429);
   });
 
-  it("forgets the failures once a passphrase succeeds", async () => {
-    // A typo must not leave the owner part-way to a lockout.
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const page = await handler.fetch(
-        new Request(authorizeUrl(authorizeParams(pkce().challenge))),
-      );
-      await handler.fetch(
-        consentPost(requestTokenFrom(await page.text()), "wrong"),
-      );
-    }
+  it("lets ten concurrent wrong passphrases from one caller reach scrypt, and no more", async () => {
+    // The check is async. A failure counted after it let every concurrent
+    // request pass the limit first: up to 32 guesses, the queue's size.
     const page = await handler.fetch(
       new Request(authorizeUrl(authorizeParams(pkce().challenge))),
     );
-    const ok = await handler.fetch(
-      consentPost(requestTokenFrom(await page.text()), TEST_PASSPHRASE),
+    const requestToken = requestTokenFrom(await page.text());
+
+    const responses = await Promise.all(
+      Array.from({ length: 14 }, () =>
+        handler.fetch(consentPost(requestToken, "wrong", STRANGER)),
+      ),
     );
+    const statuses = responses.map((response) => response.status).sort();
+
+    expect(statuses).toEqual([
+      ...Array<number>(10).fill(401),
+      ...Array<number>(4).fill(429),
+    ]);
+  });
+
+  it("forgets the failures once a passphrase succeeds", async () => {
+    // A typo must not leave the owner part-way to a lockout. Named by
+    // `x-forwarded-for`, because only a named caller is counted at all.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await submitConsent("wrong", OWNER_BEHIND_PROXY);
+    }
+    const ok = await submitConsent(TEST_PASSPHRASE, OWNER_BEHIND_PROXY);
     expect(ok.status).toBe(302);
 
     for (let attempt = 0; attempt < 9; attempt += 1) {
-      const retry = await handler.fetch(
-        new Request(authorizeUrl(authorizeParams(pkce().challenge))),
-      );
-      const response = await handler.fetch(
-        consentPost(requestTokenFrom(await retry.text()), "wrong"),
-      );
+      const response = await submitConsent("wrong", OWNER_BEHIND_PROXY);
       expect(response.status, `attempt ${attempt}`).toBe(401);
     }
+  });
+
+  it("never refuses the correct passphrase to a caller it cannot name", async () => {
+    // Behind Tailscale Funnel no request carries `x-forwarded-for`, so the
+    // owner and a stranger look the same. Ten wrong passphrases from the
+    // stranger used to fill the one shared bucket, and the owner's correct
+    // passphrase then got a 429 without being checked (#252).
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      const response = await submitConsent("wrong");
+      expect(response.status, `attempt ${attempt}`).toBe(401);
+    }
+    const owner = await submitConsent(TEST_PASSPHRASE);
+    expect(owner.status).toBe(302);
+    const location = new URL(owner.headers.get("Location") ?? "");
+    expect(location.searchParams.get("code")).toBeTruthy();
+  });
+
+  it("keeps a header that says 'unknown' out of the unnamed caller's way", async () => {
+    // The unnamed caller has no key at all, not a sentinel string. If it were
+    // keyed "unknown", a stranger could send that header value, fill the
+    // bucket, and lock the owner out again.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await submitConsent("wrong", { "x-forwarded-for": "unknown" });
+    }
+    expect(
+      (await submitConsent("wrong", { "x-forwarded-for": "unknown" })).status,
+    ).toBe(429);
+    expect((await submitConsent(TEST_PASSPHRASE)).status).toBe(302);
+  });
+
+  it("keeps the event loop free while unnamed callers guess", async () => {
+    // An unnamed caller is never refused, so scrypt runs for every attempt
+    // and the server pays for it. `scryptSync` held the event loop for each
+    // one: 200 wrong passphrases at once stalled /health for seven seconds
+    // (#252). One request token is enough, because it is reusable.
+    const page = await handler.fetch(
+      new Request(authorizeUrl(authorizeParams(pkce().challenge))),
+    );
+    const requestToken = requestTokenFrom(await page.text());
+
+    const attempts = Array.from({ length: 8 }, () =>
+      handler.fetch(consentPost(requestToken, "wrong")),
+    );
+    const startedAt = performance.now();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const timerDelay = performance.now() - startedAt;
+    // Eight checks at ~36 ms each held the loop for about 300 ms.
+    expect(timerDelay).toBeLessThan(100);
+
+    const statuses = await Promise.all(
+      attempts.map(async (attempt) => (await attempt).status),
+    );
+    expect(statuses).toEqual(Array.from({ length: 8 }, () => 401));
+    expect((await submitConsent(TEST_PASSPHRASE)).status).toBe(302);
   });
 
   it("answers a method that is neither GET nor POST with 405", async () => {
@@ -600,6 +744,26 @@ describe("consent", () => {
   it("refuses a body it cannot read rather than rejecting out of the handler", async () => {
     const response = await handler.fetch(brokenBodyRequest("/oauth/authorize"));
     expect(response.status).toBe(400);
+  });
+
+  it("refuses a form over the size cap, and issues no code", async () => {
+    // A real consent body is about 650 bytes. The route is public, so it used
+    // to read whatever arrived, up to Bun's 128 MiB default (#253).
+    const page = await handler.fetch(
+      new Request(authorizeUrl(authorizeParams(pkce().challenge))),
+    );
+    const requestToken = requestTokenFrom(await page.text());
+    let response: Response | undefined;
+    const lines = await captureLog(async () => {
+      response = await handler.fetch(
+        consentPost(requestToken, "x".repeat(MAX_FORM_BYTES)),
+      );
+    });
+    expect(response?.status).toBe(413);
+    expect(response?.headers.get("Location")).toBeNull();
+    expect(lines.map((line) => JSON.parse(line).event)).toContain(
+      "oauth.consent_too_large",
+    );
   });
 });
 
@@ -778,6 +942,41 @@ describe("/oauth/token", () => {
   it("refuses a body it cannot read rather than rejecting out of the handler", async () => {
     const response = await handler.fetch(brokenBodyRequest("/oauth/token"));
     expect(response.status).toBe(400);
+  });
+
+  it("refuses a body over the size cap with an RFC 6749 code", async () => {
+    // A real token body is under 1 KiB. A 100 MiB `client_id` used to be read
+    // whole, and then logged whole (#253).
+    const response = await handler.fetch(
+      tokenPost({
+        client_id: "x".repeat(MAX_FORM_BYTES),
+        grant_type: "authorization_code",
+      }),
+    );
+    expect(response.status).toBe(413);
+    expect((await response.json()) as { error: string }).toMatchObject({
+      error: "invalid_request",
+    });
+  });
+
+  it("keeps a refusal's log line short however long the caller's fields are", async () => {
+    // Under the body cap, so the form is read and the grant refused. Both
+    // fields go into the record, and both are the caller's choice.
+    const lines = await captureLog(() =>
+      handler.fetch(
+        tokenPost({
+          client_id: "x".repeat(10_000),
+          grant_type: "y".repeat(5_000),
+        }),
+      ),
+    );
+    const denied = lines.find((line) => line.includes('"oauth.token_denied"'));
+    expect(denied).toBeDefined();
+    // Two clipped fields and the fixed text of the record.
+    expect(denied?.length).toBeLessThan(3 * LOG_FIELD_MAX_CHARS);
+    const record = JSON.parse(denied ?? "{}") as Record<string, string>;
+    expect(record.clientId).toMatch(/… \(10000 characters\)$/);
+    expect(record.grant).toMatch(/… \(5000 characters\)$/);
   });
 });
 

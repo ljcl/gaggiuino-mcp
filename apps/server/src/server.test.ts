@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { HttpResponse, http } from "msw";
+import { delay, HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
@@ -110,6 +110,11 @@ afterEach(async () => {
 });
 
 describe("tool call logging", () => {
+  // Some tests shorten the client's timeouts. Later tests get the defaults.
+  afterEach(() => {
+    resetClient();
+  });
+
   /**
    * Tool failures come back as `isError` results — right for the model,
    * invisible to the operator unless logged. These capture the real sink, so
@@ -191,6 +196,85 @@ describe("tool call logging", () => {
     expect(String(entry?.reason)).toContain("gaggiuino.local");
   });
 
+  it("logs why an unreachable machine could not be reached, and keeps it from the model", async () => {
+    // The model's text is the same for a timeout, a refused connection and a
+    // name that did not resolve on an IP address. The operator needs to know
+    // which one it was, and how many attempts it took.
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/system/status", async () => {
+        await delay(200);
+        return HttpResponse.json([mockMachineStatus]);
+      }),
+    );
+    resetClient({ initialDelayMs: 1, maxRetries: 2, timeoutMs: 20 });
+    const { records, restore } = captureLogs();
+    let result: ToolCallOutcome;
+    try {
+      result = await call("get_status");
+    } finally {
+      restore();
+    }
+    expect(
+      records.find((record) => record.event === "tool.call"),
+    ).toMatchObject({
+      attempts: 2,
+      outcome: "error",
+      upstreamReason: "no complete response within 20 ms",
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).not.toContain("no complete response");
+  });
+
+  it("logs the network error when a tool answers anyway from the documentation", async () => {
+    // list_profiles and get_profile_info fall back to the bundled
+    // documentation, so the call succeeds. Without the fields, a name that
+    // did not resolve wrote a bare "ok", the same record as a timeout.
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.reject(
+        Object.assign(new TypeError("getaddrinfo ENOTFOUND gaggiuino.local"), {
+          code: "ENOTFOUND",
+        }),
+      ),
+    );
+    resetClient({ initialDelayMs: 1, maxRetries: 2 });
+    const { records, restore } = captureLogs();
+    try {
+      await call("list_profiles");
+      await call("get_profile_info", { profile_id: "zer0" });
+    } finally {
+      restore();
+      vi.restoreAllMocks();
+    }
+    const calls = records.filter((record) => record.event === "tool.call");
+    // The second call comes right after the first was unreachable, so it
+    // makes one attempt, not the whole ladder.
+    expect(calls.map((entry) => entry.attempts)).toEqual([2, 1]);
+    for (const entry of calls) {
+      expect(entry).toMatchObject({
+        outcome: "ok",
+        upstreamReason: "getaddrinfo ENOTFOUND gaggiuino.local",
+      });
+    }
+  });
+
+  it("logs no upstream fields for a failure the machine answered", async () => {
+    mockServer.use(
+      http.get("http://gaggiuino.local/api/shots/404404", () =>
+        HttpResponse.json({ error: "no" }, { status: 404 }),
+      ),
+    );
+    const { records, restore } = captureLogs();
+    try {
+      await call("get_shot_data", { shot_id: "404404" });
+    } finally {
+      restore();
+    }
+    const entry = records.find((record) => record.event === "tool.call");
+    expect(entry).toMatchObject({ outcome: "error" });
+    expect(entry).not.toHaveProperty("upstreamReason");
+    expect(entry).not.toHaveProperty("attempts");
+  });
+
   it("logs an invalid-argument call as an error outcome", async () => {
     const { records, restore } = captureLogs();
     try {
@@ -201,6 +285,28 @@ describe("tool call logging", () => {
     expect(
       records.find((record) => record.event === "tool.call"),
     ).toMatchObject({ outcome: "error", tool: "get_shot_data" });
+  });
+
+  it("logs an unknown tool at warn, as one tool.call record and no tool.error", async () => {
+    // A caller's mistake is not this server's bug, so it must not reach the
+    // error level an operator alerts on. It is still one record, so "every
+    // call is one record" holds for a refused call too.
+    const { records, restore } = captureLogs();
+    try {
+      await client.send("tools/call", { arguments: {}, name: "no_such_tool" });
+    } finally {
+      restore();
+    }
+    expect(records.filter((record) => record.event === "tool.call")).toEqual([
+      expect.objectContaining({
+        client: "test-client",
+        level: "warn",
+        outcome: "unknown_tool",
+        reason: expect.stringContaining("Unknown tool: no_such_tool"),
+        tool: "no_such_tool",
+      }),
+    ]);
+    expect(records.some((record) => record.level === "error")).toBe(false);
   });
 
   it("logs a genuine bug at error level with the stack, and still answers", async () => {
@@ -257,6 +363,34 @@ describe("tool call logging", () => {
     expect(
       records.find((record) => record.event === "tool.error"),
     ).toMatchObject({ reason: "planted string" });
+  });
+
+  it("answers an output that breaks its own schema as a bug, not as -32602", async () => {
+    // The handler ran and returned the wrong shape. That is this server's
+    // mistake, so it must not come back as Invalid Params, which blames the
+    // caller. SDK 2.4's own McpServer answers it the same way.
+    TOOLS_BY_NAME.set("planted_schema_bug", {
+      annotations: { openWorldHint: false, readOnlyHint: true },
+      description: "test-only",
+      handler: async () => ({ structured: { count: "three" }, text: "3" }),
+      inputSchema: z.object({}),
+      name: "planted_schema_bug",
+      outputSchema: z.object({ count: z.number() }),
+      title: "Planted schema bug",
+    });
+    const { records, restore } = captureLogs();
+    try {
+      const result = await call("planted_schema_bug");
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(textOf(result)).toMatch(/^Tool error: .*count/s);
+    } finally {
+      restore();
+      TOOLS_BY_NAME.delete("planted_schema_bug");
+    }
+    const entry = records.find((record) => record.event === "tool.error");
+    expect(entry).toMatchObject({ tool: "planted_schema_bug" });
+    expect(entry?.stack).toEqual(expect.any(String));
   });
 });
 
@@ -582,10 +716,16 @@ describe("CallTool", () => {
     expect(textOf(result)).toContain("could not understand");
   });
 
-  it("returns an isError result for an unknown tool", async () => {
-    const result = await call("no_such_tool");
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("Unknown tool: no_such_tool");
+  it("answers an unknown tool with -32602 naming it, not an isError result", async () => {
+    // The caller's mistake, not a tool that ran and failed. The spec answers
+    // it with Invalid Params, and that is what lets a host tell the two apart.
+    const response = await client.send("tools/call", {
+      arguments: {},
+      name: "no_such_tool",
+    });
+    expect(response.result).toBeUndefined();
+    expect(response.error?.code).toBe(-32602);
+    expect(response.error?.message).toContain("Unknown tool: no_such_tool");
   });
 });
 

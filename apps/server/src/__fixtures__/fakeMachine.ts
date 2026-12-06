@@ -149,9 +149,11 @@ const NOT_FOUND: FakeResponse = {
  * Everything this fake refuses, and why, in the response body.
  *
  * A 501 is the honest status: the endpoint exists on a real machine and is not
- * implemented *here*. The tools that reach it surface the body through
- * `describeUpstreamError`, so the person running the fake reads the reason
- * rather than a bare status.
+ * implemented *here*. The client does not retry a 501, and every write tool
+ * quotes the body: `select_profile` through `describeUpstreamError`'s 501
+ * branch, `upload_profile` and `delete_profile` through their own failure
+ * text. So the person running the fake reads the reason at once, rather than a
+ * bare status after three attempts.
  */
 const NOT_IMPLEMENTED: FakeResponse = {
   body: {

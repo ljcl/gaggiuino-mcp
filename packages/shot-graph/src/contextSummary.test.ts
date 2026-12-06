@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildShotContextSummary } from "./contextSummary";
+import { collapseShot, londiniumShot33 } from "./__fixtures__/chart-data";
+import {
+  buildRenderFailureSummary,
+  buildShotContextSummary,
+} from "./contextSummary";
+import { extractAnnotations, extractCollapses, extractMeta } from "./normalize";
 import { type Annotation, type ShotMeta } from "./types";
 
 const primary: ShotMeta = {
@@ -47,6 +52,19 @@ describe("buildShotContextSummary", () => {
     expect(summary).toContain("Shot #33 (Londinium): 36.2g in 32.4s");
     expect(summary).toContain("peak pressure 9.3 bar");
     expect(summary).toContain("first drip at 7.1s");
+  });
+
+  it("describes a real capture in real units", () => {
+    // The whole path from the wire, so a conversion that drifts shows up in
+    // the sentence the model reads.
+    const summary = buildShotContextSummary({
+      annotations: extractAnnotations(londiniumShot33),
+      hidden: NONE_HIDDEN,
+      primary: extractMeta(londiniumShot33),
+    });
+    expect(summary).toContain(
+      "Shot #33 (Londinium): 37.6g in 29.2s, peak pressure 9.3 bar, first drip at 6.7s",
+    );
   });
 
   it("omits metrics the shot has no annotation for", () => {
@@ -117,6 +135,30 @@ describe("buildShotContextSummary", () => {
     expect(summary).toContain("The user has hidden every series.");
     expect(summary).not.toContain("Hidden by the user");
   });
+
+  it("names each shaded fall in the sentence the tool text uses", () => {
+    // The model has read this sentence in the view_shot_graph text, so the
+    // same words let it match the band on screen to the event.
+    const summary = buildShotContextSummary({
+      annotations: extractAnnotations(collapseShot),
+      collapses: extractCollapses(collapseShot),
+      hidden: NONE_HIDDEN,
+      primary: extractMeta(collapseShot),
+    });
+    expect(summary).toContain(
+      "Shaded on the chart for shot #44: pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar.",
+    );
+  });
+
+  it("says nothing about shading when no fall is drawn", () => {
+    const summary = buildShotContextSummary({
+      annotations,
+      collapses: [],
+      hidden: NONE_HIDDEN,
+      primary,
+    });
+    expect(summary).not.toContain("Shaded");
+  });
 });
 
 /**
@@ -148,6 +190,17 @@ describe("buildShotContextSummary on the pressure-against-flow plot", () => {
     expect(summary).not.toContain("Hidden by the user");
   });
 
+  it("names no shaded fall, because this view draws no bands", () => {
+    const summary = buildShotContextSummary({
+      annotations,
+      collapses: extractCollapses(collapseShot),
+      hidden: new Set(),
+      primary,
+      view: "pressureFlow",
+    });
+    expect(summary).not.toContain("Shaded");
+  });
+
   it("still reports the shot, and the comparison overlaid on it", () => {
     const summary = buildShotContextSummary({
       annotations,
@@ -170,5 +223,29 @@ describe("buildShotContextSummary on the pressure-against-flow plot", () => {
     });
     expect(summary).toContain("Series currently plotted");
     expect(summary).not.toContain("pressure-against-flow");
+  });
+});
+
+describe("buildRenderFailureSummary", () => {
+  const summary = buildRenderFailureSummary(
+    "33",
+    "This view stopped with an error while drawing: x is not a function",
+  );
+
+  it("says no chart is on screen, for the shot the card was drawing", () => {
+    expect(summary).toContain("it failed to draw");
+    expect(summary).toContain("No chart for shot #33 is on screen.");
+  });
+
+  it("gives the error the card shows, word for word", () => {
+    expect(summary).toContain(
+      "The error reads: This view stopped with an error while drawing: x is not a function",
+    );
+  });
+
+  // The chart's own summary lists what is plotted. None of it is true now.
+  it("names no series and no shot figures", () => {
+    expect(summary).not.toContain("Series currently plotted");
+    expect(summary).not.toContain("Shot #33 (");
   });
 });

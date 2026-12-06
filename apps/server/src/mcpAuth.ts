@@ -84,6 +84,38 @@ const MCP_PATH = "/mcp";
  */
 const MIN_SECRET_LENGTH = 32;
 
+/**
+ * How an operator with only Docker makes `MCP_OAUTH_PASSPHRASE_HASH`.
+ *
+ * The Quick Start installs from the published image with no checkout, and the
+ * built-in authorization server refuses to start without this hash. So the
+ * image ships `scripts/hash-passphrase.ts`, and this command runs it there. The
+ * image's entry point is `bun` and its working directory is `/app`, so no shell
+ * is needed.
+ *
+ * `-i` passes stdin through. **Never `-t`.** A TTY merges the prompt and the
+ * echoed passphrase into stdout, so `>> .env` would store the passphrase
+ * itself, which is what the script exists to prevent.
+ *
+ * The refusals below, `.env.example` and `server.json` all quote this string,
+ * and `oauth/passphrase.test.ts` holds them to it. The README repeats it, and
+ * nothing checks that copy.
+ *
+ * It lives here, not in `oauth/passphrase.ts`, on purpose. The script enters
+ * through `passphrase.ts`, which imports this module, so this module runs
+ * first. A module-level read of a `passphrase.ts` binding here throws before
+ * that binding exists, and the script dies before it prompts.
+ */
+export const HASH_PASSPHRASE_IMAGE_COMMAND =
+  "docker run --rm -i ghcr.io/ljcl/gaggiuino-mcp run apps/server/scripts/hash-passphrase.ts";
+
+/**
+ * How to make the passphrase hash, as both refusals below say it. The image
+ * route comes first, because most operators who read these errors installed
+ * from the published image and have no checkout.
+ */
+const HOW_TO_HASH = `\`${HASH_PASSPHRASE_IMAGE_COMMAND} >> .env\` (\`-i\`, never \`-it\`, or the passphrase itself lands in .env), or from a checkout, after \`bun install\`, with \`bun run hash-passphrase\` in apps/server`;
+
 function loadOAuthConfig(
   env: Record<string, string | undefined>,
   externalOptions?: ExternalIssuerOptions,
@@ -158,7 +190,7 @@ function loadOAuthConfig(
   const passphraseHash = env.MCP_OAUTH_PASSPHRASE_HASH?.trim();
   if (!passphraseHash) {
     throw new ConfigError(
-      "MCP_OAUTH_PASSPHRASE_HASH is required when OAuth is enabled — without it the consent page would grant a token to anyone who reaches it. Generate one with `bun run hash-passphrase` in apps/server.",
+      `MCP_OAUTH_PASSPHRASE_HASH is required when OAuth is enabled — without it the consent page would grant a token to anyone who reaches it. Generate one with ${HOW_TO_HASH}.`,
     );
   }
   if (!isWellFormedHash(passphraseHash)) {
@@ -169,7 +201,7 @@ function loadOAuthConfig(
     // literal to its dotenv parser. What arrives here is truncated to
     // `scrypt$16384$8$1`, which looks nothing like what the operator typed.
     throw new ConfigError(
-      'MCP_OAUTH_PASSPHRASE_HASH is not a scrypt hash in the expected `scrypt$N$r$p$salt$hash` form. If it looks right in your .env, check the quoting: the value contains `$` and must be SINGLE-quoted, or docker compose substitutes part of it away (it warns `The "..." variable is not set`). Double quotes do not help. Otherwise generate a fresh one with `bun run hash-passphrase` in apps/server, and paste the whole line — not the passphrase itself.',
+      `MCP_OAUTH_PASSPHRASE_HASH is not a scrypt hash in the expected \`scrypt$N$r$p$salt$hash\` form. If it looks right in your .env, check the quoting: the value contains \`$\` and must be SINGLE-quoted, or docker compose substitutes part of it away (it warns \`The "..." variable is not set\`). Double quotes do not help. Otherwise delete that line and generate a fresh one with ${HOW_TO_HASH}. The variable holds the hash, never the passphrase itself.`,
     );
   }
 
@@ -263,12 +295,17 @@ function checkOrigin(req: Request, allowed: string[]): Response | undefined {
 }
 
 /**
- * The request headers a Streamable HTTP client sends. `mcp-session-id` and
- * `mcp-protocol-version` are the transport's own; `last-event-id` is how a
- * legacy client resumes a dropped SSE stream; `mcp-method` and `mcp-name` are
- * the 2026-07-28 revision's mirrored request-metadata headers, required on
- * every modern POST. Omitting any one of them makes the browser fail the
- * preflight for a request the allowlist was meant to permit.
+ * The request headers a Streamable HTTP client sends. `mcp-protocol-version`,
+ * `mcp-method` and `mcp-name` are the 2026-07-28 revision's mirrored
+ * request-metadata headers, required on every modern POST. Omitting any one of
+ * them makes the browser fail the preflight for a request the allowlist was
+ * meant to permit.
+ *
+ * `mcp-session-id` and `last-event-id` belong to the 2025 revision, and this
+ * server reads neither. They stay on the list for a client that still sends
+ * them. The server ignores a stale session id rather than refusing the request
+ * (`modern.test.ts`), and a preflight that refused the header would turn that
+ * harmless leftover into a dead browser client.
  */
 const ALLOWED_REQUEST_HEADERS = [
   "authorization",
@@ -290,9 +327,13 @@ const PREFLIGHT_MAX_AGE_SECONDS = 600;
  * response the server was perfectly happy to send, so `MCP_ALLOWED_ORIGINS`
  * would allow an origin the client still could not talk to.
  *
- * `mcp-session-id` must be exposed explicitly — it is not a CORS-safelisted
- * response header, and a Streamable HTTP client that cannot read it has no
- * session to continue with.
+ * `WWW-Authenticate` must be exposed explicitly. It is not a CORS-safelisted
+ * response header, so without this the browser hides it from the page's
+ * JavaScript. It carries the 401's pointer to the metadata and the 403's
+ * `insufficient_scope` step-up, and a client that cannot read either cannot
+ * authenticate or ask for the write scope. Nothing else this server sends
+ * needs exposing: `Content-Type` is safelisted. `mcp-session-id` was on this
+ * list until protocol sessions were removed, and no response carries it now.
  *
  * The origin is echoed rather than answered with `*` so the allowlist stays the
  * thing that decides, and `Vary: Origin` keeps a cache from serving one
@@ -308,7 +349,7 @@ export function corsHeaders(
   }
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Expose-Headers": "mcp-session-id",
+    "Access-Control-Expose-Headers": "WWW-Authenticate",
     Vary: "Origin",
   };
 }
@@ -321,6 +362,11 @@ export function corsHeaders(
  * rejects every credentialed cross-origin request before it is ever made. The
  * exemption gives nothing away — a preflight has no body and no side effects,
  * and it is still refused unless the Origin is on the allowlist.
+ *
+ * Only `POST` (and the preflight's own `OPTIONS`) is allowed. `GET` and
+ * `DELETE` were the 2025 stream and session teardown, and `/mcp` answers both
+ * with 405, so a preflight that allowed them would promise a request that
+ * always fails.
  */
 export function handlePreflight(
   req: Request,
@@ -341,7 +387,7 @@ export function handlePreflight(
     headers: {
       ...cors,
       "Access-Control-Allow-Headers": ALLOWED_REQUEST_HEADERS,
-      "Access-Control-Allow-Methods": "DELETE, GET, OPTIONS, POST",
+      "Access-Control-Allow-Methods": "OPTIONS, POST",
       "Access-Control-Max-Age": String(PREFLIGHT_MAX_AGE_SECONDS),
     },
     status: 204,
@@ -375,8 +421,8 @@ export interface AuthGrant {
  * Both halves are always present so the caller never has to narrow a union to
  * reach the grant: past the gate, `grant` is authoritative, and on the way out
  * `refusal` is the response to send. Returning them together is also what lets
- * `http.ts` verify a token once and use the same result for both the gate and
- * the scope check, rather than verifying it twice.
+ * `checkRequest` verify a token once and give the same result to the scope
+ * check, rather than verifying it twice.
  */
 export interface AuthOutcome {
   grant: AuthGrant;
@@ -399,10 +445,10 @@ const FULL_GRANT: readonly string[] = ALL_SCOPES;
 /**
  * Authenticate a request. Never throws; an unusable credential is a refusal.
  *
- * There is one credential: OAuth. A request-header secret cannot serve here
- * because a connector is added at the account level and that dialog offers an
- * OAuth client id and secret and no request-header field — a token that cannot
- * leave the client would leave the write tools permanently refused.
+ * There is one credential: OAuth. The shared secret went in 2.0.0, when the
+ * personal-plan connector dialog had no request-header field, so no Claude
+ * connector could send it. The dialog has one now, and #278 tracks accepting a
+ * bearer token from it.
  */
 export async function authenticate(
   req: Request,
@@ -466,30 +512,68 @@ export async function authenticate(
 }
 
 /**
- * Returns the rejection to send, or `undefined` to let the request through.
+ * Why the gate refused a request. For the operator's log only, like
+ * `AuthOutcome.reason`.
  *
- * Origin and Host are checked before the credential so that an unauthenticated
- * cross-origin probe cannot use the difference between 401 and 403 to discover
- * whether authentication is configured at all.
+ * `origin-not-allowed` and `host-not-allowed` come from the two checks that run
+ * before any credential is read. The others are `authenticate`'s reasons.
+ */
+export type RefusalReason =
+  | "origin-not-allowed"
+  | "host-not-allowed"
+  | NonNullable<AuthOutcome["reason"]>;
+
+/**
+ * What the whole gate decided. The same shape as `AuthOutcome`, so `grant` is
+ * always present and `refusal` is the response to send. `reason` is set
+ * whenever `refusal` is.
+ */
+export interface GateOutcome extends Omit<AuthOutcome, "reason"> {
+  reason?: RefusalReason;
+}
+
+/** A refusal from a check that ran before any credential was read. */
+function refusedBeforeAuth(
+  config: SecurityConfig,
+  refusal: Response,
+  reason: RefusalReason,
+): GateOutcome {
+  return {
+    grant: { mode: config.oauth ? "oauth" : "none", scopes: [] },
+    reason,
+    refusal,
+  };
+}
+
+/**
+ * The whole `/mcp` gate, in its one correct order: Origin, then Host, then the
+ * credential.
  *
- * `auth` is a parameter so a caller that already authenticated the request can
- * pass the result in rather than have it recomputed; omitting it does the work
- * here, which is what every test and every non-`/mcp` caller wants.
+ * Origin and Host come first so that an unauthenticated cross-origin probe
+ * cannot use the difference between 401 and 403 to learn whether
+ * authentication is configured at all.
  *
- * When omitted, authentication runs only after Origin and Host pass: verifying
- * a token against an external issuer can mean a JWKS fetch, and a cross-origin
- * probe should never be able to make this server call out to its IdP.
+ * Authentication runs only after both pass. Verifying a token against an
+ * external issuer can mean a discovery or JWKS fetch, and a cross-origin probe
+ * must never be able to make this server call out to its IdP. That is why this
+ * function owns the order and takes no precomputed result: when `http.ts`
+ * authenticated first and passed the result in, every refused probe still paid
+ * for verification (#176).
+ *
+ * It returns the grant as well as the refusal, so the caller verifies a token
+ * once and gives the same grant to the scope check.
  */
 export async function checkRequest(
   req: Request,
   config: SecurityConfig,
-  auth?: AuthOutcome,
-): Promise<Response | undefined> {
-  return (
-    checkOrigin(req, config.allowedOrigins) ??
-    checkHost(req, config.allowedHosts) ??
-    (auth ?? (await authenticate(req, config))).refusal
-  );
+): Promise<GateOutcome> {
+  const badOrigin = checkOrigin(req, config.allowedOrigins);
+  if (badOrigin) {
+    return refusedBeforeAuth(config, badOrigin, "origin-not-allowed");
+  }
+  const badHost = checkHost(req, config.allowedHosts);
+  if (badHost) return refusedBeforeAuth(config, badHost, "host-not-allowed");
+  return authenticate(req, config);
 }
 
 export interface SecurityReport {
@@ -526,11 +610,17 @@ export function describeSecurity(config: SecurityConfig): SecurityReport[] {
       level: "info",
     });
   } else {
+    // Say what an open endpoint allows, no more and no less. The read tools
+    // all answer. The write tools refuse every call (`writeToolDisabled`), so
+    // "anyone can control the machine" was an overstatement. Nothing before
+    // "Enable OAuth" names a credential, so a new way to authenticate changes
+    // only the advice from there on. `mcpAuth.test.ts` checks that the list
+    // here is exactly the tools the scope gate protects.
     reports.push({
       event: "security.unauthenticated",
       fields: {
         message:
-          "WARNING: /mcp is unauthenticated — anyone who can reach this port can control the machine. Enable OAuth before exposing it beyond your LAN (Tailscale Funnel, cloudflared, ngrok): set MCP_PUBLIC_URL, MCP_OAUTH_SECRET and MCP_OAUTH_PASSPHRASE_HASH. This is the only way to authenticate; the shared secret MCP_AUTH_TOKEN was removed in 2.0.0 because no Claude connector could present it.",
+          "WARNING: /mcp is unauthenticated. Anyone who can reach this port can call every read tool: the machine's live status, shot history, profiles, settings (secret values hidden), service log and dial-in guidance. The tools that change the machine (select_profile, upload_profile, delete_profile) refuse every call while /mcp is open. Enable OAuth before you expose the port beyond your LAN (Tailscale Funnel, cloudflared, ngrok): set MCP_PUBLIC_URL, MCP_OAUTH_SECRET and MCP_OAUTH_PASSPHRASE_HASH. This is the only way to authenticate; the shared secret MCP_AUTH_TOKEN was removed in 2.0.0 because no Claude connector could present it.",
         mode: "none",
       },
       level: "warn",

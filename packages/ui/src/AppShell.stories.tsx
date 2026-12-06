@@ -1,5 +1,5 @@
 import { type Meta, type StoryObj } from "@storybook/react";
-import { fn } from "storybook/test";
+import { expect, fn, within } from "storybook/test";
 import { AppShell } from "./AppShell";
 import { ErrorState } from "./ErrorState";
 import { DownloadIcon, ExpandIcon } from "./icons";
@@ -70,7 +70,10 @@ export const WithActions: Story = {
   },
 };
 
-/** Touch-sized toolbar buttons on the narrow layout. */
+/**
+ * Touch-sized toolbar buttons on the narrow layout. Each one clears the 44 px
+ * touch-target guideline in the toolbar row, not only on its own.
+ */
 export const MobileWithActions: Story = {
   args: {
     actions: (
@@ -87,6 +90,16 @@ export const MobileWithActions: Story = {
     mode: "mobile",
   },
   globals: { viewport: { value: "claudeIosCard" } },
+  play: async ({ canvasElement }) => {
+    const buttons = within(canvasElement).getAllByRole("button");
+    await expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      const box = button.getBoundingClientRect();
+      const name = button.getAttribute("aria-label");
+      await expect(box.width, `${name} width`).toBeGreaterThanOrEqual(44);
+      await expect(box.height, `${name} height`).toBeGreaterThanOrEqual(44);
+    }
+  },
 };
 
 /** iPhone-style insets: the card's padding grows to clear device chrome. */
@@ -117,14 +130,14 @@ export const Loading: Story = {
 };
 
 /**
- * The failure composition `main.tsx` actually mounts: the shell, holding an
- * `ErrorState` carrying the server's own diagnostic.
+ * The failure composition `ShotGraphApp` actually renders: the shell, holding
+ * an `ErrorState` carrying the server's own diagnostic.
  */
 export const WithError: Story = {
   args: {
     children: (
       <ErrorState
-        message="Could not reach the Gaggiuino machine at http://gaggiuino.local. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected."
+        message="Could not reach the Gaggiuino machine at http://192.168.1.100. The machine may be powered off, asleep, or unreachable on the network. Ask the user to check that it is turned on and connected."
         onRetry={fn()}
         title="Couldn't load this shot"
       />
@@ -139,6 +152,7 @@ export const MobileWithError: Story = {
     children: (
       <ErrorState
         message="No shot with id '1706547890' exists on the machine. Gaggiuino keeps only a limited shot history, so older ids expire."
+        mode="mobile"
         onRetry={fn()}
         title="Couldn't load this shot"
       />

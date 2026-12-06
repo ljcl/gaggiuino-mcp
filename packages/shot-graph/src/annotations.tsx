@@ -1,5 +1,6 @@
 import { ReferenceDot, ReferenceLine } from "recharts";
 import { COMPARISON_OPACITY, TARGET_DASH } from "./constants";
+import { type DrawnMarkers } from "./markers";
 import { type Annotation } from "./types";
 
 /*
@@ -17,8 +18,8 @@ interface AnnotationPair {
 
 /** Resolves annotations into paired (connected) and unpaired (standalone) groups */
 function pairAnnotations(
-  primary?: Annotation[],
-  comparison?: Annotation[],
+  primary: readonly Annotation[],
+  comparison: readonly Annotation[],
 ): {
   pairs: AnnotationPair[];
   unpairedPrimary: Annotation[];
@@ -28,12 +29,11 @@ function pairAnnotations(
   const matchedCmp = new Set<number>();
 
   const unpairedPrimary: Annotation[] = [];
-  const cmpList = comparison ?? [];
-  for (const p of primary ?? []) {
-    const cmpIdx = cmpList.findIndex(
+  for (const p of primary) {
+    const cmpIdx = comparison.findIndex(
       (c, i) => c.metric === p.metric && !matchedCmp.has(i),
     );
-    const match = cmpIdx >= 0 ? cmpList[cmpIdx] : undefined;
+    const match = cmpIdx >= 0 ? comparison[cmpIdx] : undefined;
     if (match) {
       matchedCmp.add(cmpIdx);
       pairs.push({ primary: p, comparison: match });
@@ -41,9 +41,7 @@ function pairAnnotations(
       unpairedPrimary.push(p);
     }
   }
-  const unpairedComparison = (comparison ?? []).filter(
-    (_, i) => !matchedCmp.has(i),
-  );
+  const unpairedComparison = comparison.filter((_, i) => !matchedCmp.has(i));
   return { pairs, unpairedPrimary, unpairedComparison };
 }
 
@@ -67,33 +65,32 @@ function annotationLabelPosition(
   return defaultPos;
 }
 
-/** Builds the annotation JSX elements: connectors for pairs, standalone dots otherwise */
+/**
+ * Builds the annotation JSX elements: connectors for pairs, standalone dots
+ * otherwise.
+ *
+ * It draws every marker it is given. `drawnMarkers` decides which those are,
+ * and the chart's description names the same lists. A connector needs both of
+ * its dots, so it is drawn only when both markers are.
+ */
 export function renderAnnotations({
-  annotations,
-  comparisonAnnotations,
-  show,
+  markers,
   primaryFont,
   comparisonFont,
 }: {
-  annotations?: Annotation[];
-  comparisonAnnotations?: Annotation[];
-  show: (key: string) => boolean;
+  markers: DrawnMarkers;
   primaryFont: number;
   comparisonFont: number;
 }) {
   const { pairs, unpairedPrimary, unpairedComparison } = pairAnnotations(
-    annotations,
-    comparisonAnnotations,
+    markers.primary,
+    markers.comparison,
   );
 
   const elements: React.ReactNode[] = [];
 
   // Connector lines between paired annotations (via ReferenceLine segment)
   for (const { primary, comparison } of pairs) {
-    const primaryKey = primary.yAxisId === "right" ? "shotWeight" : "pressure";
-    const cmpKey =
-      primary.yAxisId === "right" ? "shotWeightCmp" : "pressureCmp";
-    if (!show(primaryKey) || !show(cmpKey)) continue;
     elements.push(
       <ReferenceLine
         key={`conn-${primary.metric}`}
@@ -112,8 +109,6 @@ export function renderAnnotations({
 
   // Paired primary dots (filled, label on primary side)
   for (const { primary } of pairs) {
-    const visibleKey = primary.yAxisId === "right" ? "shotWeight" : "pressure";
-    if (!show(visibleKey)) continue;
     elements.push(
       <ReferenceDot
         key={`paired-${primary.metric}`}
@@ -137,10 +132,7 @@ export function renderAnnotations({
   }
 
   // Paired comparison dots (open, label on opposite side)
-  for (const { primary, comparison } of pairs) {
-    const visibleKey =
-      primary.yAxisId === "right" ? "shotWeightCmp" : "pressureCmp";
-    if (!show(visibleKey)) continue;
+  for (const { comparison } of pairs) {
     elements.push(
       <ReferenceDot
         key={`paired-cmp-${comparison.metric}`}
@@ -166,8 +158,6 @@ export function renderAnnotations({
 
   // Unpaired primary dots
   for (const a of unpairedPrimary) {
-    const visibleKey = a.yAxisId === "right" ? "shotWeight" : "pressure";
-    if (!show(visibleKey)) continue;
     elements.push(
       <ReferenceDot
         key={a.metric}
@@ -192,8 +182,6 @@ export function renderAnnotations({
 
   // Unpaired comparison dots
   for (const a of unpairedComparison) {
-    const visibleKey = a.yAxisId === "right" ? "shotWeightCmp" : "pressureCmp";
-    if (!show(visibleKey)) continue;
     elements.push(
       <ReferenceDot
         key={`cmp-${a.metric}`}

@@ -2,11 +2,11 @@ import {
   createMcpHandler,
   isLegacyRequest,
 } from "@modelcontextprotocol/server";
+import { readRequestText } from "./boundedBody";
 import { buildHealth } from "./health";
 import { logger } from "./logging";
 import {
   type AuthGrant,
-  authenticate,
   checkRequest,
   corsHeaders,
   handlePreflight,
@@ -39,6 +39,35 @@ import { createServer } from "./server";
  * liked, past a proxy rule that keys on that header.
  */
 
+/**
+ * The largest body `/mcp` reads.
+ *
+ * A larger one gets 413 with `-32000`, the code and the wording the SDK uses
+ * for the same refusal, and an `mcp.body_too_large` log record. The OAuth
+ * routes hold their bodies to the much smaller `MAX_FORM_BYTES`.
+ *
+ * The largest real request is an `upload_profile` call, which carries a whole
+ * profile definition. The input schema allows at most twenty phases and names
+ * of sixty-four characters. `http.test.ts` builds the largest such call, with
+ * every field set, and it is about 26 KiB pretty-printed. One MiB leaves room
+ * for a client that sends large capabilities in its envelope.
+ */
+export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+
+/**
+ * The largest body Bun accepts on any route. `index.ts` gives it to
+ * `Bun.serve` as `maxRequestBodySize`. Bun's default is 128 MiB (#253).
+ *
+ * Twice `MAX_REQUEST_BODY_BYTES`, never equal to it. Bun answers a body over
+ * its own limit with a bare 413: no JSON-RPC error, no log record, and before
+ * the gate. At the same value as the `/mcp` cap, that was the answer every
+ * oversized `/mcp` body got, and the handler's logged refusal never ran. Above
+ * it, a body up to twice the cap reaches the handler, and the handler reads at
+ * most the cap of any body, chunked ones included. Bun answers first only for
+ * a body that declares more than this.
+ */
+export const BUN_BODY_LIMIT_BYTES = 2 * MAX_REQUEST_BODY_BYTES;
+
 export interface FetchHandlerOptions {
   /** Test seam for CIMD resolution, so no test reaches claude.ai. */
   resolveClient?: OAuthRouterOptions["resolve"];
@@ -47,7 +76,14 @@ export interface FetchHandlerOptions {
 
 export interface FetchHandler {
   fetch(req: Request): Promise<Response>;
-  /** Abort in-flight exchanges. Called on SIGTERM/SIGINT after the port stops. */
+  /**
+   * Stop. Called on SIGTERM and SIGINT, after the port stops accepting. Reads
+   * still waiting on the machine abort at once, and each call answers that the
+   * server is stopping. A write already sent finishes, because aborting it
+   * would leave nobody able to say whether the machine acted on it. The SDK
+   * handler closes only when every `/mcp` exchange has its response, because
+   * closing it ends the exchanges still open.
+   */
   shutdown(): Promise<void>;
 }
 
@@ -109,7 +145,16 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
       })
     : undefined;
 
-  const mcp = createMcpHandler(() => createServer(), {
+  // Aborted by `shutdown`. Every tool call's reads take it, through the
+  // server's `tools/call` handler.
+  const stopping = new AbortController();
+  // `/mcp` exchanges that have no response yet, so `shutdown` can let them
+  // finish before it closes the handler under them.
+  const exchanges = new Set<Promise<Response>>();
+
+  const serve = () => createServer({ stopping: stopping.signal });
+
+  const mcp = createMcpHandler(serve, {
     legacy: "reject",
     // Reporting only — the SDK has already shaped the response by the time
     // this fires, so a throw here could not change what the client sees. A
@@ -123,10 +168,9 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
   /**
    * Refuse a write the caller's token is not scoped for, as an HTTP status.
    *
-   * Returns `undefined` when there is nothing to refuse, which covers the two
-   * modes that hold every scope: an unauthenticated LAN server (where
-   * `writeToolDisabled` gives the honest tool-level explanation instead) and the
-   * legacy shared secret.
+   * Returns `undefined` when there is nothing to refuse. That covers the one
+   * mode that holds every scope: an unauthenticated LAN server, where
+   * `writeToolDisabled` gives the honest tool-level explanation instead.
    */
   function checkScopes(body: unknown, grant: AuthGrant): Response | undefined {
     if (grant.scopes.includes(SCOPE_WRITE)) return undefined;
@@ -169,10 +213,23 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
 
     // Parsed here, once, for three readers: the parse-error answer (unguarded,
     // a malformed body rejected out of the fetch handler), the scope gate, and
-    // the SDK via `parsedBody` so the body is never read twice.
+    // the SDK via `parsedBody` so the body is never read twice. Read with a
+    // byte cap, not `req.json()`, which reads whatever arrives.
     let body: unknown;
     try {
-      body = await req.json();
+      const read = await readRequestText(req, MAX_REQUEST_BODY_BYTES);
+      if (!read.ok) {
+        logger.warn("mcp.body_too_large", {
+          bytes: read.bytes,
+          limit: MAX_REQUEST_BODY_BYTES,
+        });
+        return jsonRpcError(
+          413,
+          -32000,
+          `Payload Too Large: Request body must not exceed ${MAX_REQUEST_BODY_BYTES} bytes`,
+        );
+      }
+      body = JSON.parse(read.text);
     } catch {
       return jsonRpcError(400, -32700, "Parse error: body is not valid JSON");
     }
@@ -213,45 +270,61 @@ export function createFetchHandler(options: FetchHandlerOptions): FetchHandler {
         const preflight = handlePreflight(req, options.security);
         if (preflight) return preflight;
 
-        // Authenticated once, here, and the result is used for both the gate
-        // and the scope check below — rather than verifying the same token
-        // twice on every call.
-        const auth = await authenticate(req, options.security);
-        const rejection = await checkRequest(req, options.security, auth);
-        if (rejection) {
+        // Every answer below carries these, refusals included. A browser
+        // discards a response that has no `Access-Control-Allow-Origin`, and a
+        // 401 the client cannot read is a challenge it cannot answer. They are
+        // empty for an origin off the allowlist, so an Origin refusal stays
+        // unreadable to the page that sent it.
+        const cors = corsHeaders(req, options.security);
+
+        // One call runs the whole gate in order: Origin, Host, then the token.
+        // A request refused on Origin or Host is therefore never verified, so
+        // a cross-origin probe cannot make this server call its IdP. The gate
+        // also returns the grant, and the scope check reuses it rather than
+        // verifying the same token twice.
+        const gate = await checkRequest(req, options.security);
+        if (gate.refusal) {
           // A silent rejection makes the two failures an operator actually
           // hits — a host whose Origin is not on the allowlist, and a token
           // that does not match — indistinguishable from the server being
-          // unreachable. The status carries which one it was; 403 is Origin or
-          // Host, 401 is the token.
+          // unreachable.
           logger.warn("security.rejected", {
             // Whether a credential was presented at all, which is the one fact
             // that separates "the client never sent the token" from "the token
             // it sent was wrong". There is an open upstream report of Claude
             // completing authorization and then never sending the bearer
             // (anthropics/claude-ai-mcp#540) that nobody could evidence; if it
-            // ever bites this server, this field is the evidence.
+            // ever bites this server, this field is the evidence. On an
+            // Origin or Host refusal it records presence only: the token was
+            // never read.
             hasAuthorization: req.headers.get("authorization") !== null,
             method: req.method,
             origin: req.headers.get("origin") ?? undefined,
-            // The specific verification failure, which is deliberately not in
-            // the response body — see `AuthOutcome.reason`.
-            reason: auth.reason,
-            status: rejection.status,
+            // Which check refused: `origin-not-allowed`, `host-not-allowed`,
+            // or the specific token failure. Deliberately not in the response
+            // body — see `AuthOutcome.reason`.
+            reason: gate.reason,
+            status: gate.refusal.status,
           });
-          return rejection;
+          return withCors(gate.refusal, cors);
         }
 
-        return withCors(
-          await handleMcp(req, auth.grant),
-          corsHeaders(req, options.security),
-        );
+        const exchange = handleMcp(req, gate.grant);
+        exchanges.add(exchange);
+        try {
+          return withCors(await exchange, cors);
+        } finally {
+          exchanges.delete(exchange);
+        }
       }
 
       return new Response("Not found", { status: 404 });
     },
 
     async shutdown() {
+      stopping.abort(new Error("this server is stopping"));
+      // Settled, not resolved: an exchange that fails is still finished.
+      await Promise.allSettled(exchanges);
       await mcp.close();
     },
   };

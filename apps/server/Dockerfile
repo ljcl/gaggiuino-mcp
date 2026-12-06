@@ -40,7 +40,9 @@ RUN turbo run build --filter=@gaggiuino/server^...
 #    still lists shot-graph, ui, design-system and vite-config, and a plain
 #    `--production` install brings in every one of their `dependencies` —
 #    React, recharts, the v1 MCP SDK, Vite, esbuild — none of which the server
-#    loads: it reaches shot-graph only to resolve the prebuilt dist/app.html.
+#    loads: it reaches shot-graph only for the prebuilt dist/app.html and for
+#    four src/ files (scaling, firstDrip, pairing, collapse), which import
+#    nothing outside the four.
 #    That was ~180 packages where the server needs four, and every scanner
 #    run against the image flagged CVEs in code that never executes.
 #
@@ -49,7 +51,9 @@ RUN turbo run build --filter=@gaggiuino/server^...
 #    re-resolves the lockfile against the existing pins without running
 #    anything, and the production install then sees only the server's deps.
 #    The workspace link to @gaggiuino/shot-graph survives, which is what the
-#    runtime `require.resolve("@gaggiuino/shot-graph/app.html")` needs.
+#    runtime `require.resolve("@gaggiuino/shot-graph/app.html")` and the
+#    `@gaggiuino/shot-graph/scaling`, `/firstDrip`, `/pairing` and `/collapse`
+#    imports need.
 FROM base AS prod-deps
 COPY --from=pruner /app/out/json/ ./
 COPY --from=pruner /app/out/bun.lock ./bun.lock
@@ -81,8 +85,21 @@ LABEL io.modelcontextprotocol.server.name="io.github.ljcl/gaggiuino-mcp"
 # start. World-readable is all 65534 needs, and it is COPY's default.
 COPY --from=prod-deps /app ./
 COPY --from=builder  /app/apps/server/src ./apps/server/src
-COPY --from=builder  /app/apps/server/scripts ./apps/server/scripts
+# One file from scripts/, not the folder. The rest are dev-time generators that
+# write into src/, which is root-owned here. This one is the README's way to
+# make MCP_OAUTH_PASSPHRASE_HASH with no checkout, run with the image's own
+# bun; scripts/image-smoke.sh fails the build if it stops working.
+COPY --from=builder  /app/apps/server/scripts/hash-passphrase.ts ./apps/server/scripts/hash-passphrase.ts
 COPY --from=builder  /app/packages/shot-graph/dist ./packages/shot-graph/dist
+# The code the server shares with the chart: the x10 wire scaling, the
+# first-drip rule, target pairing and the pressure-collapse detector. Four
+# files: scaling.ts imports nothing, firstDrip.ts and pairing.ts import only
+# scaling.ts, and collapse.ts imports only pairing.ts. The rest of the
+# package's src/ is the app's React code.
+COPY --from=builder  /app/packages/shot-graph/src/scaling.ts ./packages/shot-graph/src/scaling.ts
+COPY --from=builder  /app/packages/shot-graph/src/firstDrip.ts ./packages/shot-graph/src/firstDrip.ts
+COPY --from=builder  /app/packages/shot-graph/src/pairing.ts ./packages/shot-graph/src/pairing.ts
+COPY --from=builder  /app/packages/shot-graph/src/collapse.ts ./packages/shot-graph/src/collapse.ts
 
 USER 65534:65534
 ENV NODE_ENV=production

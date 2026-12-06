@@ -6,9 +6,10 @@
  *
  * This is a *look at it* tool, not a gate. There is deliberately no baseline
  * comparison (see the "no pixel-level visual-regression gate" note in
- * AGENTS.md): its job is to put a rendered view in front of a human or an
- * agent so the judgement calls a DOM assertion cannot make — an axis that
- * misleads, a clipped label, a chart that says the wrong thing — get made.
+ * .claude/rules/storybook.md): its job is to put a rendered view in front of a
+ * human or an agent so the judgement calls a DOM assertion cannot make — an
+ * axis that misleads, a clipped label, a chart that says the wrong thing — get
+ * made.
  *
  *   bun run shots --list
  *   bun run shots shot-graph-shotgraph--single-shot
@@ -22,97 +23,17 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { resolveChromiumExecutablePath } from "./playwright-chromium";
+import {
+  type Options,
+  parseArgs,
+  repoRoot,
+  USAGE,
+  UsageError,
+} from "./story-shots-args";
 
-const repoRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const staticDir = path.join(repoRoot, "apps/storybook/storybook-static");
-
-interface Options {
-  storyIds: string[];
-  width: number;
-  height: number;
-  outDir: string;
-  /** Existing Storybook origin to shoot against; omitted = static build. */
-  url?: string;
-  /** Extra Storybook globals, e.g. "hostTheme:claude". */
-  globals: string[];
-  /** CSS selector to hover before the shot (chart tooltips, hover states). */
-  hover?: string;
-  /** Where in the hovered element to point, as {x,y} fractions of its box. */
-  hoverAt: { x: number; y: number };
-  /** Settle time after load, for chart mount + ResponsiveContainer resize. */
-  waitMs: number;
-  list: boolean;
-  rebuild: boolean;
-}
-
-function parseArgs(argv: string[]): Options {
-  const options: Options = {
-    storyIds: [],
-    width: 900,
-    height: 800,
-    outDir: path.join(repoRoot, "story-shots"),
-    globals: [],
-    hoverAt: { x: 0.5, y: 0.5 },
-    waitMs: 1200,
-    list: false,
-    rebuild: false,
-  };
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]!;
-    const next = () => {
-      const value = argv[i + 1];
-      if (value === undefined) throw new Error(`${arg} needs a value`);
-      i += 1;
-      return value;
-    };
-    switch (arg) {
-      case "--list":
-        options.list = true;
-        break;
-      case "--width":
-        options.width = Number(next());
-        break;
-      case "--height":
-        options.height = Number(next());
-        break;
-      case "--out":
-        options.outDir = path.resolve(repoRoot, next());
-        break;
-      case "--url":
-        options.url = next().replace(/\/$/, "");
-        break;
-      case "--dark":
-        options.globals.push("backgrounds.value:dark");
-        break;
-      case "--globals":
-        options.globals.push(next());
-        break;
-      case "--hover":
-        options.hover = next();
-        break;
-      case "--hover-at": {
-        const [x, y] = next().split(",").map(Number);
-        options.hoverAt = { x: x ?? 0.5, y: y ?? 0.5 };
-        break;
-      }
-      case "--wait":
-        options.waitMs = Number(next());
-        break;
-      case "--rebuild":
-        options.rebuild = true;
-        break;
-      default:
-        if (arg.startsWith("--")) throw new Error(`Unknown flag: ${arg}`);
-        options.storyIds.push(arg);
-    }
-  }
-
-  return options;
-}
 
 /** Build the static Storybook unless one is already there (or --rebuild). */
 function ensureStaticBuild(rebuild: boolean): void {
@@ -165,12 +86,27 @@ async function fetchStoryIds(origin: string): Promise<string[]> {
     .map((entry) => `${entry.id}\t${entry.title} › ${entry.name}`);
 }
 
-async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2));
+/** The options, or `undefined` after printing why there are none. Nothing is
+ *  built or launched before this returns, so a typo costs no Storybook build. */
+function readOptions(argv: string[]): Options | undefined {
+  let options: Options;
+  try {
+    options = parseArgs(argv);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    console.error(`${error.message}\n${USAGE}`);
+    return undefined;
+  }
   if (!options.list && options.storyIds.length === 0) {
-    console.error(
-      "Usage: bun run shots [--list] [--width N] [--height N] [--dark] [--hover SELECTOR] [--url ORIGIN] <story-id>…",
-    );
+    console.error(USAGE);
+    return undefined;
+  }
+  return options;
+}
+
+async function main(): Promise<void> {
+  const options = readOptions(process.argv.slice(2));
+  if (!options) {
     process.exitCode = 1;
     return;
   }

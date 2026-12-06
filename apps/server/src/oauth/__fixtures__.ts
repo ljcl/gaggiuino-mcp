@@ -1,3 +1,4 @@
+import { loadSecurityConfig, type SecurityConfig } from "../mcpAuth";
 import { type ExternalIssuer } from "./externalIssuer";
 import { type AuthServerConfig, type DelegatedOAuthConfig } from "./metadata";
 
@@ -63,4 +64,33 @@ export function delegatedConfig(
     publicOrigin: TEST_ISSUER,
     resource: TEST_RESOURCE,
   };
+}
+
+/**
+ * A well-formed RS256 token, so verification gets past decoding to the key
+ * lookup — the step that fetches discovery and the JWKS.
+ */
+export const TEST_RS256_TOKEN = `${Buffer.from(
+  JSON.stringify({ alg: "RS256", kid: "k1", typ: "JWT" }),
+).toString("base64url")}.e30.c2ln`;
+
+/**
+ * A delegated `SecurityConfig` with empty allowlists, whose issuer records
+ * every fetch in `fetched` and reaches none. A test that counts the fetches
+ * can then show a request never made this server call its IdP.
+ */
+export function delegatedSecurity(
+  fetched: string[],
+  overrides: Partial<SecurityConfig> = {},
+): SecurityConfig {
+  const { oauth } = loadSecurityConfig(
+    { MCP_OAUTH_ISSUER: TEST_EXTERNAL_ISSUER, MCP_PUBLIC_URL: TEST_ISSUER },
+    {
+      fetchImpl: ((url: string) => {
+        fetched.push(String(url));
+        return Promise.reject(new Error("unreachable"));
+      }) as unknown as typeof fetch,
+    },
+  );
+  return { allowedHosts: [], allowedOrigins: [], ...overrides, oauth };
 }

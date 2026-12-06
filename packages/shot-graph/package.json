@@ -6,8 +6,13 @@
   "exports": {
     "./global.css": "./src/global.css",
     "./app.html": "./dist/app.html",
+    "./collapse": "./src/collapse.ts",
+    "./firstDrip": "./src/firstDrip.ts",
     "./fixtures": "./src/__fixtures__/chart-data.ts",
-    "./phases": "./src/phases.ts"
+    "./normalize": "./src/normalize.ts",
+    "./pairing": "./src/pairing.ts",
+    "./phases": "./src/phases.ts",
+    "./scaling": "./src/scaling.ts"
   },
   "scripts": {
     "build": "INPUT=app.html vite build",
@@ -17,7 +22,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "1.7.5",
-    "@modelcontextprotocol/sdk": "1.31.0",
+    "@modelcontextprotocol/sdk": "1.32.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "recharts": "3.10.1",
@@ -27,12 +32,12 @@
   "devDependencies": {
     "@gaggiuino/tsconfig": "workspace:*",
     "@gaggiuino/vite-config": "workspace:*",
-    "@storybook/react": "10.6.0",
+    "@storybook/react": "10.6.2",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
-    "storybook": "10.6.0",
+    "storybook": "10.6.2",
     "typescript": "7.0.2",
     "vite": "8.3.3",
-    "vitest": "5.0.2"
+    "vitest": "5.0.5"
   }
 }

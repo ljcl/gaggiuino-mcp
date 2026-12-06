@@ -1,5 +1,7 @@
 import { webcrypto } from "node:crypto";
-import { beforeAll, describe, expect, it } from "vitest";
+import { gzipSync } from "node:zlib";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { setLogLevel } from "../logging";
 import {
   createExternalIssuer,
   discoveryUrls,
@@ -626,6 +628,63 @@ describe("an IdP behaving badly", () => {
     expect(
       await reason((() => Promise.reject("boom")) as unknown as typeof fetch),
     ).toBe("unknown-key");
+  });
+
+  it("asks for uncompressed documents, and turns off decompression", async () => {
+    // The same two options as the CIMD fetch (#251). The operator chooses
+    // this URL, so the risk is lower, but a compressed body must not inflate
+    // past the cap here either.
+    const inits: Parameters<typeof fetch>[1][] = [];
+    const { fetchImpl } = idp({ keys: [rsa.jwk] });
+    const recording = ((url: string, init: Parameters<typeof fetch>[1]) => {
+      inits.push(init);
+      return fetchImpl(url, init);
+    }) as typeof fetch;
+
+    expect(await reason(recording)).toBe("ok");
+    // Discovery, then the key set.
+    expect(inits).toHaveLength(2);
+    for (const init of inits) {
+      expect(init).toMatchObject({
+        decompress: false,
+        headers: { "accept-encoding": "identity" },
+      });
+    }
+  });
+
+  it("refuses a compressed document, and logs the coding", async () => {
+    // A proxy in front of the IdP that compresses despite `identity`. The
+    // log names the coding, because "malformed" would send the operator to
+    // the IdP's configuration instead of the proxy's.
+    const records: Array<Record<string, unknown>> = [];
+    vi.spyOn(console, "error").mockImplementation((line) => {
+      records.push(JSON.parse(String(line)));
+    });
+    setLogLevel("warn");
+    try {
+      expect(
+        await reason(
+          always(() =>
+            Promise.resolve(
+              new Response(gzipSync(JSON.stringify({ issuer: ISSUER })), {
+                headers: {
+                  "content-encoding": "gzip",
+                  "content-type": "application/json",
+                },
+              }),
+            ),
+          ),
+        ),
+      ).toBe("unknown-key");
+    } finally {
+      setLogLevel("silent");
+      vi.restoreAllMocks();
+    }
+    expect(
+      records.find(
+        (entry) => entry.event === "oauth.issuer_document_compressed",
+      ),
+    ).toMatchObject({ encoding: "gzip" });
   });
 
   it("refuses a document whose declared length is over the cap", async () => {

@@ -11,8 +11,8 @@
  * **The reference settles existence questions, not shape questions.** It is
  * hand-written and disagrees with itself about types — `lcdDarkMode` is the
  * string `"false"` at L283 and the boolean `false` at L118; `forcePredictive`
- * and `hwScalesEnabled` are strings at L330-331 and booleans at L117 — and four
- * of the nine endpoints this client calls have no response example at all. So
+ * and `hwScalesEnabled` are strings at L330-331 and booleans at L117 — and six
+ * of the ten endpoints this client calls have no response example at all. So
  * the loose schemas below are **policy, not drift**, and nothing in the
  * reference is evidence for narrowing one.
  *
@@ -25,13 +25,18 @@
  * | `GET /api/profiles/all` | §2 L32-34 | `MACHINE_CONFIG_TTL_MS`, `unwrap: false` |
  * | `GET /api/profile/*` | §2 L46-74 | `MACHINE_CONFIG_TTL_MS` |
  * | `GET /api/settings` | §4 L106-122 | `MACHINE_CONFIG_TTL_MS` |
- * | `GET /api/system/status` | §3 L100-102 | deliberately uncached |
+ * | `GET /api/system/status` | §3 L100-102 | deliberately uncached and unshared |
  * | `GET /api/maintenance` | §5 L467-484 | `MACHINE_CONFIG_TTL_MS` |
  * | `POST /api/profile-select/*` | §2 L36-39 | none; id in the path, no body |
  * | `DELETE /api/profile-select/*` | §2 L41-44 | none; **never retried** |
  * | `POST /api/profile` | §2 L77-96 | none; body, and **never retried** |
  *
- * The reference spells ids as a wildcard `*` rather than `{id}`.
+ * The reference spells ids as a wildcard `*` rather than `{id}`. Each id goes
+ * into its path through `idSegment`, which encodes it and refuses `.` and `..`
+ * before any request. A GET with a TTL is also shared: concurrent callers wait
+ * for one request (`inFlight`). Every GET takes its caller's abort signal and
+ * stops when the caller stops waiting. A write checks the signal once, before
+ * it is sent, and is never stopped after that.
  *
  * ### What this client deliberately does not call
  *
@@ -96,9 +101,11 @@
  *   `Access-Control-Allow-Origin`, contradicting Notes item 1 at L532 —
  *   irrelevant server-side, but it means the shot-graph app could never call it
  *   from the browser.)
- * - `GET /api/settings/versions` (L427-444) — its three fields are already
- *   inside the `/api/settings` aggregate this client fetches, so calling it
- *   would be a second round trip for data already in hand.
+ * - Every per-category `GET /api/settings/*` (boiler L125, system L172, theme
+ *   L239, display L274, scales L322, led L370) and `GET /api/settings/versions`
+ *   (L427-444) — each one's fields are already inside the `/api/settings`
+ *   aggregate this client fetches, so calling it would be a second round trip
+ *   for data already in hand.
  *
  * ### The machine this client deliberately does not reach
  *
@@ -111,10 +118,13 @@
  */
 
 import { z } from "zod";
+import { linkAbort } from "./abort";
 import { createCache } from "./cache";
-import { DEFAULT_MACHINE_URL } from "./config";
+import { loadMachineUrl } from "./config";
 import {
   MalformedUpstreamError,
+  ReadAbortedError,
+  UnusableIdError,
   UpstreamHttpError,
   UpstreamUnreachableError,
 } from "./errors";
@@ -125,7 +135,10 @@ export interface ClientConfig {
   cacheMaxEntries?: number;
   initialDelayMs?: number;
   maxRetries?: number;
-  /** Injected for tests, and shared by the cache and the overall deadline. */
+  /**
+   * Injected for tests, and shared by the cache, the overall deadline and the
+   * unreachable window.
+   */
   now?: () => number;
   /** Ceiling on one logical request, retries and backoff included. */
   overallTimeoutMs?: number;
@@ -162,15 +175,114 @@ export const LATEST_SHOT_TTL_MS = 5_000;
 export const MACHINE_CONFIG_TTL_MS = 30_000;
 
 /**
+ * How long an unreachable result changes the next call from the full retry
+ * ladder to one attempt.
+ *
+ * The machine is switched off most of the day. A model that gets "could not
+ * reach the machine" often calls the next tool anyway, and each call used to
+ * pay the whole ladder again: three attempts and 4.5 s of backoff, inside the
+ * 20 s deadline. So when an attempt fails within this window of the last
+ * unreachable result, the call stops there: one attempt, no backoff. Each new
+ * unreachable result starts the window again, and any HTTP answer from the
+ * machine ends it. 5xx, 408 and 429 are HTTP answers, so they keep their
+ * retries. A call in which any attempt got an HTTP answer does not start the
+ * window, even when every body then broke off part-way.
+ *
+ * The call still makes one real attempt, and does not answer from memory. A
+ * memo that refused without trying would report a machine as off after the
+ * user switched it on, and `/health` would report a result nobody observed.
+ * That is the mirror image of the rule that a cache hit never records the
+ * machine as reachable.
+ *
+ * That one attempt keeps the full per-attempt timer. With a shorter one, a
+ * machine that is on but slow would time out on every call, and each timeout
+ * would start the window again.
+ */
+export const UNREACHABLE_WINDOW_MS = 60_000;
+
+/**
  * Statuses worth trying again.
  *
  * 5xx is transient on this upstream — a webserver on a microcontroller answers
  * 503 while busy writing a shot to flash, the most common transient failure
  * here — and 408/429 ask to be retried. Every other status is a definitive
  * answer, true of a 404 and a 400 alike.
+ *
+ * 501 Not Implemented is the one 5xx that is definitive. The server says it
+ * does not do this at all, so asking again gets the same answer. Retrying it
+ * cost three requests and 4.5 seconds, and then the user was told the machine
+ * had a fault.
  */
 function isRetriableStatus(status: number): boolean {
-  return status >= 500 || status === 408 || status === 429;
+  return (status >= 500 && status !== 501) || status === 408 || status === 429;
+}
+
+type HttpMethod = "DELETE" | "GET" | "POST";
+
+/**
+ * The cache key for one request: its method, then its path.
+ *
+ * The path alone is not enough. `/api/profile-select/*` already takes two
+ * verbs: POST selects and DELETE deletes. Under a bare-path key, a cached read
+ * on a path that a write also uses could answer with the write's entry. With
+ * the method in the key, two verbs cannot share an entry.
+ *
+ * Today only `request` writes the cache, and it only sends GET. The method
+ * stays in the key so that this stays safe if that changes.
+ */
+export function cacheKey(method: HttpMethod, path: string): string {
+  return `${method}:${path}`;
+}
+
+/**
+ * One id as one path segment, or an `UnusableIdError` before any request.
+ *
+ * `encodeURIComponent` keeps `/`, `?` and `#` inside the segment. Without it, a
+ * shot id of `../settings` asked the machine for `/api/settings`. Its `system`
+ * section carries the MQTT password and two service tokens (rest-api.md
+ * L112-122, L178-197). The shot tools are read-only, so a host runs them
+ * without a prompt, and only the shot schema stood between that body and the
+ * caller.
+ *
+ * Encoding leaves `.` as it is, and a URL resolves a `.` or `..` segment. So
+ * those two are refused. An empty id is refused too, because it names the
+ * collection. `encodeURIComponent` throws on a string that is not well-formed
+ * Unicode, and that is refused the same way.
+ *
+ * A shot id of `latest` is one segment, but `/api/shots/latest` is the
+ * latest-id pointer, not a shot. So it is refused for a shot too. Sent, its
+ * body failed the shot schema, and the caller was told the machine sent
+ * something this server could not understand.
+ *
+ * Profile ids come from the machine's own list, and they go through here too.
+ * A profile id of `..` would send a DELETE to `/api/`.
+ */
+function idSegment(kind: "profile" | "shot", id: string): string {
+  if (
+    id === "" ||
+    id === "." ||
+    id === ".." ||
+    (kind === "shot" && id === "latest")
+  ) {
+    throw new UnusableIdError(kind, id);
+  }
+  try {
+    return encodeURIComponent(id);
+  } catch {
+    throw new UnusableIdError(kind, id);
+  }
+}
+
+/** `idSegment`, or `undefined` for an id it refuses. */
+function segmentIfUsable(
+  kind: "profile" | "shot",
+  id: string,
+): string | undefined {
+  try {
+    return idSegment(kind, id);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -257,6 +369,31 @@ const MachineProfileSchema = z.looseObject({
 
 export type MachineProfile = z.output<typeof MachineProfileSchema>;
 
+/** An entry in the machine's profile list that `MachineProfileSchema` refused. */
+export interface UnreadableProfile {
+  /** Where it was in the list the machine sent, counting from 0. */
+  index: number;
+  /** Its `name`, when that is a string. Null when there is none to read. */
+  name: string | null;
+  /** What was wrong with it, for the log. */
+  reason: string;
+}
+
+/** The machine's profile list: the entries that parsed, and the ones that did not. */
+export interface MachineProfileList {
+  profiles: MachineProfile[];
+  unreadable: UnreadableProfile[];
+}
+
+function readableName(entry: unknown): string | null {
+  return typeof entry === "object" &&
+    entry !== null &&
+    "name" in entry &&
+    typeof entry.name === "string"
+    ? entry.name
+    : null;
+}
+
 /**
  * Firmware disagrees with itself about whether a collection is the response or
  * lives under a key, so both are accepted and normalized to the array. This is
@@ -265,17 +402,66 @@ export type MachineProfile = z.output<typeof MachineProfileSchema>;
  *
  * The reference does not settle it and cannot be used to narrow this union: it
  * documents `GET /api/profiles/all` in one line with no response example
- * (rest-api.md L32-34). What makes the tolerance safe to keep is the test at
- * `client.test.ts`'s "rejects an empty array as a malformed response" — that is
- * the only thing standing between a truncated body and a silently empty profile
- * list.
+ * (rest-api.md L32-34).
+ *
+ * Each entry is parsed on its own. One entry that does not parse no longer
+ * fails the whole list. It goes into `unreadable`, with its position and its
+ * name when it has a string one, and every other profile is still read. Before
+ * this, one odd entry made `list_profiles` fall back to the documentation and
+ * hid every real profile. The list fails only when it has entries and none of
+ * them parses: that is a firmware this server does not understand, and the
+ * error names the first bad entries. An empty list is accepted, as it always
+ * was.
+ *
+ * Leaving an entry out is safe for a read and not for a write. An entry this
+ * server cannot read could be the profile a change is about, or a second
+ * profile with its name. So `profileCatalog.ts` carries `unreadable` on, and
+ * `select_profile`, `upload_profile` and `delete_profile` refuse while it is
+ * not empty.
  */
-const MachineProfilesSchema = z.union([
-  z.array(MachineProfileSchema),
-  z
-    .looseObject({ profiles: z.array(MachineProfileSchema) })
-    .transform((body) => body.profiles),
-]);
+const MachineProfilesSchema = z
+  .union([
+    z
+      .array(z.unknown())
+      .transform((entries) => ({ at: [] as string[], entries })),
+    z
+      .looseObject({ profiles: z.array(z.unknown()) })
+      .transform((body) => ({ at: ["profiles"], entries: body.profiles })),
+  ])
+  .transform(({ at, entries }, ctx): MachineProfileList => {
+    const profiles: MachineProfile[] = [];
+    const failures: Array<{
+      entry: unknown;
+      error: z.ZodError;
+      index: number;
+    }> = [];
+    entries.forEach((entry, index) => {
+      const parsed = MachineProfileSchema.safeParse(entry);
+      if (parsed.success) profiles.push(parsed.data);
+      else failures.push({ entry, error: parsed.error, index });
+    });
+    if (profiles.length === 0 && failures.length > 0) {
+      for (const { entry, error, index } of failures) {
+        for (const issue of error.issues) {
+          ctx.addIssue({
+            code: "custom",
+            input: entry,
+            message: issue.message,
+            path: [...at, index, ...issue.path],
+          });
+        }
+      }
+      return z.NEVER;
+    }
+    return {
+      profiles,
+      unreadable: failures.map(({ entry, error, index }) => ({
+        index,
+        name: readableName(entry),
+        reason: describeIssues(error),
+      })),
+    };
+  });
 
 /**
  * One profile as the machine's own export serves it (rest-api.md L46-74).
@@ -457,8 +643,46 @@ const CreatedProfileSchema = z.looseObject({
 
 export type CreatedProfile = z.output<typeof CreatedProfileSchema>;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Wait `ms`, or less if `signal` aborts first. A signal that has already
+ * aborted fires no `abort` event, so it ends the wait at once.
+ */
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+/**
+ * The error for a read whose caller stopped waiting, with the reason the
+ * signal carries in words. The SDK aborts with an error when the client goes
+ * away, and the HTTP layer aborts with one when the server stops.
+ */
+function readAborted(path: string, signal: AbortSignal): ReadAbortedError {
+  const { reason } = signal;
+  return new ReadAbortedError(
+    path,
+    reason instanceof Error ? reason.message : String(reason),
+  );
+}
+
+/**
+ * Stop a write before it is sent when its caller has already gone, or this
+ * server is stopping. Nothing has reached the machine, so the caller gets the
+ * same answer as for an aborted read.
+ *
+ * This is the only place a write looks at the signal. Once the request has
+ * left, it is never aborted: see `RequestOptions`.
+ */
+function sendOnlyIfWaiting(path: string, signal: AbortSignal | undefined) {
+  if (signal?.aborted) throw readAborted(path, signal);
 }
 
 /**
@@ -539,6 +763,13 @@ function unwrapArray(data: unknown): unknown {
 
 const MAX_ERROR_DETAIL = 200;
 
+/** Cut a piece of a body the machine sent to `MAX_ERROR_DETAIL` characters. */
+function bounded(text: string): string {
+  return text.length > MAX_ERROR_DETAIL
+    ? `${text.slice(0, MAX_ERROR_DETAIL)}…`
+    : text;
+}
+
 /**
  * The machine's own words about why it refused, bounded and best-effort.
  *
@@ -553,13 +784,105 @@ async function readErrorDetail(
 ): Promise<string | undefined> {
   try {
     const text = (await response.text()).trim();
-    if (text === "") return undefined;
-    return text.length > MAX_ERROR_DETAIL
-      ? `${text.slice(0, MAX_ERROR_DETAIL)}…`
-      : text;
+    return text === "" ? undefined : bounded(text);
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The detail for a 200 whose body is not JSON: its content type and a short
+ * piece of the body.
+ *
+ * The piece is what lets a person tell a router's login page from the
+ * machine's own web page. Whitespace is collapsed so an HTML page fits on one
+ * line of a log, and the length is bounded so a whole page never reaches the
+ * model's text. The content type is bounded too: whatever device answers on
+ * the address chooses it.
+ */
+function describeNonJson(contentType: string | null, text: string): string {
+  const type =
+    contentType === null
+      ? "no content-type"
+      : `content-type ${bounded(contentType)}`;
+  const snippet = text.replace(/\s+/g, " ").trim();
+  if (snippet === "") return `body is empty (${type})`;
+  return `body is not JSON (${type}): ${bounded(snippet)}`;
+}
+
+/**
+ * Whether a body that did not parse came from something other than the
+ * machine.
+ *
+ * The machine labels every answer `application/json`
+ * (`docs/upstream/rest-api.md` L536). So a body with another label, such as an
+ * HTML page or plain text, is probably another device's. A body with no label
+ * counts only when it starts like markup. A body labelled JSON that does not
+ * parse, or an empty one with no label, is the machine's own fault: a firmware
+ * bug, or a reboot part-way through an answer. Checking the URL is the wrong
+ * advice for those.
+ */
+function isForeignBody(contentType: string | null, text: string): boolean {
+  if (contentType !== null) return !/json/i.test(contentType);
+  return text.trimStart().startsWith("<");
+}
+
+/**
+ * A network failure in words, for the log and `/health`.
+ *
+ * Node's fetch says only "fetch failed" and puts the real error on `cause`.
+ * Bun puts it on the error itself. So the cause's message is added when there
+ * is one.
+ */
+function describeNetworkError(error: Error): string {
+  const { cause } = error;
+  return cause instanceof Error
+    ? `${error.message}: ${cause.message}`
+    : error.message;
+}
+
+/**
+ * The codes a failed host-name lookup carries. `ENOTFOUND` is what both
+ * runtimes send for a `.local` name that nothing resolves (seen on Bun 1.4.4
+ * and Node 22). The `EAI_*` codes are getaddrinfo's other answers for a name
+ * it could not resolve.
+ */
+const NAME_LOOKUP_CODES = new Set([
+  "EAI_AGAIN",
+  "EAI_FAIL",
+  "EAI_NODATA",
+  "EAI_NONAME",
+  "ENOTFOUND",
+]);
+
+function hasLookupCode(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const { code } = value as { code?: unknown };
+  return typeof code === "string" && NAME_LOOKUP_CODES.has(code);
+}
+
+/**
+ * Whether a fetch failed because the host name did not resolve.
+ *
+ * Bun sets the code on the fetch error itself. Node sets it on the error's
+ * `cause`, under a bare "fetch failed". So both places are checked.
+ */
+function isNameLookupFailure(error: Error | undefined): boolean {
+  return hasLookupCode(error) || hasLookupCode(error?.cause);
+}
+
+/**
+ * One shared read on its way to the machine.
+ *
+ * `waiters` counts the callers that still want the body. A caller with no
+ * signal can never leave, so it keeps the read going. When the last caller
+ * with a signal leaves, `controller` aborts the request: nobody is left to
+ * use the answer, and the machine serves one request at a time.
+ */
+interface Flight {
+  body: Promise<unknown>;
+  controller: AbortController;
+  waiters: number;
 }
 
 function describeIssues(error: z.ZodError): string {
@@ -584,70 +907,147 @@ export function createClient(config: ClientConfig) {
   } = config;
 
   const normalizedBaseUrl = baseUrl.replace(/\/$/, "");
+  /**
+   * Response bodies as the machine sent them, keyed by `cacheKey`.
+   *
+   * `unknown` is the honest type. A cached body is not trusted as any type
+   * until `request` runs it through the caller's schema, so no read takes its
+   * type from a cast.
+   */
   const cache = createCache<unknown>({ maxEntries: cacheMaxEntries, now });
+
+  /**
+   * Cacheable reads that are on their way to the machine, by `cacheKey`.
+   *
+   * A second caller for the same key waits for the request already out and
+   * does not send its own. The machine serves one request at a time, so each
+   * duplicate cost a whole round trip. The shot graph makes them by design: the
+   * host sends the app its tool input before the tool's result, so the app asks
+   * for a shot while `view_shot_graph` is still fetching it. Models also call
+   * tools in parallel.
+   *
+   * An entry is also the right to store. A request stores its body only while
+   * it is still the entry for its key, and `evict` removes the entry. So a read
+   * that started before a write and finished after it does not store a body
+   * from before the write. Without that, the next `list_profiles` call, which
+   * is the check a failed write tells the caller to make, would answer from
+   * that body.
+   */
+  const inFlight = new Map<string, Flight>();
+
+  /**
+   * Drop what a read stored for `path`. Also drop the read in flight for it, so
+   * no caller joins that read and it does not store its body.
+   */
+  function evict(path: string): void {
+    const key = cacheKey("GET", path);
+    cache.delete(key);
+    inFlight.delete(key);
+  }
+
+  /**
+   * When a call last ended with the machine unreachable, by `now()`. It is
+   * `undefined` before that, and again once the machine answers.
+   *
+   * Only `perform` reads or writes it. A cache hit never reaches `perform`,
+   * so a hit neither starts the window nor ends it. A caller that joins a
+   * request in flight does not reach `perform` either: that request moves the
+   * window once, for all its callers.
+   */
+  let unreachableAt: number | undefined;
+
+  /** Whether the last unreachable result is inside `UNREACHABLE_WINDOW_MS`. */
+  function recentlyUnreachable(): boolean {
+    return (
+      unreachableAt !== undefined &&
+      now() - unreachableAt < UNREACHABLE_WINDOW_MS
+    );
+  }
 
   /**
    * `body` is a pre-serialized string, never a stream: `perform` may re-send it,
    * and a stream body is consumed by the first attempt.
    *
-   * Two arms, so the *type* rather than a comment rules out caching a write.
-   * `perform` keys the cache on `path` alone with no method prefix. Three verbs
-   * now share `/api/profile-select/*` — GET is never sent there, POST selects
-   * and DELETE deletes — so the unprefixed key is safe only because **no write
-   * on that path passes `ttlMs`**, and therefore none of them ever writes a
-   * cache entry another could read. Adding a cached GET to a path something
-   * else writes is what would break it.
+   * There is no cache option here. `perform` is the retry loop and nothing
+   * else, and only `request` (a GET) caches. So no write can store an entry, and
+   * the type says so rather than a comment.
    *
    * `maxAttempts` defaults to the client's `maxRetries`, which — despite the
    * name — already counts attempts rather than retries: `maxRetries: 3` produces
    * three requests, not four. Do not add one.
+   *
+   * Only a read takes a `signal`, and the type says so. A write whose request
+   * has left may already have changed the machine. Aborting it would only stop
+   * this server from learning whether it did, and that is the ambiguity
+   * `maxAttempts: 1` exists to keep small. A write method checks its caller's
+   * signal once, before anything is sent (`sendOnlyIfWaiting`), and never
+   * passes it here.
    */
   type RequestOptions =
-    /** A read, or a write whose whole payload is in the URL like profile-select. */
+    /** A read. It stops when `signal` aborts. */
     | {
         body?: never;
         maxAttempts?: number;
-        method?: "DELETE" | "GET" | "POST";
-        /** Serve this path from cache for this long. Omit to always fetch. */
-        ttlMs?: number;
+        method?: "GET";
+        signal?: AbortSignal;
       }
-    /** A write with a JSON body. Never cached — there is no representation to cache. */
+    /** A write whose whole payload is in the URL, like profile-select. */
+    | {
+        body?: never;
+        maxAttempts?: number;
+        method: Exclude<HttpMethod, "GET">;
+        signal?: never;
+      }
+    /** A write with a JSON body. */
     | {
         body: string;
         maxAttempts?: number;
         method: "POST";
-        ttlMs?: never;
+        signal?: never;
       };
 
   /**
    * How a successful response becomes a value.
    *
    * Split out because not every endpoint answers with JSON. `profile-select`
-   * replies with a short ack whose format is a firmware detail, and calling
-   * `.json()` on it would turn a successful selection into a parse failure and
-   * then — since a syntax error is not one of the definitive failures — retry
-   * a request that had already worked.
+   * replies with a short ack whose format is a firmware detail, and parsing it
+   * as JSON would turn a successful selection into a failure.
    */
   type BodyReader<T> = (response: Response, path: string) => Promise<T>;
 
-  function jsonReader<T>(
-    schema: z.ZodType<T>,
-    /**
-     * Whether a one-element array should be treated as the object inside it.
-     * True for every endpoint that returns a single record, and false for the
-     * ones whose array *is* the answer.
-     */
-    unwrap: boolean,
-  ): BodyReader<T> {
-    return async (response, path) => {
-      const body = await response.json();
-      const parsed = schema.safeParse(unwrap ? unwrapArray(body) : body);
-      if (!parsed.success) {
-        throw new MalformedUpstreamError(path, describeIssues(parsed.error));
-      }
-      return parsed.data;
-    };
-  }
+  /**
+   * For JSON endpoints. It parses the body and does not check its shape:
+   * `request` runs the schema, so that the cache can hold the body as the
+   * machine sent it.
+   *
+   * It reads text and parses it here, not with `response.json()`, for two
+   * reasons. A 200 whose body is not JSON is an answer, not a network failure.
+   * A router page, a captive portal, or another device on the machine's old IP
+   * address all answer this way, and asking again gets the same page. So the
+   * failure is a `MalformedUpstreamError`, which `perform` does not retry, and
+   * `/health` stays "ok" because something did answer. The second reason is
+   * the two runtimes: on an empty body Bun's `response.json()` returns `null`
+   * and Node's throws, so the same answer used to be "malformed" on one and
+   * "unreachable" on the other. `JSON.parse("")` throws on both.
+   * `isForeignBody` then decides whether the user is told to check the URL or
+   * that the machine sent something it could not parse.
+   *
+   * A body that fails in the middle of the stream still throws from `text()`.
+   * That is a network failure, and it is still retried.
+   */
+  const jsonReader: BodyReader<unknown> = async (response, path) => {
+    const text = await response.text();
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      const contentType = response.headers.get("content-type");
+      throw new MalformedUpstreamError(
+        path,
+        describeNonJson(contentType, text),
+        isForeignBody(contentType, text),
+      );
+    }
+  };
 
   /** For endpoints whose whole answer is the status code. */
   const statusReader: BodyReader<void> = async (response) => {
@@ -659,13 +1059,13 @@ export function createClient(config: ClientConfig) {
   /**
    * For a write whose answer is worth reading but must never fail the call.
    *
-   * `statusReader`'s reasoning one step further. `jsonReader` is wrong here in
-   * two ways: `response.json()` on a non-JSON ack throws a `SyntaxError`, which
-   * is not a `MalformedUpstreamError` and so falls through to the unreachable
-   * branch — "the machine may be powered off", said about a machine that has
-   * just saved a profile — and a schema mismatch would fail a call that already
-   * changed the machine. So the body is best-effort: the new id when the machine
-   * sends one, an empty record when it does not, and the caller says which.
+   * `statusReader`'s reasoning one step further. The JSON path the reads use
+   * (`jsonReader`, then `request`'s schema check) is wrong here: a non-JSON
+   * ack and a schema mismatch both fail the call, and by then the call has
+   * already changed the machine. A failed upload tells the caller the profile
+   * may not be saved, which is the answer that leads to a second copy. So the
+   * body is best-effort: the new id when the machine sends one, an empty record
+   * when it does not, and the caller says which.
    */
   const createdProfileReader: BodyReader<CreatedProfile> = async (response) => {
     const text = await response.text();
@@ -686,19 +1086,9 @@ export function createClient(config: ClientConfig) {
       body,
       maxAttempts = maxRetries,
       method = "GET",
-      ttlMs,
+      signal,
     }: RequestOptions = {},
   ): Promise<T> {
-    if (ttlMs !== undefined) {
-      const hit = cache.get(path);
-      // Deliberately no `recordUpstream("ok")` here. A cache hit says the
-      // machine answered *once*, not that it is answering now, and /health
-      // exists to answer exactly that question — reporting a machine as up
-      // because we still remember its last shot would make the endpoint lie
-      // for as long as the TTL.
-      if (hit !== undefined) return hit as T;
-    }
-
     // The deadline is what a host actually feels. Three attempts at a 10s
     // timeout plus 1.5s and 3s of backoff is ~34s, past the point where most
     // hosts abandon a tool call — so the model gets a timeout with no message
@@ -707,17 +1097,34 @@ export function createClient(config: ClientConfig) {
     let lastError: Error | undefined;
     let lastHttpError: UpstreamHttpError | undefined;
     let attempts = 0;
+    // Whether any attempt got an HTTP answer. Such a call never starts the
+    // unreachable window, even when every body then broke off.
+    let answered = false;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      // Before every attempt, so a backoff the caller abandoned sends nothing.
+      if (signal?.aborted) throw readAborted(path, signal);
       const remaining = deadlineAt - now();
       if (remaining <= 0) break;
 
       attempts += 1;
       const controller = new AbortController();
+      const attemptTimeoutMs = Math.min(timeoutMs, remaining);
+      // Aborted with a reason, so the log and /health name the limit. With no
+      // reason the error says only "The operation was aborted."
       const timeoutId = setTimeout(
-        () => controller.abort(),
-        Math.min(timeoutMs, remaining),
+        () =>
+          controller.abort(
+            new DOMException(
+              `no complete response within ${attemptTimeoutMs} ms`,
+              "TimeoutError",
+            ),
+          ),
+        attemptTimeoutMs,
       );
+      // The caller's abort stops this attempt the way the timer does. The
+      // catch below tells the two apart by checking `signal`.
+      const unlink = linkAbort(controller, signal);
 
       try {
         const response = await fetch(`${normalizedBaseUrl}${path}`, {
@@ -731,7 +1138,10 @@ export function createClient(config: ClientConfig) {
         });
 
         // An HTTP status — any HTTP status — proves the network path works.
+        // So it also ends the window: the next failure gets the full ladder.
         recordUpstream("ok");
+        unreachableAt = undefined;
+        answered = true;
 
         if (!response.ok) {
           throw new UpstreamHttpError(
@@ -742,20 +1152,25 @@ export function createClient(config: ClientConfig) {
           );
         }
 
-        const value = await read(response, path);
-        if (ttlMs !== undefined) cache.set(path, value, ttlMs);
-        return value;
+        return await read(response, path);
       } catch (error) {
-        // A body we cannot parse is a definitive answer: the machine is
-        // running firmware this server does not understand, and asking it
-        // again produces the same bytes.
+        // The caller stopped waiting. That says nothing about the machine, so
+        // it does not reach the unreachable path below: `/health` and the
+        // fail-fast window stay as they were. It is not retried and does not
+        // wait out a backoff, because nobody is left to use the answer.
+        if (signal?.aborted) throw readAborted(path, signal);
+        // The machine answered with a body a reader could not parse. That is
+        // a definitive answer, and asking again gets the same bytes.
         if (error instanceof MalformedUpstreamError) throw error;
-
         if (error instanceof UpstreamHttpError) {
           if (!isRetriableStatus(error.status)) throw error;
           lastHttpError = error;
         } else {
           lastError = error as Error;
+          // The machine did not answer this attempt, and it did not answer a
+          // moment ago either. One real attempt keeps the answer observed. The
+          // backoff and the retries would only make the user wait again.
+          if (recentlyUnreachable()) break;
         }
 
         if (attempt >= maxAttempts - 1) break;
@@ -764,9 +1179,10 @@ export function createClient(config: ClientConfig) {
         // the attempt either.
         const backoff = initialDelayMs * 2 ** attempt;
         if (deadlineAt - now() <= backoff) break;
-        await sleep(backoff);
+        await sleep(backoff, signal);
       } finally {
         clearTimeout(timeoutId);
+        unlink();
       }
     }
 
@@ -775,36 +1191,233 @@ export function createClient(config: ClientConfig) {
     if (lastHttpError) throw lastHttpError;
 
     const reason =
-      lastError?.message ?? `no attempt completed within ${overallTimeoutMs}ms`;
+      lastError === undefined
+        ? `no attempt completed within ${overallTimeoutMs}ms`
+        : describeNetworkError(lastError);
     recordUpstream("unreachable", reason);
-    throw new UpstreamUnreachableError(Math.max(attempts, 1), reason);
+    // Only a call that may retry starts the window. A write that allows one
+    // attempt does so in order never to repeat itself, and one dropped
+    // connection says less than a whole ladder of them. It may also be the
+    // machine busy with the write, and the check that follows a failed write
+    // must keep its full ladder. A call that broke early on the window above
+    // may retry, so it starts the window again. A call in which the machine
+    // sent headers does not: something answered, and only the body failed.
+    if (maxAttempts > 1 && !answered) unreachableAt = now();
+    throw new UpstreamUnreachableError(
+      Math.max(attempts, 1),
+      reason,
+      isNameLookupFailure(lastError),
+    );
   }
 
-  function request<T>(
+  interface ReadOptions {
+    /** Aborts when the caller stops waiting. Omit for a caller that never does. */
+    signal?: AbortSignal;
+    /** Serve this path from cache for this long. Omit to always fetch. */
+    ttlMs?: number;
+    /**
+     * Whether a one-element array should be treated as the object inside it.
+     * True for every endpoint that returns a single record, and false for the
+     * ones whose array *is* the answer.
+     */
+    unwrap?: boolean;
+  }
+
+  /**
+   * The body for a cacheable GET: the request already in flight for `key`, or
+   * a new one that later callers can join.
+   *
+   * The request stores its body itself, not through one of its callers, so
+   * no caller has to stay for the body to be stored. It stores only a body
+   * that `storable` accepts, and only while it is still the entry for `key`.
+   *
+   * Every caller that stays gets the same outcome, and `perform` runs once. A
+   * caller whose `signal` aborts leaves early with `ReadAbortedError`. So the
+   * request reaches the machine once, `recordUpstream` runs once, and the
+   * unreachable window moves once. A joiner adds no observation of its own,
+   * for the same reason a cache hit adds none.
+   *
+   * The request is not tied to one caller. A caller whose `signal` aborts
+   * stops waiting at once, and the request goes on for the callers that stay.
+   * Only when the last caller leaves does the request itself abort.
+   */
+  function shareRead(
+    key: string,
+    path: string,
+    ttlMs: number,
+    storable: (body: unknown) => boolean,
+    signal: AbortSignal | undefined,
+  ): Promise<unknown> {
+    let flight = inFlight.get(key);
+    if (flight === undefined) {
+      const controller = new AbortController();
+      const started: Flight = {
+        body: perform(path, jsonReader, { signal: controller.signal })
+          .then((body) => {
+            // If a write evicted this key while the request was out, the
+            // entry is gone. The body may be from before the write, so its
+            // callers get it and the cache does not.
+            if (inFlight.get(key) === started && storable(body)) {
+              cache.set(key, body, ttlMs);
+            }
+            return body;
+          })
+          .finally(() => {
+            // After an eviction, the entry may be a newer request for the key.
+            if (inFlight.get(key) === started) inFlight.delete(key);
+          }),
+        controller,
+        waiters: 0,
+      };
+      inFlight.set(key, started);
+      flight = started;
+    }
+    return waitFor(flight, key, path, signal);
+  }
+
+  /**
+   * One caller's wait on a shared read. It ends with the read, or earlier
+   * when the caller's `signal` aborts.
+   */
+  function waitFor(
+    flight: Flight,
+    key: string,
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<unknown> {
+    flight.waiters += 1;
+    if (signal === undefined) return flight.body;
+
+    return new Promise((resolve, reject) => {
+      const leave = () => {
+        flight.waiters -= 1;
+        if (flight.waiters === 0) {
+          // The last caller has gone. Take the entry down first, so a caller
+          // that arrives now starts its own request and does not join one
+          // that is stopping. Then stop asking the machine.
+          if (inFlight.get(key) === flight) inFlight.delete(key);
+          flight.controller.abort(signal.reason);
+        }
+        reject(readAborted(path, signal));
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      flight.body.then(
+        (body) => {
+          signal.removeEventListener("abort", leave);
+          resolve(body);
+        },
+        (error: unknown) => {
+          signal.removeEventListener("abort", leave);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  /**
+   * A GET whose answer is JSON, checked against `schema`, and served from
+   * cache for `ttlMs` when one is given.
+   *
+   * The cache holds the body as the machine sent it, not the parsed value.
+   * Every call runs the body through the caller's own schema, a cache hit
+   * included. So the type of a hit comes from that schema and not from a cast,
+   * and a body cached for one reader cannot reach another reader as the wrong
+   * type. The parse costs about a tenth of a millisecond for a whole shot; the
+   * round trip it saves costs a second. A caller that joined a request in
+   * flight parses the body the same way.
+   *
+   * The parse builds a fresh copy of every field the schema declares, so a
+   * caller that changes one of those cannot change what the next caller gets.
+   * A key the schema does not declare is different. `looseObject` keeps it as
+   * a reference into the cached body, so every caller shares it, and no caller
+   * may change it. The settings and maintenance schemas declare no keys, so
+   * all of their sections are shared this way.
+   *
+   * Only a read with `ttlMs` is shared. A read without one, which today is
+   * only `/api/system/status`, sends its own request every time. Its tool
+   * promises a reading taken after the call. A caller that joined a request
+   * sent before it called could get a reading from before a write it had just
+   * seen finish, such as a `select_profile`. The guard in `delete_profile`
+   * reads the selected profile this way and must not get that.
+   */
+  async function request<T>(
     path: string,
     schema: z.ZodType<T>,
-    options: RequestOptions & { unwrap?: boolean } = {},
+    { signal, ttlMs, unwrap = true }: ReadOptions = {},
   ): Promise<T> {
-    const { unwrap = true, ...rest } = options;
-    return perform(path, jsonReader(schema, unwrap), rest);
+    // A caller that has already gone gets nothing, not even a cache hit. So
+    // a walk through shot history stops at its next probe.
+    if (signal?.aborted) throw readAborted(path, signal);
+    const key = cacheKey("GET", path);
+    const check = (body: unknown) =>
+      schema.safeParse(unwrap ? unwrapArray(body) : body);
+
+    // Deliberately no `recordUpstream("ok")` on a hit. A cache hit says the
+    // machine answered *once*, not that it is answering now, and /health
+    // exists to answer exactly that question — reporting a machine as up
+    // because we still remember its last shot would make the endpoint lie for
+    // as long as the TTL.
+    const cached = ttlMs === undefined ? undefined : cache.get(key);
+    let body: unknown;
+    if (cached !== undefined) {
+      body = cached;
+    } else if (ttlMs === undefined) {
+      body = await perform(path, jsonReader, { signal });
+    } else {
+      // A body that fails its schema is not stored. The next call asks the
+      // machine again, as it did before reads were shared.
+      body = await shareRead(
+        key,
+        path,
+        ttlMs,
+        (sent) => check(sent).success,
+        signal,
+      );
+    }
+
+    // Thrown here, after `perform` has returned, so a body that fails its
+    // schema is never retried. That is a definitive answer: the machine is
+    // running firmware this server does not understand, and asking it again
+    // produces the same bytes.
+    const parsed = check(body);
+    if (!parsed.success) {
+      throw new MalformedUpstreamError(path, describeIssues(parsed.error));
+    }
+    return parsed.data;
   }
 
   return {
-    async getLatestShotId(): Promise<string> {
+    /**
+     * Where this client sends its requests, with no trailing slash. Error text
+     * and `/health` read the process-wide client's copy through
+     * `getMachineUrl`, so they name the URL that was actually used.
+     */
+    baseUrl: normalizedBaseUrl,
+
+    async getLatestShotId(signal?: AbortSignal): Promise<string> {
       const data = await request("/api/shots/latest", LatestShotSchema, {
+        signal,
         ttlMs: LATEST_SHOT_TTL_MS,
       });
       return data.lastShotId ?? "";
     },
 
-    async getShotData(shotId: string): Promise<ShotData> {
-      return request(`/api/shots/${shotId}`, ShotDataSchema, {
-        ttlMs: SHOT_TTL_MS,
-      });
+    async getShotData(shotId: string, signal?: AbortSignal): Promise<ShotData> {
+      return request(
+        `/api/shots/${idSegment("shot", shotId)}`,
+        ShotDataSchema,
+        {
+          signal,
+          ttlMs: SHOT_TTL_MS,
+        },
+      );
     },
 
-    async getMachineProfiles(): Promise<MachineProfile[]> {
+    async getMachineProfiles(
+      signal?: AbortSignal,
+    ): Promise<MachineProfileList> {
       return request("/api/profiles/all", MachineProfilesSchema, {
+        signal,
         ttlMs: MACHINE_CONFIG_TTL_MS,
         unwrap: false,
       });
@@ -823,11 +1436,12 @@ export function createClient(config: ClientConfig) {
      */
     async getProfileDefinition(
       machineProfileId: string,
+      signal?: AbortSignal,
     ): Promise<MachineProfileDefinition> {
       return request(
-        `/api/profile/${encodeURIComponent(machineProfileId)}`,
+        `/api/profile/${idSegment("profile", machineProfileId)}`,
         MachineProfileDefinitionSchema,
-        { ttlMs: MACHINE_CONFIG_TTL_MS },
+        { signal, ttlMs: MACHINE_CONFIG_TTL_MS },
       );
     },
 
@@ -837,22 +1451,24 @@ export function createClient(config: ClientConfig) {
      * enough to answer a follow-up for free, short enough not to keep serving a
      * stale count after a descale recorded mid-conversation.
      */
-    async getMaintenance(): Promise<MachineMaintenance> {
+    async getMaintenance(signal?: AbortSignal): Promise<MachineMaintenance> {
       return request("/api/maintenance", MachineMaintenanceSchema, {
+        signal,
         ttlMs: MACHINE_CONFIG_TTL_MS,
       });
     },
 
-    async getSettings(): Promise<MachineSettings> {
+    async getSettings(signal?: AbortSignal): Promise<MachineSettings> {
       const settings = await request("/api/settings", MachineSettingsSchema, {
+        signal,
         ttlMs: MACHINE_CONFIG_TTL_MS,
       });
       recordVersions(settings.versions);
       return settings;
     },
 
-    async getStatus(): Promise<MachineStatus> {
-      return request("/api/system/status", MachineStatusSchema);
+    async getStatus(signal?: AbortSignal): Promise<MachineStatus> {
+      return request("/api/system/status", MachineStatusSchema, { signal });
     },
 
     /**
@@ -870,13 +1486,17 @@ export function createClient(config: ClientConfig) {
      * from `perform()` that a GET does not. The sibling
      * `DELETE /api/profile-select/*` (L41-44) deletes a profile — the two
      * differ only by HTTP verb, which is what makes the path hazardous.
+     *
+     * `signal` is checked once, before the request is sent, as for every
+     * write here.
      */
-    async selectProfile(machineProfileId: string): Promise<void> {
-      await perform(
-        `/api/profile-select/${encodeURIComponent(machineProfileId)}`,
-        statusReader,
-        { method: "POST" },
-      );
+    async selectProfile(
+      machineProfileId: string,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const path = `/api/profile-select/${idSegment("profile", machineProfileId)}`;
+      sendOnlyIfWaiting(path, signal);
+      await perform(path, statusReader, { method: "POST" });
     },
 
     /**
@@ -896,13 +1516,28 @@ export function createClient(config: ClientConfig) {
      * and delete on a touchscreen is a worse outcome than one failed call the
      * caller can check and repeat deliberately.
      */
-    async createProfile(profile: unknown): Promise<CreatedProfile> {
+    async createProfile(
+      profile: unknown,
+      signal?: AbortSignal,
+    ): Promise<CreatedProfile> {
+      sendOnlyIfWaiting("/api/profile", signal);
       try {
-        return await perform("/api/profile", createdProfileReader, {
+        const created = await perform("/api/profile", createdProfileReader, {
           body: JSON.stringify(profile),
           maxAttempts: 1,
           method: "POST",
         });
+        // The machine may reuse an id. A profile deleted on the machine's own
+        // screen inside `MACHINE_CONFIG_TTL_MS` may still have its definition
+        // here, under the id the machine has just given the new profile. So
+        // that entry goes too, when the machine says which id it gave. An id
+        // `idSegment` refuses was never read, so nothing is cached for it.
+        const segment =
+          created.id === undefined
+            ? undefined
+            : segmentIfUsable("profile", created.id);
+        if (segment !== undefined) evict(`/api/profile/${segment}`);
+        return created;
       } finally {
         // `finally`, not "on success" — and this is the whole point.
         //
@@ -918,7 +1553,12 @@ export function createClient(config: ClientConfig) {
         // profile. Answering that check from a pre-upload snapshot reports a
         // write that landed as missing, and walks the caller straight into the
         // duplicate that `maxAttempts: 1` exists to prevent.
-        cache.delete("/api/profiles/all");
+        //
+        // `evict` names the GET key, not POST: the entry to drop is the one the
+        // read stored. It also drops a list read that is still in flight, so
+        // that read does not store a list from before the upload, and no read
+        // that starts after the upload joins it.
+        evict("/api/profiles/all");
       }
     },
 
@@ -947,8 +1587,12 @@ export function createClient(config: ClientConfig) {
      * silent data loss the user cannot attribute. Retrying is not available until
      * somebody establishes that ids are stable.
      */
-    async deleteProfileFromMachine(machineProfileId: string): Promise<void> {
-      const id = encodeURIComponent(machineProfileId);
+    async deleteProfileFromMachine(
+      machineProfileId: string,
+      signal?: AbortSignal,
+    ): Promise<void> {
+      const id = idSegment("profile", machineProfileId);
+      sendOnlyIfWaiting(`/api/profile-select/${id}`, signal);
       try {
         await perform(`/api/profile-select/${id}`, statusReader, {
           maxAttempts: 1,
@@ -964,36 +1608,63 @@ export function createClient(config: ClientConfig) {
         // exact prompt to try the delete again against an id the machine may
         // have since reassigned.
         //
-        // The second eviction has no `createProfile` counterpart: a create has
-        // no prior definition cached, a delete does. Leaving it would let
-        // `get_profile_info` serve the full definition of a profile that no
-        // longer exists for up to `MACHINE_CONFIG_TTL_MS`, which reads as "the
-        // delete silently failed".
-        cache.delete("/api/profiles/all");
-        cache.delete(`/api/profile/${id}`);
+        // The second eviction is unconditional here. `createProfile` makes it
+        // only when the machine names the new id: a create finds a definition
+        // cached under its id only when the machine reused that id. A delete
+        // finds one whenever the profile was read. The reason for this one is
+        // id reuse too. `get_profile_info` reads the list first, so it cannot
+        // reach the definition of a profile the list no longer holds. But if
+        // the machine gives the deleted id to a new profile inside
+        // `MACHINE_CONFIG_TTL_MS`,
+        // the list holds that id again. Without this eviction,
+        // `get_profile_info` would then serve the deleted profile's
+        // definition under the new profile's name, and that definition is
+        // what `upload_profile` takes as input.
+        evict("/api/profiles/all");
+        evict(`/api/profile/${id}`);
       }
     },
   };
 }
 
-export const MACHINE_URL =
-  process.env.GAGGIUINO_URL?.trim() || DEFAULT_MACHINE_URL;
-
 let cachedClient: ReturnType<typeof createClient> | null = null;
 let clientOverrides: Partial<ClientConfig> = {};
 
-/** The process-wide client for the configured machine. */
+/**
+ * The process-wide client for the configured machine.
+ *
+ * `GAGGIUINO_URL` is read here, each time a client is built, and not once at
+ * module load. It goes through `loadMachineUrl`, the same check `index.ts` runs
+ * at startup, so the client uses the URL the startup log names. A `baseUrl` in
+ * the `resetClient` config still wins.
+ */
 export function getClient() {
   if (!cachedClient) {
-    cachedClient = createClient({ baseUrl: MACHINE_URL, ...clientOverrides });
+    cachedClient = createClient({
+      baseUrl: loadMachineUrl(),
+      ...clientOverrides,
+    });
   }
   return cachedClient;
 }
 
 /**
+ * The URL the process-wide client sends its requests to.
+ *
+ * Error text and `/health` name the machine through this and never through
+ * their own copy of the environment. A copy can go stale; this cannot, because
+ * it is the client's own value.
+ */
+export function getMachineUrl(): string {
+  return getClient().baseUrl;
+}
+
+/**
  * Drop the cached client so tests can re-intercept its requests. The optional
  * config applies to the client built on the next `getClient()` call, which is
- * how tests exercise the retry path without waiting out the real backoff.
+ * how tests exercise the retry path without waiting out the real backoff. That
+ * client also reads `GAGGIUINO_URL` again, so this is a full seam: change the
+ * variable, reset, and the next client uses the new URL.
  */
 export function resetClient(config: Partial<ClientConfig> = {}) {
   cachedClient = null;

@@ -1,4 +1,10 @@
-import { randomBytes, scryptSync } from "node:crypto";
+import {
+  randomBytes,
+  type ScryptOptions,
+  scrypt,
+  scryptSync,
+} from "node:crypto";
+import { promisify } from "node:util";
 import { secretsMatch } from "../mcpAuth";
 
 /**
@@ -9,9 +15,16 @@ import { secretsMatch } from "../mcpAuth";
  * a dictionary against it. So it gets a real KDF with a real work factor, and
  * the plaintext never appears in configuration.
  *
- * It costs ~100 ms per verification, which is the point. That cost is why the
- * consent POST is rate-limited per remote address and why nothing on the
- * `/mcp` hot path goes anywhere near this.
+ * It costs ~36 ms per verification on a desktop CPU, and more on a small
+ * board, which is the point. Nothing on the `/mcp` hot path goes anywhere near
+ * this.
+ *
+ * **The server pays that cost, not the caller.** So a check never runs on the
+ * event loop: `verifyPassphrase` uses the callback form of `scrypt`, which runs
+ * on a worker thread. `scryptSync` on the consent POST blocked every other
+ * request for each attempt, and 200 wrong passphrases at once stalled `/health`
+ * for seven seconds (#252). `passphraseQueue.ts` then runs one check at a time,
+ * which bounds the CPU and the guessing rate.
  *
  * A passphrase rather than a hardware token or a delegated login because it is
  * the only mechanism that behaves identically behind Tailscale Funnel,
@@ -31,17 +44,38 @@ const SALT_BYTES = 16;
  *  builds, so it is stated rather than hoped for. */
 const MAX_MEM = 64 * 1024 * 1024;
 
+function scryptOptions(params: ScryptParams): ScryptOptions {
+  return { N: params.N, maxmem: MAX_MEM, p: params.p, r: params.r };
+}
+
+/**
+ * `scrypt` as a promise. The cast picks the overload that takes options, which
+ * `promisify` cannot infer from an overloaded function.
+ */
+const scryptAsync = promisify(scrypt) as (
+  passphrase: string,
+  salt: Buffer,
+  keyBytes: number,
+  options: ScryptOptions,
+) => Promise<Buffer>;
+
+/**
+ * Derive a key off the event loop.
+ *
+ * A parameter scrypt refuses rejects the promise. `scrypt` throws those at
+ * once, and `promisify` turns the throw into a rejection.
+ */
 function derive(
   passphrase: string,
   salt: Buffer,
   params: ScryptParams,
-): Buffer {
-  return scryptSync(passphrase.normalize("NFKC"), salt, params.keyBytes, {
-    N: params.N,
-    maxmem: MAX_MEM,
-    p: params.p,
-    r: params.r,
-  });
+): Promise<Buffer> {
+  return scryptAsync(
+    passphrase.normalize("NFKC"),
+    salt,
+    params.keyBytes,
+    scryptOptions(params),
+  );
 }
 
 interface ScryptParams {
@@ -51,10 +85,21 @@ interface ScryptParams {
   r: number;
 }
 
-/** Hash a passphrase for storage. Used by `scripts/hash-passphrase.ts`. */
+/**
+ * Hash a passphrase for storage. Used by `scripts/hash-passphrase.ts`.
+ *
+ * Synchronous, because only that script calls it and it has nothing else to
+ * do. The same normalisation and options as `derive`, so what this stores is
+ * what a check derives.
+ */
 export function hashPassphrase(passphrase: string): string {
   const salt = randomBytes(SALT_BYTES);
-  const key = derive(passphrase, salt, { N, keyBytes: KEY_BYTES, p: P, r: R });
+  const key = scryptSync(
+    passphrase.normalize("NFKC"),
+    salt,
+    KEY_BYTES,
+    scryptOptions({ N, keyBytes: KEY_BYTES, p: P, r: R }),
+  );
   return [
     SCHEME,
     N,
@@ -99,7 +144,7 @@ function parseHash(stored: string): ParsedHash | undefined {
     r: Number(rawR),
   };
   // Every one of these is positive-and-integral, not merely integral: `N: 0`
-  // parses fine and then throws inside `scryptSync`.
+  // parses fine and then throws inside `scrypt`.
   for (const value of [params.N, params.r, params.p]) {
     if (!Number.isInteger(value) || value < 1) return undefined;
   }
@@ -123,14 +168,19 @@ function parseHash(stored: string): ParsedHash | undefined {
  * comes from the environment and the presented value from a form, so both are
  * inputs. A malformed *stored* hash is a misconfiguration, and `isWellFormedHash`
  * has already refused to start the server with one.
+ *
+ * Async so the derive runs off the event loop. See the module docblock.
  */
-export function verifyPassphrase(passphrase: string, stored: string): boolean {
+export async function verifyPassphrase(
+  passphrase: string,
+  stored: string,
+): Promise<boolean> {
   const parsed = parseHash(stored);
   if (!parsed) return false;
 
   let derived: Buffer;
   try {
-    derived = derive(passphrase, parsed.salt, parsed.params);
+    derived = await derive(passphrase, parsed.salt, parsed.params);
   } catch {
     // An N large enough to blow the memory cap is a refusal, not a crash on
     // the login path.

@@ -6,6 +6,8 @@ on:
     # Redeploying Pages only makes sense when the Storybook content, or what
     # builds it, can have changed. root package.json carries the turbo version
     # and the build-storybook script; the composite action pins the toolchain.
+    # The agent notes are not content. A `!` pattern excludes only after the
+    # patterns it follows, so the excludes stay last.
     paths:
       - "packages/**"
       - "apps/storybook/**"
@@ -14,6 +16,8 @@ on:
       - "turbo.json"
       - ".github/actions/setup/**"
       - ".github/workflows/storybook.yml"
+      - "!**/AGENTS.md"
+      - "!**/CLAUDE.md"
   # A Pages deployment can fail for reasons that have nothing to do with the
   # commit (a transient Pages API error, an environment not yet enabled).
   # This dispatch allows retrying such a failure without pushing anything.

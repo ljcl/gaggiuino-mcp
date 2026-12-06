@@ -13,9 +13,10 @@ import { type Tool } from "@modelcontextprotocol/server";
  *
  * The churn worth guarding is rarely deliberate. Nobody renames a tool by
  * accident, but the advertised JSON Schema is *generated* — `z.toJSONSchema`
- * over the same zod schemas the dispatcher enforces — so a routine `zod` or
- * `@modelcontextprotocol/sdk` bump can reshape every input schema in the server
- * without a line of this repo's code changing.
+ * over the same zod schemas the dispatcher enforces — so a routine `zod`,
+ * `@modelcontextprotocol/server` or `@modelcontextprotocol/core` bump can
+ * reshape every input schema in the server without a line of this repo's code
+ * changing.
  *
  * `tool-contract.json` is that surface, committed. `server.test.ts` fails when
  * the live surface drifts from it, which turns an invisible regression into a

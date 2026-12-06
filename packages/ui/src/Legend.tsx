@@ -3,7 +3,7 @@ import styles from "./Legend.module.css";
 
 interface LegendProps {
   children: ReactNode;
-  /** "touch" bumps item vertical padding so tap targets meet mobile guidelines */
+  /** "touch" makes each item at least 44px tall, the mobile tap-target guideline. */
   size?: "default" | "touch";
   /** Accessible name for the group, e.g. "Comparison shot series". */
   label?: string;

@@ -64,6 +64,14 @@
   font-size: var(--font-text-xs-size);
 }
 
+/*
+ * Touch targets on mobile need to clear the 44px guideline. The banner's
+ * compact retry was 24px tall.
+ */
+.retry[data-size="touch"] {
+  min-height: 44px;
+}
+
 .retry:hover:not(:disabled) {
   background: var(--color-background-tertiary);
 }
@@ -78,6 +86,7 @@
  * does not leave a ring behind, and an outline rather than a box-shadow so it
  * survives forced-colors mode.
  */
+.root:focus-visible,
 .retry:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus-ring);
   outline-offset: var(--focus-ring-offset);

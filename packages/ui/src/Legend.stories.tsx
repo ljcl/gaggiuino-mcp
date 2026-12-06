@@ -43,7 +43,18 @@ export const WithHidden: Story = {
   ),
 };
 
+/** Each entry clears the 44 px touch-target guideline. */
 export const Touch: Story = {
+  play: async ({ canvasElement }) => {
+    const entries = within(canvasElement).getAllByRole("button");
+    await expect(entries).toHaveLength(SERIES.length);
+    for (const entry of entries) {
+      await expect(
+        entry.getBoundingClientRect().height,
+        `${entry.textContent} height`,
+      ).toBeGreaterThanOrEqual(44);
+    }
+  },
   render: () => (
     <div style={{ maxWidth: 328 }}>
       <Legend label="Shot series" size="touch">

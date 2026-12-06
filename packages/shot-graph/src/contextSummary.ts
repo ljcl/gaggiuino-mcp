@@ -1,3 +1,4 @@
+import { describePressureCollapse, type PressureCollapse } from "./collapse";
 import { METRICS } from "./constants";
 import { type Annotation, type ShotMeta } from "./types";
 
@@ -8,6 +9,12 @@ export interface ShotContextInput {
   comparisonAnnotations?: readonly Annotation[];
   /** Series keys the user has toggled off in the legend. */
   hidden: ReadonlySet<string>;
+  /**
+   * The primary shot's pressure falls, which the time view shades. Each is
+   * named in the sentence the server's tool text uses, so the model can match
+   * a band on screen to an event it has read.
+   */
+  collapses?: readonly PressureCollapse[];
   /**
    * Which view is on screen. Without it the model is told "series currently
    * plotted: pressure, flow…" while the user is looking at a plot where flow is
@@ -52,6 +59,7 @@ export function buildShotContextSummary({
   comparison,
   comparisonAnnotations = [],
   hidden,
+  collapses = [],
   view = "timeline",
 }: ShotContextInput): string {
   const lines = [
@@ -97,5 +105,31 @@ export function buildShotContextSummary({
     );
   }
 
+  if (collapses.length > 0) {
+    lines.push(
+      `Shaded on the chart for shot #${primary.id}: ${collapses.map(describePressureCollapse).join("; ")}.`,
+    );
+  }
+
   return lines.join("\n");
+}
+
+/**
+ * Describe the card after the chart failed to draw.
+ *
+ * The model's last summary said a chart and its series were on screen. Kept,
+ * it would have the model answer questions about a chart the user cannot see.
+ * This summary says no chart is on screen, and gives the error the card shows.
+ *
+ * @param reason - The text the card shows for the error, word for word.
+ */
+export function buildRenderFailureSummary(
+  shotId: string,
+  reason: string,
+): string {
+  return [
+    "The user is looking at an interactive espresso shot graph in this conversation, but it failed to draw.",
+    "",
+    `No chart for shot #${shotId} is on screen. The card shows an error and a Retry button instead. The error reads: ${reason}`,
+  ].join("\n");
 }

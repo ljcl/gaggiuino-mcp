@@ -1,43 +1,48 @@
+import { normalizeValue, SCALE_BY_10 } from "@gaggiuino/shot-graph/scaling";
 import {
   type InputRequiredResult,
   type ToolAnnotations,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
-  extractOutcomeMetrics,
-  formatOutcomeMetrics,
+  formatShotHeadline,
   formatShotLine,
   formatShotSummary,
   generateShotSummary,
   OutcomeMetricsSchema,
+  type ShotSummary,
   ShotSummarySchema,
+  shotEvents,
 } from "./analysis";
 import {
   type CreatedProfile,
   getClient,
-  MACHINE_URL,
+  getMachineUrl,
   type MachineMaintenance,
-  type MachineProfile,
+  type MachineProfileList,
 } from "./client";
 import { NO_INTERACTION, type ToolInteraction } from "./confirmation";
 import {
+  describeUnreachable,
   describeUpstreamError,
   MalformedUpstreamError,
   UpstreamHttpError,
   UpstreamUnreachableError,
+  unreachableLogFields,
 } from "./errors";
 import { MISSING_GUIDANCE_TEXT, renderDialInGuidance } from "./guidance";
 import { MAX_RECENT_SHOTS, walkShotsBack } from "./history";
 import { extractServiceHistory, formatMaintenance } from "./maintenance";
 import { loadSecurityConfig } from "./mcpAuth";
-import { normalizeValue, SCALE_BY_10 } from "./normalize";
 import {
   type CatalogEntry,
   type CatalogLookup,
   describeCandidates,
+  describeUnreadable,
   findCatalogEntry,
   loadProfileCatalog,
   matchKey,
+  mayBeUnreadable,
   type ProfileCatalog,
 } from "./profileCatalog";
 import {
@@ -312,12 +317,17 @@ const ProfileListOutput = z.object({
  * `additionalProperties: false` so the rule is advertised as well as enforced.
  *
  * **Units are the profile's own and are NOT the x10 wire format.** `SCALE_BY_10`
- * describes shot *datapoints*; a profile's times are milliseconds and its
+ * describes a shot record; a profile's times are milliseconds and its
  * temperatures real degrees. The `.max()` bounds are there mostly to catch that
  * confusion in the direction it actually happens: a model that has just read a
  * shot has `pressure: 91` and `temperature: 910` in front of it, and `.max(20)`
  * and `.max(110)` reject both rather than writing a profile that asks for 91 bar
  * at 910°C.
+ *
+ * The "Editing a Profile" section of `data/prompts.yaml` advises values for
+ * these fields, and each range it states sits inside these bounds. When a
+ * bound moves, check that section too: advice that this schema rejects is
+ * worse than none.
  *
  * The `.refine` below is enforced but **not advertised** — `z.toJSONSchema`
  * cannot represent it and drops it silently — so `target`'s own description has
@@ -605,13 +615,26 @@ const MaintenanceOutput = z.object({
 type ObjectSchema = z.ZodObject;
 
 /**
- * `logOutcome` names an outcome the plain ok/error split would mislabel in the
- * `tool.call` record — a user who declined a confirmation form is neither a
- * success nor a failure of the tool. It never reaches the model.
+ * What a reply adds to the `tool.call` record. Neither field reaches the model.
+ *
+ * `logOutcome` names an outcome the plain ok/error split would mislabel — a
+ * user who declined a confirmation form is neither a success nor a failure of
+ * the tool. `logFields` carries the network error from a handler that caught
+ * an unreachable machine and answered anyway (`unreachableLogFields`).
  */
-interface ErrorReply {
-  isError: true;
+interface LogExtras {
+  logFields?: Record<string, unknown>;
   logOutcome?: string;
+}
+
+interface ErrorReply extends LogExtras {
+  isError: true;
+  /**
+   * `false` when the failure is the final answer, so a retry cannot change it.
+   * `callTool` marks the result's `_meta` with it, and the shot-graph app then
+   * shows no Retry. Leave it unset for every failure a retry might fix.
+   */
+  retryable?: false;
   text: string;
 }
 
@@ -625,23 +648,39 @@ interface InputRequiredReply {
 }
 
 type SuccessReply<O> = O extends ObjectSchema
-  ? { logOutcome?: string; structured: z.input<O>; text: string }
-  : { logOutcome?: string; text: string };
+  ? LogExtras & { structured: z.input<O>; text: string }
+  : LogExtras & { text: string };
 
 type ToolReply<O> = ErrorReply | InputRequiredReply | SuccessReply<O>;
+
+/** What a handler knows about its call, besides its input. */
+export interface ToolCall {
+  /** How the call can ask the user. {@link NO_INTERACTION} when it cannot. */
+  interaction: ToolInteraction;
+  /**
+   * Aborts when the caller stops waiting: the client went away, or this server
+   * is stopping. Every read passes it to the client, so the machine stops
+   * serving a request nobody will read. No write takes it. See `perform` in
+   * `client.ts`.
+   */
+  signal?: AbortSignal;
+}
 
 /** A tool as the dispatcher sees it, with its handler's argument type erased. */
 export interface ToolDefinition {
   annotations: ToolAnnotations;
   description: string;
-  /** `interaction` defaults to {@link NO_INTERACTION}: a call that can ask nothing. */
+  /**
+   * A missing `interaction` is {@link NO_INTERACTION}: a call that can ask
+   * nothing. A missing `signal` never aborts.
+   */
   handler: (
     input: unknown,
-    interaction?: ToolInteraction,
+    call?: Partial<ToolCall>,
   ) => Promise<
     | ErrorReply
     | InputRequiredReply
-    | { logOutcome?: string; structured?: unknown; text: string }
+    | (LogExtras & { structured?: unknown; text: string })
   >;
   inputSchema: ObjectSchema;
   meta?: Record<string, unknown>;
@@ -658,7 +697,7 @@ function defineTool<
   description: string;
   handler: (
     input: z.output<I>,
-    interaction: ToolInteraction,
+    call: ToolCall,
   ) => Promise<ToolReply<O>> | ToolReply<O>;
   inputSchema: I;
   meta?: Record<string, unknown>;
@@ -669,8 +708,8 @@ function defineTool<
   return {
     annotations: spec.annotations,
     description: spec.description,
-    handler: async (input, interaction = NO_INTERACTION) =>
-      spec.handler(input as z.output<I>, interaction),
+    handler: async (input, { interaction = NO_INTERACTION, signal } = {}) =>
+      spec.handler(input as z.output<I>, { interaction, signal }),
     inputSchema: spec.inputSchema,
     meta: spec.meta,
     name: spec.name,
@@ -707,7 +746,7 @@ function formatRawShotData(shot: Record<string, unknown>): string {
   const duration = (shot.duration as number) ?? 0;
   const lines = [
     `Shot #${shot.id ?? "N/A"} Raw Data`,
-    `Duration: ${(duration / 10).toFixed(1)}s`,
+    `Duration: ${normalizeValue(duration, "duration").toFixed(1)}s`,
     "",
     "Profile:",
     `  Name: ${profile.name ?? "Unknown"}`,
@@ -734,10 +773,50 @@ function formatRawShotData(shot: Record<string, unknown>): string {
   return lines.join("\n");
 }
 
-function formatProfileLine(entry: CatalogEntry): string {
+/** The documentation fields a dose line can carry, with their labels. */
+const DOSE_FIELDS = [
+  ["Recommended dose", "recommendedDose"],
+  ["Basket", "basketNotes"],
+] as const;
+
+/**
+ * The dose and basket lines, each only when documented. The `dial_in_new_bag`
+ * prompt tells the model to use the profile's recommended dose when the user
+ * gives none, and some hosts show the model only the text.
+ */
+function formatDoseLines(
+  entry: CatalogEntry,
+  label: (name: string) => string,
+): string[] {
+  return DOSE_FIELDS.flatMap(([name, key]) => {
+    const value = entry[key];
+    return value === null ? [] : [`${label(name)} ${value}`];
+  });
+}
+
+/** A description's first paragraph, on one line. */
+function firstParagraph(description: string): string {
+  return description
+    .trim()
+    .split(/\n\s*\n/, 1)
+    .join("")
+    .replace(/\s*\n\s*/g, " ");
+}
+
+function formatProfileLine(
+  entry: CatalogEntry,
+  source: ProfileCatalog["source"],
+): string {
   const lines = [`### ${entry.name} (\`${entry.id}\`)`];
   if (entry.onMachine === false) {
     lines.push("- **Not currently on the machine** (documented here only)");
+  }
+  // On a list read from the machine, null means one of the entries this
+  // server could not read may be this profile.
+  if (entry.onMachine === null && source === "machine") {
+    lines.push(
+      "- **Could not tell whether it is on the machine** (see the note above)",
+    );
   }
   if (entry.machineProfileId !== null) {
     lines.push(`- Machine profile id: ${entry.machineProfileId}`);
@@ -751,7 +830,9 @@ function formatProfileLine(entry: CatalogEntry): string {
     `- Best for: ${entry.roastLevels.join(", ")} roasts`,
     `- Target ratio: ${entry.targetRatio}`,
     `- Target time: ${entry.targetTime}`,
+    ...formatDoseLines(entry, (name) => `- ${name}:`),
   );
+  lines.push(`- About: ${firstParagraph(entry.description ?? "")}`);
   return lines.join("\n");
 }
 
@@ -760,8 +841,11 @@ function formatCatalog(catalog: ProfileCatalog): string {
     "# Brew Profiles",
     "",
     catalog.note,
+    "Each 'About' line is the first paragraph of the profile's description. get_profile_info returns the whole description, with its dial-in tips.",
     "",
-    ...catalog.entries.map(formatProfileLine).flatMap((block) => [block, ""]),
+    ...catalog.entries
+      .map((entry) => formatProfileLine(entry, catalog.source))
+      .flatMap((block) => [block, ""]),
   ].join("\n");
 }
 
@@ -919,8 +1003,19 @@ export function describeUploadFailure(
   profileName: string,
 ): ErrorReply | undefined {
   if (error instanceof UpstreamUnreachableError) {
+    // The name did not resolve, so no request left this server. The
+    // may-have-landed advice below would send the user looking for a profile
+    // that cannot exist.
+    if (error.nameNotResolved) {
+      return {
+        isError: true,
+        logFields: unreachableLogFields(error),
+        text: `Nothing was saved. ${describeUnreachable(error, getMachineUrl())}`,
+      };
+    }
     return {
       isError: true,
+      logFields: unreachableLogFields(error),
       text: `The machine did not answer while saving '${profileName}', so this server cannot tell you whether the profile was saved or not — the request may have been applied before the connection failed. Call list_profiles and look for '${profileName}' before calling upload_profile again: a second upload would create a second profile, because the machine assigns a fresh id every time.`,
     };
   }
@@ -938,6 +1033,14 @@ export function describeUploadFailure(
       return {
         isError: true,
         text: `The machine rejected the profile and saved nothing (HTTP ${error.status}).${machineSaid} It requires a name and at least one phase. Fix the profile and call upload_profile again — this failure is safe to repeat, because nothing was created.`,
+      };
+    }
+    if (error.status === 501) {
+      // A definitive refusal, which the client does not retry. Nothing was
+      // created, so the may-have-landed advice below would be wrong.
+      return {
+        isError: true,
+        text: `The machine does not implement saving profiles (HTTP 501 for ${error.path}), so nothing was saved.${machineSaid} Retrying will not help. The user can build the profile on the machine itself.`,
       };
     }
     return {
@@ -969,8 +1072,17 @@ export function describeDeleteFailure(
   profileName: string,
 ): ErrorReply | undefined {
   if (error instanceof UpstreamUnreachableError) {
+    // As for an upload: no request left this server.
+    if (error.nameNotResolved) {
+      return {
+        isError: true,
+        logFields: unreachableLogFields(error),
+        text: `'${profileName}' was not deleted. ${describeUnreachable(error, getMachineUrl())}`,
+      };
+    }
     return {
       isError: true,
+      logFields: unreachableLogFields(error),
       text: `The machine did not answer while deleting '${profileName}', so this server cannot tell you whether the profile was deleted or not — the request may have been applied before the connection failed. Call list_profiles and look for '${profileName}'. Do not simply repeat the delete: the machine's documentation does not say whether profile ids are reused after one is removed, so a second delete against the same id could remove a different profile.`,
     };
   }
@@ -982,6 +1094,14 @@ export function describeDeleteFailure(
       return {
         isError: true,
         text: `The machine answered 404 for '${profileName}' (${error.path}). That means one of two things and this server cannot tell them apart: the profile was already gone, or this firmware has no delete endpoint. Call list_profiles — if '${profileName}' is absent it is deleted and there is nothing more to do; if it is still listed, this firmware cannot delete profiles over the API and the user needs to remove it on the machine itself.`,
+      };
+    }
+    if (error.status === 501) {
+      // A definitive refusal, which the client does not retry. Nothing was
+      // removed, so the could-not-confirm advice below would be wrong.
+      return {
+        isError: true,
+        text: `The machine does not implement deleting profiles (HTTP 501 for ${error.path}), so '${profileName}' was not deleted.${machineSaid} Retrying will not help. The user can remove it on the machine itself.`,
       };
     }
     return {
@@ -1004,8 +1124,9 @@ const CONFIRM_DELETE_KEY = "confirm_delete";
  * - **No state, form-capable client** — round 1. Send the form, signed for
  *   this profile id, and delete nothing.
  * - **No state, no form** — the host cannot ask. Go ahead: the four gates
- *   in AGENTS.md "Deleting is four gates" are what they were before this
- *   step existed, and a host without forms keeps exactly that behaviour.
+ *   in .claude/rules/server/profiles.md "Deleting is four gates" are what
+ *   they were before this step existed, and a host without forms keeps
+ *   exactly that behaviour.
  * - **A verified state** — round 2. It must name this tool and this profile
  *   id, and the user's answer must be the name, or nothing is deleted.
  *
@@ -1102,10 +1223,15 @@ function resolveOne(
 ): { catalog: ProfileCatalog; entry: CatalogEntry } | { refusal: ErrorReply } {
   const nothingHappened = outcome ? ` ${outcome}` : "";
   if (lookup.kind === "missing") {
+    const unreadable =
+      lookup.catalog.unreadable.length > 0
+        ? ` ${describeUnreadable(lookup.catalog.unreadable)}, and it may be one of those.`
+        : "";
     return {
       refusal: {
         isError: true,
-        text: `No profile matching '${profileId}'.${nothingHappened} Available ids: ${lookup.catalog.entries.map((candidate) => candidate.id).join(", ")}.`,
+        logFields: lookup.catalog.logFields,
+        text: `No profile matching '${profileId}'.${nothingHappened} Available ids: ${lookup.catalog.entries.map((candidate) => candidate.id).join(", ")}.${unreadable}`,
       },
     };
   }
@@ -1113,6 +1239,7 @@ function resolveOne(
     return {
       refusal: {
         isError: true,
+        logFields: lookup.catalog.logFields,
         text: `'${profileId}' matches ${lookup.candidates.length} profiles: ${describeCandidates(lookup.candidates)}. The machine does not require profile names to be unique, so this server will not pick one.${nothingHappened} Call again with the machineProfileId of the one that is meant — if the user has not said which, ask them.`,
       },
     };
@@ -1153,16 +1280,26 @@ type ResolveReply = ErrorReply | InputRequiredReply;
  *
  * Only copies the machine holds are offered. A candidate with no
  * `machineProfileId` is documentation, not a copy, and has nothing to pick.
+ *
+ * A write passes `write`, with the sentence that says what did not happen.
+ * Every lookup on every round then goes through `refuseIncompleteList` before
+ * anything else, so a write never asks the user to pick from a list it would
+ * then refuse to act on.
  */
 async function resolveProfile(
   tool: string,
   profileId: string,
-  interaction: ToolInteraction,
-  outcome?: string,
+  { interaction, signal }: ToolCall,
+  write?: { outcome: string },
 ): Promise<
   { catalog: ProfileCatalog; entry: CatalogEntry } | { reply: ResolveReply }
 > {
+  const outcome = write?.outcome;
   const nothingHappened = outcome ? ` ${outcome}` : "";
+  const incomplete = (catalog: ProfileCatalog) =>
+    write === undefined
+      ? undefined
+      : refuseIncompleteList(catalog, profileId, write.outcome);
   const pending = interaction.pending;
 
   if (
@@ -1191,11 +1328,14 @@ async function resolveProfile(
         },
       };
     }
-    const picked = await findCatalogEntry(chosen);
+    const picked = await findCatalogEntry(chosen, signal);
+    const pickedIncomplete = incomplete(picked.catalog);
+    if (pickedIncomplete) return { reply: pickedIncomplete };
     if (picked.kind !== "found" || picked.entry.machineProfileId !== chosen) {
       return {
         reply: {
           isError: true,
+          logFields: picked.catalog.logFields,
           logOutcome: "choice_gone",
           text: `The profile the user picked (machine profile id ${chosen}) is no longer on the machine; its profile list changed while the question was open.${nothingHappened} Call list_profiles and ask the user again.`,
         },
@@ -1204,7 +1344,9 @@ async function resolveProfile(
     return { catalog: picked.catalog, entry: picked.entry };
   }
 
-  const lookup = await findCatalogEntry(profileId);
+  const lookup = await findCatalogEntry(profileId, signal);
+  const lookupIncomplete = incomplete(lookup.catalog);
+  if (lookupIncomplete) return { reply: lookupIncomplete };
   if (lookup.kind !== "ambiguous")
     return refusalAsReply(resolveOne(lookup, profileId, outcome));
 
@@ -1249,6 +1391,34 @@ async function resolveProfile(
   };
 }
 
+/**
+ * A write's refusal when the machine's list held an entry this server could
+ * not read, or `undefined` when it read every entry.
+ *
+ * Fails closed, for the reason `refuseTakenName` does. The entry that was left
+ * out could be the profile the caller named. It could also be a second profile
+ * with that name, and then a lookup that found one profile was ambiguous after
+ * all. Even an exact `machineProfileId` match is refused: the user may have
+ * meant the copy this server cannot see. A read answers from the entries it
+ * could read and says so; a change to the machine waits for the whole list.
+ *
+ * The rule is broad: it does not look at a left-out entry's name, even when
+ * that name can be read and differs. The text says that, so it does not claim
+ * a particular entry could be the profile.
+ */
+function refuseIncompleteList(
+  catalog: ProfileCatalog,
+  profileId: string,
+  outcome: string,
+): ErrorReply | undefined {
+  if (catalog.unreadable.length === 0) return undefined;
+  return {
+    isError: true,
+    logFields: catalog.logFields,
+    text: `${describeUnreadable(catalog.unreadable)}. This server changes no profile while the list holds an entry it cannot read, because such an entry could be '${profileId}', or a second profile with its name. ${outcome} Tell the user the machine sent a profile list this server could not fully read. They can make this change on the machine's own screen. list_profiles shows the profiles that could be read.`,
+  };
+}
+
 /** `resolveOne`'s answer in `resolveProfile`'s shape. */
 function refusalAsReply(
   resolved: ReturnType<typeof resolveOne>,
@@ -1270,30 +1440,55 @@ function refusalAsReply(
  *
  * Fails closed. A list that cannot be read is not evidence the name is free,
  * and refusing an upload costs nothing that trying again later does not repay.
- * The read is the cached `/api/profiles/all`, and `createProfile` evicts that
- * entry after every attempt, so the check after a failed upload is never
- * answered from the list read before it.
+ * A list with an entry this server could not read is refused the same way:
+ * that entry could carry the name. The read is the cached
+ * `/api/profiles/all`, and `createProfile` evicts that
+ * entry after every attempt. A list read that is still in flight at that
+ * moment does not store its list either. So the check after a failed upload is
+ * never answered from a list read before the upload.
  */
-async function refuseTakenName(name: string): Promise<ErrorReply | undefined> {
-  let held: MachineProfile[];
+async function refuseTakenName(
+  name: string,
+  signal: AbortSignal | undefined,
+): Promise<ErrorReply | undefined> {
+  let held: MachineProfileList;
   try {
-    held = await getClient().getMachineProfiles();
+    held = await getClient().getMachineProfiles(signal);
   } catch (error) {
-    const reason = describeUpstreamError(error, MACHINE_URL);
+    const reason = describeUpstreamError(error, getMachineUrl());
     if (reason === null) throw error;
     return {
       isError: true,
+      logFields: unreachableLogFields(error),
       text: `Nothing was saved: this server checks that '${name}' is not already a profile name on the machine before creating it, and could not read the machine's profile list to do so. ${reason}`,
     };
   }
-  const taken = held.find(
+  const taken = held.profiles.find(
     (profile) => matchKey(profile.name) === matchKey(name),
   );
-  if (taken === undefined) return undefined;
+  if (taken === undefined) {
+    if (held.unreadable.length === 0) return undefined;
+    return {
+      isError: true,
+      logFields: { unreadableProfiles: held.unreadable },
+      text: `Nothing was saved: this server checks that '${name}' is not already a profile name on the machine before creating it. ${describeUnreadable(held.unreadable)}. This server saves no profile while the list holds an entry it cannot read, because such an entry could have that name. Tell the user the machine sent a profile list this server could not fully read. list_profiles shows the profiles that could be read.`,
+    };
+  }
   return {
     isError: true,
     text: `The machine already has a profile named '${taken.name}'${taken.id === undefined ? "" : ` (machineProfileId ${taken.id})`}. Nothing was saved. Two profiles with one name cannot be told apart on the machine's screen, and select_profile and delete_profile refuse to guess between them. Give the new profile a distinct name. If an earlier upload_profile call in this conversation failed without a clear answer, this may be that profile, already saved — check with get_profile_info before uploading again.`,
   };
+}
+
+/**
+ * The `tool.call` fields from several sources in one record, or `undefined`
+ * when none has any.
+ */
+function mergeLogFields(
+  ...parts: Array<Record<string, unknown> | undefined>
+): Record<string, unknown> | undefined {
+  const present = parts.filter((part) => part !== undefined);
+  return present.length === 0 ? undefined : Object.assign({}, ...present);
 }
 
 /**
@@ -1317,8 +1512,11 @@ function withoutNullSections<
   return body;
 }
 
-async function summarizeShot(shotId: string): Promise<string> {
-  const shot = await getClient().getShotData(shotId);
+async function summarizeShot(
+  shotId: string,
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const shot = await getClient().getShotData(shotId, signal);
   return formatShotSummary(generateShotSummary(shot));
 }
 
@@ -1327,8 +1525,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Read the espresso machine's live state: boiler temperature and target, group pressure, scale weight, water level, switch positions, and uptime. Use this to answer 'is it ready', 'what profile is loaded', or 'is it low on water'. Values are instantaneous — call again for a fresh reading rather than reusing an old one.",
-    handler: async () => {
-      const status = await getClient().getStatus();
+    handler: async (_input, { signal }) => {
+      const status = await getClient().getStatus(signal);
       const structured = {
         brewActive: isSwitchOn(status.brewSwitchState),
         pressureBar: status.pressure,
@@ -1352,8 +1550,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Get the most recently recorded shot: its id, and the headline numbers for it — duration, final weight against target, peak pressure, time to first drip, temperature stability. This is the entry point for any shot question that does not already name an id, and for 'how was my last shot' it is the only call needed. Use the returned id with get_shot_data for the phase-by-phase breakdown, or with view_shot_graph to chart it.",
-    handler: async () => {
-      const shotId = await getClient().getLatestShotId();
+    handler: async (_input, { signal }) => {
+      const shotId = await getClient().getLatestShotId(signal);
       if (shotId === "") {
         return {
           structured: { shotId: null, summary: null },
@@ -1365,9 +1563,11 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       // saves a round trip. A shot record that cannot be read should not cost
       // the caller the id — an unreachable machine still propagates, since by
       // then the id is stale news anyway.
-      let summary: z.output<typeof OutcomeMetricsSchema> | null = null;
+      let summary: ShotSummary | null = null;
       try {
-        summary = extractOutcomeMetrics(await getClient().getShotData(shotId));
+        summary = generateShotSummary(
+          await getClient().getShotData(shotId, signal),
+        );
       } catch (error) {
         if (
           !(error instanceof UpstreamHttpError) &&
@@ -1377,13 +1577,18 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         }
       }
 
-      return {
-        structured: { shotId, summary },
-        text:
-          summary === null
-            ? `Latest shot ID: ${shotId}\n\nThe machine could not serve the record for this shot, so there is no summary. Ask for it again, or call get_shot_data with the id.`
-            : `Latest shot ID: ${shotId}\n\n${formatOutcomeMetrics(summary)}`,
-      };
+      // The events reach the text only. A structured `events` field would
+      // change the advertised output schema and re-key every host's
+      // permission grant for this tool.
+      return summary === null
+        ? {
+            structured: { shotId, summary: null },
+            text: `Latest shot ID: ${shotId}\n\nThe machine could not serve the record for this shot, so there is no summary. Ask for it again, or call get_shot_data with the id.`,
+          }
+        : {
+            structured: { shotId, summary: summary.outcomeMetrics },
+            text: `Latest shot ID: ${shotId}\n\n${formatShotHeadline(summary)}`,
+          };
     },
     inputSchema: NoArgs,
     name: "get_latest_shot_id",
@@ -1395,22 +1600,32 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "List the most recent shots, newest first, each with the headline numbers: duration, final weight against target, peak pressure, time to first drip, temperature stability. Use this for questions about a run of shots — how the last five trended, whether a change helped — rather than calling get_shot_data once per id. The machine keeps a limited history and deleted shots leave gaps, so fewer shots than requested is a normal answer, not an error.",
-    handler: async (input) => {
+    handler: async (input, { signal }) => {
       const shots = await walkShotsBack({
         before: input.before,
         limit: input.limit,
+        signal,
       });
-      const metrics = shots.map(extractOutcomeMetrics);
+      const summaries = shots.map(generateShotSummary);
       const heading =
         input.before === undefined
           ? "# Recent shots (newest first)"
           : `# Shots before #${input.before} (newest first)`;
+      // A shot's events go on indented lines under its row, so a trend read
+      // from the list can leave out a shot whose pressure collapsed.
       const body =
-        metrics.length === 0
+        summaries.length === 0
           ? "No shots found. The machine may have no history, or none older than the id given."
-          : metrics.map(formatShotLine).join("\n");
+          : summaries
+              .flatMap((summary) => [
+                formatShotLine(summary.outcomeMetrics),
+                ...shotEvents(summary).map((event) => `  ${event}`),
+              ])
+              .join("\n");
       return {
-        structured: { shots: metrics },
+        structured: {
+          shots: summaries.map((summary) => summary.outcomeMetrics),
+        },
         text: `${heading}\n\n${body}`,
       };
     },
@@ -1437,8 +1652,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Summarize one shot: duration, final weight against the profile's target, peak pressure, water pumped, time to first drip, temperature stability, and a phase-by-phase breakdown with pressure/flow/weight sampled at each phase's entry, midpoint, and exit. This is the right tool for dial-in advice and for comparing shots — prefer it over get_shot_raw_data, which returns hundreds of raw samples to say the same thing.",
-    handler: async (input) => {
-      const shot = await getClient().getShotData(input.shot_id);
+    handler: async (input, { signal }) => {
+      const shot = await getClient().getShotData(input.shot_id, signal);
       const summary = generateShotSummary(shot);
       return { structured: summary, text: formatShotSummary(summary) };
     },
@@ -1452,8 +1667,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Get every raw datapoint recorded for one shot: the full pressure, flow, weight, and temperature time series, already converted out of the machine's scaled wire format. The response is large. Only reach for it when the summary from get_shot_data is genuinely not enough — for example to inspect the exact shape of a pressure ramp.",
-    handler: async (input) => {
-      const shot = await getClient().getShotData(input.shot_id);
+    handler: async (input, { signal }) => {
+      const shot = await getClient().getShotData(input.shot_id, signal);
       return {
         text: formatRawShotData(shot as unknown as Record<string, unknown>),
       };
@@ -1467,9 +1682,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "List the brew profiles on the machine, each merged with this server's documentation for it — control type, suited roast levels, target ratio, target time. Returns each profile in full, so no follow-up call is needed to describe one. A profile the user built on the machine appears with its documentation fields null; a profile this server documents that is not currently loaded appears with onMachine false. If the machine cannot be reached the bundled documentation is returned instead, and 'source' and 'note' say so.",
-    handler: async () => {
-      const catalog = await loadProfileCatalog();
+    handler: async (_input, { signal }) => {
+      const catalog = await loadProfileCatalog(signal);
       return {
+        logFields: catalog.logFields,
         structured: {
           note: catalog.note,
           profiles: catalog.entries,
@@ -1488,7 +1704,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Get everything known about one brew profile: the machine's own definition of it — brew temperature, the phases it runs with their targets and stop conditions, and the recipe it was written around — plus this server's prose documentation when it has any, whether the profile is on the machine, and the id select_profile takes. This is the right tool for 'what does this profile actually do', including a profile the user built themselves. The definition comes back in the machine's own wire format, so it can be edited and handed to upload_profile. Accepts a documented id, a machine profile id, or the profile's name. Call list_profiles first if you do not already have one. Firmware that predates the machine's per-profile export answers with the documentation alone and says so.",
-    handler: async (input, interaction) => {
+    handler: async (input, call) => {
       // Ambiguity is refused here too, although this tool changes nothing. Its
       // definition is the start of the edit-and-upload workflow, and serving
       // the original's definition to a model that asked for the copy is how
@@ -1496,15 +1712,27 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       const resolved = await resolveProfile(
         "get_profile_info",
         input.profile_id,
-        interaction,
+        call,
       );
       if ("reply" in resolved) return resolved.reply;
       const { catalog, entry } = resolved;
-      const definition = await loadProfileDefinition(entry, catalog);
+      const definition = await loadProfileDefinition(
+        entry,
+        catalog,
+        call.signal,
+      );
       const lines = [`# ${entry.name}`, ""];
       if (entry.onMachine === false) {
         lines.push(
           "**Not currently on the machine.** This server documents it, but the machine did not report it.",
+          "",
+        );
+      }
+      // The lookup saw only the entries it could read. Its refusal of two
+      // copies cannot cover a copy it did not see, so say so.
+      if (mayBeUnreadable(catalog.unreadable, entry.name)) {
+        lines.push(
+          `**This may not be the only profile with this name.** ${describeUnreadable(catalog.unreadable)}, and one of those could be this profile or another copy of it.`,
           "",
         );
       }
@@ -1517,6 +1745,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
           `**Best for:** ${entry.roastLevels.join(", ")} roasts`,
           `**Target ratio:** ${entry.targetRatio}`,
           `**Target time:** ${entry.targetTime}`,
+          ...formatDoseLines(entry, (name) => `**${name}:**`),
           "",
           "## Description",
           "",
@@ -1529,6 +1758,9 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       }
       lines.push("", ...formatProfileDefinition(definition));
       return {
+        // The catalog's fields name the entries it could not read. The
+        // definition's name why its own read failed.
+        logFields: mergeLogFields(catalog.logFields, definition.logFields),
         structured: {
           ...entry,
           definition: definition.definition,
@@ -1554,8 +1786,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Read the machine's configuration: boiler and steam setpoints, temperature offset, scale and predictive-stop settings, and whatever else this firmware exposes. Useful as dial-in context — a brew temperature that never matches the profile usually shows up here as an offset rather than in the shot data. The fields are whatever the machine sends, so treat unfamiliar names as firmware-specific.",
-    handler: async () => {
-      const settings = await getClient().getSettings();
+    handler: async (_input, { signal }) => {
+      const settings = await getClient().getSettings(signal);
       const lines = formatSettings(settings);
       // The footer is emitted only when something was actually withheld, so a
       // machine with no credentials configured gets no paragraph explaining a
@@ -1578,10 +1810,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Read the service history the machine tracks for itself: when it last recorded a descale and a backflush, and how many shots it has pulled since each. Reach for it when the shot data points at the machine rather than the coffee — scale build-up shows up as flow that will not match the profile's targets and a brew temperature that will not hold, at a grind setting that used to work. The machine records a descale at 50% of the descale cycle and a backflush once pressure holds above 10 bar in flush mode for more than two seconds, so a service done by hand is not in these numbers, and the shot counters only count shots that ran 5 seconds or longer. Older firmware does not track any of this and says so.",
-    handler: async () => {
+    handler: async (_input, { signal }) => {
       let raw: MachineMaintenance;
       try {
-        raw = await getClient().getMaintenance();
+        raw = await getClient().getMaintenance(signal);
       } catch (error) {
         // Older firmware has no service log at all. That is a definitive answer
         // to "when did I last descale", not a machine fault — and the generic
@@ -1613,21 +1845,22 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: WRITES_MACHINE,
     description:
       "Switch the machine to a different brew profile. This changes the machine, so confirm the profile with the user before calling it — do not select one on your own initiative from dial-in advice. Takes the id from list_profiles (either the documented id or the machineProfileId). The profile must already be on the machine; this cannot create one. Refuses unless this server has an authorization server configured, since an unauthenticated server exposed over a tunnel would let anyone reach it.",
-    handler: async (input, interaction) => {
+    handler: async (input, call) => {
       const denied = writeToolDisabled("Profile selection");
       if (denied) return denied;
 
       const resolved = await resolveProfile(
         "select_profile",
         input.profile_id,
-        interaction,
-        "Nothing was selected.",
+        call,
+        { outcome: "Nothing was selected." },
       );
       if ("reply" in resolved) return resolved.reply;
       const { catalog, entry } = resolved;
       if (entry.machineProfileId === null) {
         return {
           isError: true,
+          logFields: catalog.logFields,
           text:
             catalog.source === "machine"
               ? `'${entry.name}' is documented on this server but is not loaded on the machine, so it cannot be selected. Ask the user to add it on the machine first. Call list_profiles to see what is currently loaded.`
@@ -1635,7 +1868,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
         };
       }
 
-      await getClient().selectProfile(entry.machineProfileId);
+      await getClient().selectProfile(entry.machineProfileId, call.signal);
       return {
         text: `Selected profile '${entry.name}' (machine profile id ${entry.machineProfileId}). Call get_status to confirm the machine is reporting it, and give it a moment to come back up to temperature before the next shot.`,
       };
@@ -1656,16 +1889,17 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: CREATES_ON_MACHINE,
     description:
       "Save a new brew profile to the machine. This creates something the user will see on the machine's own screen, so before calling it, show them the whole profile you intend to write — name, brew temperature, and every phase's target and stop conditions — and get an explicit yes. Do not upload a profile you invented while giving dial-in advice. It creates and never updates: the machine assigns a fresh id and ignores any id you send, so calling this twice leaves two profiles, and this server deliberately will not retry it for you — if a call fails without a clear answer, call list_profiles to see whether it landed before trying again. The reliable way to build one is to take a profile that already works, change only what you mean to change, and give it a new name; get_profile_info's `definition` field is exactly this shape. Uploading does not load the profile — call select_profile afterwards, again with the user's agreement. Times are in milliseconds and temperatures in degrees Celsius; these are NOT the x10-scaled values shot datapoints use. Refuses unless this server has an authorization server configured, since an unauthenticated server exposed over a tunnel would let anyone reach it.",
-    handler: async (input) => {
+    handler: async (input, { signal }) => {
       const denied = writeToolDisabled("Profile upload");
       if (denied) return denied;
-      const taken = await refuseTakenName(input.profile.name);
+      const taken = await refuseTakenName(input.profile.name, signal);
       if (taken) return taken;
 
       let created: CreatedProfile;
       try {
         created = await getClient().createProfile(
           withoutNullSections(input.profile),
+          signal,
         );
       } catch (error) {
         const failure = describeUploadFailure(error, input.profile.name);
@@ -1696,7 +1930,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: DELETES_ON_MACHINE,
     description:
       "Permanently delete a brew profile from the machine. There is no undo and this server cannot restore a deleted profile, so only call this when the user has asked for this specific profile to be deleted, in this conversation, by name. Never delete a profile on your own initiative — not to tidy up, not to remove a duplicate you created, not as a step in some other task. Requires the profile's exact name in confirm_name as well as its id, so the deletion cannot be an off-by-one: read the name from list_profiles and pass it back exactly as reported. Refuses to delete the profile the machine currently has selected, and refuses unless this server has an authorization server configured.",
-    handler: async (input, interaction) => {
+    handler: async (input, call) => {
       const denied = writeToolDisabled("Profile deletion");
       if (denied) return denied;
 
@@ -1705,14 +1939,15 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       const resolved = await resolveProfile(
         "delete_profile",
         input.profile_id,
-        interaction,
-        "Nothing was deleted.",
+        call,
+        { outcome: "Nothing was deleted." },
       );
       if ("reply" in resolved) return resolved.reply;
       const { catalog, entry } = resolved;
       if (entry.machineProfileId === null) {
         return {
           isError: true,
+          logFields: catalog.logFields,
           text:
             catalog.source === "machine"
               ? `'${entry.name}' is not on the machine, so there is nothing to delete. Call list_profiles to see what is actually loaded.`
@@ -1747,11 +1982,18 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       // is not a basis for an irreversible delete.
       let selectedProfileId: string | undefined;
       try {
-        selectedProfileId = (await getClient().getStatus()).profileId;
-      } catch {
+        selectedProfileId = (await getClient().getStatus(call.signal))
+          .profileId;
+      } catch (error) {
+        // `null` for a caller that has gone, which says nothing about what is
+        // selected, and for a bug. Both go to the dispatcher. Either way
+        // nothing is deleted.
+        const reason = describeUpstreamError(error, getMachineUrl());
+        if (reason === null) throw error;
         return {
           isError: true,
-          text: `Refusing to delete '${entry.name}': the machine did not answer a status check, so this server cannot tell whether that profile is the one currently selected. Nothing was deleted. Try again when the machine is reachable.`,
+          logFields: unreachableLogFields(error),
+          text: `Refusing to delete '${entry.name}': the status check failed, so this server cannot tell whether that profile is the one currently selected. Nothing was deleted. ${reason}`,
         };
       }
       // An absent `profileId` is treated differently from an unreadable status,
@@ -1777,7 +2019,7 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       // every gate above, so round 2 has re-checked all of them against the
       // machine as it is now, not as it was when the form went out.
       const confirmed = await confirmDeletion(
-        interaction,
+        call.interaction,
         entry.machineProfileId,
         entry.machineName ?? entry.name,
         accepted,
@@ -1785,7 +2027,10 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
       if (confirmed !== undefined) return confirmed;
 
       try {
-        await getClient().deleteProfileFromMachine(entry.machineProfileId);
+        await getClient().deleteProfileFromMachine(
+          entry.machineProfileId,
+          call.signal,
+        );
       } catch (error) {
         const failure = describeDeleteFailure(error, entry.name);
         if (failure === undefined) throw error;
@@ -1845,14 +2090,14 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Renders an interactive espresso shot graph. Shows pressure, flow, weight flow, and weight over time with target profiles overlaid. Automatically annotates key metrics (peak pressure, first drip) on the chart. Optionally compares two shots side by side — the user can also click 'Compare previous' in the graph to load the prior shot without a new tool call.",
-    handler: async (input) => {
-      const parts = [await summarizeShot(input.shot_id)];
+    handler: async (input, { signal }) => {
+      const parts = [await summarizeShot(input.shot_id, signal)];
       if (input.compare_shot_id !== undefined) {
         parts.push(
           "",
           "---",
           "Comparison shot:",
-          await summarizeShot(input.compare_shot_id),
+          await summarizeShot(input.compare_shot_id, signal),
         );
       }
       // Never "rendered above". The chart is a `ui://` resource for the host to
@@ -1885,8 +2130,8 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Raw shot data as a JSON document, for the shot graph UI to plot. Not intended for the model — call get_shot_data for anything you need to reason about.",
-    handler: async (input) => {
-      const shot = await getClient().getShotData(input.shot_id);
+    handler: async (input, { signal }) => {
+      const shot = await getClient().getShotData(input.shot_id, signal);
       return { text: JSON.stringify(shot) };
     },
     inputSchema: ShotArgs,
@@ -1904,14 +2149,18 @@ export const TOOL_DEFINITIONS: ToolDefinition[] = [
     annotations: READS_MACHINE,
     description:
       "Raw data for the shot recorded before the given one, for the shot graph UI's comparison overlay. The server finds the real previous id rather than assuming ids are contiguous. Not intended for the model — call list_recent_shots to reason about a run of shots.",
-    handler: async (input) => {
+    handler: async (input, { signal }) => {
       const [previous] = await walkShotsBack({
         before: input.shot_id,
         limit: 1,
+        signal,
       });
       if (!previous) {
+        // Shot ids only grow, and a deleted shot does not come back, so no
+        // retry can find an older one.
         return {
           isError: true,
+          retryable: false,
           text: `There is no shot older than #${input.shot_id} left on the machine. Gaggiuino keeps a limited history, so the shots before this one may have already been deleted.`,
         };
       }

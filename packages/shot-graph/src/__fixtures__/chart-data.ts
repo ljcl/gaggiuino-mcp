@@ -4,6 +4,7 @@
  * matching the Gaggiuino API format.
  */
 import { type ShotData } from "../types";
+import { flat, series } from "./pressureSeries";
 
 /** Helper to generate a range of time values (in 10ths of seconds) */
 function timeRange(count: number, interval: number): number[] {
@@ -346,3 +347,40 @@ export const singleSampleShot: ShotData = {
     phases: [{ type: "PRESSURE" }],
   },
 };
+
+/** 9.0 bar held, then 3 bar lost in 0.7s: about 4.3 bar/s. */
+const collapsePressure = [...flat(9, 8), 8.4, 7.6, 6.8, 6.2, ...flat(6, 8)];
+const collapseSamples = collapsePressure.length;
+
+/**
+ * A synthetic shot whose pressure collapses. The detector reports it as
+ * "pressure fell 3.0 bar in 0.7s from 11.1s while the target held at 9.0 bar",
+ * the sentence `collapse.test.ts` pins.
+ *
+ * The profile names two phases. The flow target switches off at sample 5
+ * (10.8s), so that is the only boundary, and the fall starts in phase 2. The
+ * record also commands a brew temperature and a stop weight, so every headline
+ * number the server reports has a value and none is `null`.
+ *
+ * `satisfies`, not a `ShotData` annotation: the server's tests pass this record
+ * to the server's own functions, whose `ShotData` is a different declaration.
+ * The literal type fits both.
+ */
+export const collapseShot = {
+  id: "44",
+  duration: Math.round((10 + (collapseSamples - 1) * 0.15) * 10),
+  datapoints: {
+    ...series(collapsePressure, flat(9, collapseSamples)),
+    targetPumpFlow: collapsePressure.map((_, i) => (i < 5 ? 20 : 0)),
+    pumpFlow: flat(20, collapseSamples),
+    shotWeight: collapsePressure.map((_, i) => i * 10),
+    waterPumped: collapsePressure.map((_, i) => i * 25),
+    temperature: flat(935, collapseSamples),
+    targetTemperature: flat(940, collapseSamples),
+  },
+  profile: {
+    name: "Collapse",
+    globalStopConditions: { weight: 36 },
+    phases: [{ type: "FLOW" }, { type: "PRESSURE" }],
+  },
+} satisfies ShotData;

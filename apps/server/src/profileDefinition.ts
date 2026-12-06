@@ -1,11 +1,19 @@
 import { z } from "zod";
 import {
   getClient,
-  MACHINE_URL,
+  getMachineUrl,
   type MachineProfileDefinition,
 } from "./client";
-import { describeUpstreamError, UpstreamHttpError } from "./errors";
-import { type CatalogEntry, type ProfileCatalog } from "./profileCatalog";
+import {
+  describeUpstreamError,
+  fallbackLogFields,
+  UpstreamHttpError,
+} from "./errors";
+import {
+  type CatalogEntry,
+  describeUnreadable,
+  type ProfileCatalog,
+} from "./profileCatalog";
 import {
   GLOBAL_STOP_CONDITION_KEYS,
   PHASE_STOP_CONDITION_KEYS,
@@ -144,13 +152,15 @@ export function definitionFailureNote(
   if (error instanceof UpstreamHttpError && error.status === 404) {
     return `The machine did not serve a definition for profile id '${machineProfileId}' (HTTP 404). Either this firmware predates the per-profile export endpoint, or the profile was removed since the list was read — the machine does not distinguish the two. Everything above still applies; call list_profiles to re-read what it currently holds.`;
   }
-  const reason = describeUpstreamError(error, MACHINE_URL);
+  const reason = describeUpstreamError(error, getMachineUrl());
   if (reason === null) throw error;
   return `The machine's own definition of this profile could not be read, so only what this server documents is shown. ${reason}`;
 }
 
 export interface ProfileDefinitionResult {
   definition: ProfileDefinition | null;
+  /** Why the machine's definition could not be used, for the `tool.call` record only. */
+  logFields?: Record<string, unknown>;
   note: string;
 }
 
@@ -160,17 +170,25 @@ export interface ProfileDefinitionResult {
  *
  * The three no-request cases matter as much as the fetch. Asking the machine
  * for a profile it has already said it does not hold — or that this server
- * never managed to ask about — is a round trip to a device that serves one
- * request at a time, spent to learn something already known.
+ * never managed to ask about, or could not read the entry for — is a round
+ * trip to a device that serves one request at a time, spent to learn something
+ * already known.
  */
 export async function loadProfileDefinition(
   entry: CatalogEntry,
   catalog: ProfileCatalog,
+  signal?: AbortSignal,
 ): Promise<ProfileDefinitionResult> {
   if (entry.onMachine === null) {
     return {
       definition: null,
-      note: `The machine could not be reached, so this server could not read its own definition of this profile. ${catalog.note}`,
+      logFields: catalog.logFields,
+      // The list was read but an entry in it was not, and that entry may be
+      // this profile. There is no id to ask the machine with.
+      note:
+        catalog.source === "machine"
+          ? `${describeUnreadable(catalog.unreadable)}, and one of those may be this profile, so this server has no id to read the machine's own definition of it with.`
+          : `The machine could not be reached, so this server could not read its own definition of this profile. ${catalog.note}`,
     };
   }
   if (entry.onMachine === false) {
@@ -187,7 +205,10 @@ export async function loadProfileDefinition(
   }
 
   try {
-    const raw = await getClient().getProfileDefinition(entry.machineProfileId);
+    const raw = await getClient().getProfileDefinition(
+      entry.machineProfileId,
+      signal,
+    );
     return {
       definition: shapeDefinition(raw),
       note: "Read from the machine's own profile export. Times are in milliseconds and temperatures in real degrees Celsius — this is the machine's wire format, and upload_profile takes it back unchanged.",
@@ -195,6 +216,7 @@ export async function loadProfileDefinition(
   } catch (error) {
     return {
       definition: null,
+      logFields: fallbackLogFields(error),
       note: definitionFailureNote(error, entry.machineProfileId),
     };
   }

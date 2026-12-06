@@ -41,6 +41,8 @@ story-shots/
 # chart-data.ts only in a comment — and `turbo build` runs no tests.
 **/*.test.ts
 **/__fixtures__/
+# The OAuth fixtures are one file, not a folder, so the line above misses them.
+**/__fixtures__.ts
 apps/server/src/test-setup.ts
 # Imported only by tests and by the contract generator, which writes into src/
 # and so has nothing to do in a read-only image.
