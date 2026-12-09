@@ -15,7 +15,7 @@
  * annotation ever stops firing, that test fails instead of the advertised
  * version quietly freezing at whatever version last shipped.
  */
-export const SERVER_VERSION = "6.0.0"; // x-release-please-version
+export const SERVER_VERSION = "6.1.0"; // x-release-please-version
 
 /**
  * The server name advertised in `serverInfo`. The MCP registry's key is
