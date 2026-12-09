@@ -1,5 +1,59 @@
 # Changelog
 
+## [6.1.0](https://github.com/ljcl/gaggiuino-mcp/compare/v6.0.0...v6.1.0) (2026-12-09)
+
+
+### Features
+
+* **mcp-app:** mark pressure-collapse windows on the shot chart ([#266](https://github.com/ljcl/gaggiuino-mcp/issues/266)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** ask the user to type the profile name before delete_profile deletes it ([#313](https://github.com/ljcl/gaggiuino-mcp/issues/313)) ([ea228bc](https://github.com/ljcl/gaggiuino-mcp/commit/ea228bc19399ef1d9d6b05c485f6048b42b9a586))
+* **server:** cancel upstream reads when the MCP request is cancelled or the server stops ([#237](https://github.com/ljcl/gaggiuino-mcp/issues/237)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** let the user pick between same-named profiles instead of refusing ([#314](https://github.com/ljcl/gaggiuino-mcp/issues/314)) ([f918a28](https://github.com/ljcl/gaggiuino-mcp/commit/f918a28cb30b26b75a2df1066251851f8605e06b))
+* **server:** serve the dial-in guidance as an MCP skill ([#312](https://github.com/ljcl/gaggiuino-mcp/issues/312)) ([28d4f22](https://github.com/ljcl/gaggiuino-mcp/commit/28d4f224076fbaa7d20d1651c998bcca25be74cb))
+
+
+### Bug Fixes
+
+* **deps:** bump @modelcontextprotocol/server and core from 2.0.0 to 2.4.0 ([#310](https://github.com/ljcl/gaggiuino-mcp/issues/310)) ([7023949](https://github.com/ljcl/gaggiuino-mcp/commit/70239491dba43947d42598c0b2fbd1436ff0bced))
+* **deps:** bump oven/bun from 1.4.2 to 1.4.5 ([#320](https://github.com/ljcl/gaggiuino-mcp/issues/320)) ([9490567](https://github.com/ljcl/gaggiuino-mcp/commit/9490567c6eb4c6ab0d38a6de0825299bf75c0785))
+* **deps:** clear the high and critical audit advisories ([#291](https://github.com/ljcl/gaggiuino-mcp/issues/291)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **mcp-app:** check tool-result JSON at readToolJson so a bad shot shows an error, not NaN ([#180](https://github.com/ljcl/gaggiuino-mcp/issues/180)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **mcp-app:** fit the chart to the viewport in fullscreen, and declare fullscreen in appCapabilities ([#256](https://github.com/ljcl/gaggiuino-mcp/issues/256)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **mcp-app:** keep keyboard focus and screen-reader narration in step with the compare flow and the chart ([#259](https://github.com/ljcl/gaggiuino-mcp/issues/259)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **mcp-app:** keep the legend inside the card at 360 px and size mobile tap targets to 44 px ([#257](https://github.com/ljcl/gaggiuino-mcp/issues/257)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **mcp-app:** never leave the shot graph blank or stuck ([#260](https://github.com/ljcl/gaggiuino-mcp/issues/260)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **mcp-app:** send the comparison context before asking the model to compare ([#258](https://github.com/ljcl/gaggiuino-mcp/issues/258)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **mcp-app:** size the render-failure Retry for touch ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* one first-drip rule for get_shot_data and the chart, dated from the last rise ([#262](https://github.com/ljcl/gaggiuino-mcp/issues/262)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **repo:** friendly failures for fake-machine port conflicts and story-shots flags ([#197](https://github.com/ljcl/gaggiuino-mcp/issues/197)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** answer unknown tools with JSON-RPC -32602 instead of an isError result ([#181](https://github.com/ljcl/gaggiuino-mcp/issues/181)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** bound request bodies and logged fields on the public OAuth routes ([#253](https://github.com/ljcl/gaggiuino-mcp/issues/253)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** check Origin and Host before token verification on /mcp ([#176](https://github.com/ljcl/gaggiuino-mcp/issues/176)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** close the in-flight race in write-path cache eviction, and pin both delete evictions in tests ([#232](https://github.com/ljcl/gaggiuino-mcp/issues/232)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** derive the scope gate fail-closed when readOnlyHint is absent ([#182](https://github.com/ljcl/gaggiuino-mcp/issues/182)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** encode shot ids so a read-only shot tool cannot reach other machine endpoints ([#234](https://github.com/ljcl/gaggiuino-mcp/issues/234)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** expose WWW-Authenticate, not the retired mcp-session-id, to allowlisted origins ([#247](https://github.com/ljcl/gaggiuino-mcp/issues/247)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** log a startup port conflict as a record, and say what an open /mcp really allows ([#277](https://github.com/ljcl/gaggiuino-mcp/issues/277)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** measure pressureDeviationBar only where the profile drives pressure ([#263](https://github.com/ljcl/gaggiuino-mcp/issues/263)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** put the fields the model is told to read into the tool text, not only structuredContent; the espresso-dial-in skill digest changes, so hosts ask to approve the skill again ([#264](https://github.com/ljcl/gaggiuino-mcp/issues/264)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** report a 200 with a non-JSON body as malformed, not as a machine that may be off ([#231](https://github.com/ljcl/gaggiuino-mcp/issues/231)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** report pressure collapses only in phases that hold a pressure target ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** report pressure-collapse events in get_latest_shot_id's answer ([#265](https://github.com/ljcl/gaggiuino-mcp/issues/265)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** report the measured fall in a pressure-collapse event ([#190](https://github.com/ljcl/gaggiuino-mcp/issues/190)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** send CORS headers on early rejections for allowlisted origins ([#185](https://github.com/ljcl/gaggiuino-mcp/issues/185)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** stop a compressed client document from inflating past the CIMD size cap ([#251](https://github.com/ljcl/gaggiuino-mcp/issues/251)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** stop the shared consent rate-limit bucket from locking the owner out, and check passphrases off the event loop ([#252](https://github.com/ljcl/gaggiuino-mcp/issues/252)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** substitute guidance placeholders with replacer functions ([#178](https://github.com/ljcl/gaggiuino-mcp/issues/178)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** tell the user when the machine name did not resolve, not only that the machine may be off ([#233](https://github.com/ljcl/gaggiuino-mcp/issues/233)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** tolerate a malformed element in /api/profiles/all instead of failing the whole list ([#179](https://github.com/ljcl/gaggiuino-mcp/issues/179)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+
+
+### Performance Improvements
+
+* **mcp-app:** stop ext-apps' dynamic import("zod/v4") from inlining all of zod ([#255](https://github.com/ljcl/gaggiuino-mcp/issues/255)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** make one attempt, not the full retry ladder, right after the machine was unreachable ([#236](https://github.com/ljcl/gaggiuino-mcp/issues/236)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+* **server:** share one in-flight request between concurrent identical machine reads ([#235](https://github.com/ljcl/gaggiuino-mcp/issues/235)) ([17a6289](https://github.com/ljcl/gaggiuino-mcp/commit/17a628939b6dffcff759bb4e002a4183b74fc9eb))
+
 ## [6.0.0](https://github.com/ljcl/gaggiuino-mcp/compare/v5.0.1...v6.0.0) (2026-09-27)
 
 
